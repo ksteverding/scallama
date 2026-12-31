@@ -16,20 +16,20 @@ private[scallama] object VerificationShortage:
     */
   private[model] def check[A](backend: Backend, session: Transformer#Session, rows: Int, mark: Int, apart: Boolean, retryable: Boolean)(run: => A): A =
     def checked = backend.expertPass(true, steps = rows)(backend.stablePass(if apart then StablePass.Prediction else StablePass.Check)(run))
-    if retryable then replaying(session, mark)(checked) else checked
+    if retryable then replaying(session, mark, apart)(checked) else checked
 
   /** A check can overwrite the current recurrent state before any of its tokens is
     * committed. Only on failure, save the suffix that was already committed. Replay its
     * known tokens one at a time, without drawing or emitting them. The rows of the check
     * are not in the history yet.
     */
-  private def replaying[A](session: Transformer#Session, mark: Int)(run: => A): A =
+  private def replaying[A](session: Transformer#Session, mark: Int, apart: Boolean)(run: => A): A =
     try run
     catch case e if MemoryFault.allocationFailed(e) =>
       val suffix = Array.tabulate(session.position - mark)(i => session.history(mark + i).fold(identity)((_, _) => throw e))
       try
         session.rewindToMark()
-        for token <- suffix do session.evalEachTop(Array(token), 1, decode = true): Unit
+        for token <- suffix do session.evalEachTop(Array(token), 1, decode = apart): Unit
       catch case NonFatal(failed) =>
         if failed ne e then failed.addSuppressed(e)
         throw failed

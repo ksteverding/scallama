@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Stowed}
+import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageBlocks, KvLayout, KvLost, KvOut, KvPages, KvPool, MemoryFault, Spilled}
 
 /** The keys and values of one sequence.
   *
@@ -26,7 +26,7 @@ import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageB
   *    (`wrapped`, `reach`).
   *  - A layer that borrows another's keys holds nothing and sees what the other holds.
   *
-  * Without a pool, the first rows' keys are rotated where they are held (`Layers.turnFirst`),
+  * Without a pool, the first rows' keys are rotated where they are held (`Layers.rotateFirst`),
   * so they come right before what is left, as they would if the sequence had begun there.
   * Under a pool, no row is rotated within what the model was trained for: every row keeps
   * the position it was written at, so a page that comes back is at its true distance from
@@ -62,7 +62,7 @@ import scallama.backend.{Backend, Closing, GrownKv, Heads, HostMemory, HostPageB
   */
 private[model] final class SessionCache[B <: Backend & Singleton](
     val backend: B, layout: Int => KvLayout, context: Int, paged: Boolean, first: Int, pooling: Boolean = false, trained: Int = Int.MaxValue,
-    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, gives: Boolean = false, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.Beside = () => SessionCache.Alone,
+    host: Long = SessionCache.hostBytes, mayAllocate: Option[KvLayout => Boolean] = None, gives: Boolean = false, shapes: Seq[Heads] = Nil, blockBoundary: Int => Boolean = _ => true, beside: () => SessionCache.CacheExtra = () => SessionCache.Alone,
 )(turnFirst: Option[TurnFirst[backend.KvCache]]):
   require(first > 0, "a cache begins with room for a position at least")
   private val grows    = !paged && backend.growsKv
@@ -80,8 +80,8 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     case Lost(reason: String) extends Damage(reason, true)
     case PoolCleanup extends Damage("pool setup cleanup failed", false)
   private var damage: Option[Damage] = None
-  /** The rows in host memory and their number, while the sequence has no cache (`stow`). */
-  private final case class Saved(rows: Int, host: Stowed[KvLayout, backend.KvCache])
+  /** The rows in host memory and their number, while the sequence has no cache (`spill`). */
+  private final case class Saved(rows: Int, host: Spilled[KvLayout, backend.KvCache])
   private var away = Option.empty[Saved]
   private def released: Boolean = damage.exists(_.released)
   /** Rows at the beginning that stay when the sequence outgrows the cache, because they hold its task. */
@@ -101,13 +101,13 @@ private[model] final class SessionCache[B <: Backend & Singleton](
   /** How far back the widest ring of the whole context sees, behind the row it writes. */
   private val reach = wrapped(layout(context), context)
 
-  private lazy val acceptsPool = backend.poolsKv && shapes.forall(s => s.window != ModelConfig.Unlimited || backend.scoresPages(s))
+  private lazy val acceptsPool = turnFirst.forall(_.supportsPool) && backend.poolsKv && shapes.forall(s => s.window != ModelConfig.Unlimited || backend.scoresPages(s))
 
   /** Whether the sequence makes a pool by itself when it would otherwise forget. It does so
     * when pooling is requested, the sequence continues, the backend supports a pool, the
     * model has a layer to pool, and the context is within what the model was trained for.
     */
-  private val pools = pooling && goesOn && acceptsPool && trained >= context &&
+  private val pools = pooling && slides && acceptsPool && trained >= context &&
     layout(context).layers.indices.exists(layout(context).pooled)
 
   /** The cache, if it was not lost. If it was lost, the sequence cannot continue. */
@@ -121,7 +121,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * where there is room. They come back when the sequence is wound back to where it
     * continues, or when its cache is asked for.
     */
-  def stow(written: Int): Boolean = stowing:
+  def spill(written: Int): Boolean = stowing:
     val rows = written - gone
     if !grows || !usable || away.nonEmpty || pooled.nonEmpty then false
     else backend.stowKv(held, rows) match
@@ -129,7 +129,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
       case Some(host) =>
         owned = None
         away = Some(Saved(rows, host))
-        beside().stow(rows)
+        beside().spill(rows)
         true
 
   private def stowing[A](work: => A): A =
@@ -160,7 +160,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
         reserved = size
 
   private def freshEmpty(size: Int): Boolean =
-    beside().stow(0)
+    beside().spill(0)
     if !beside().room(size) then false else
       owned = Some(backend.kvCache(layout(size)))
       pooled.foreach(_.out.close())
@@ -185,7 +185,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     if grows && pooled.isEmpty && 4L * rows < reserved && fitting(rows) < reserved && (backend.expertsBorrow || gives) then
       if rows == 0 then beginAnew()
       // Until the rewind succeeds the history still includes the discarded suffix.
-      else try { if stow(rows + gone) then comeBack(smaller = true) }
+      else try { if spill(rows + gone) then comeBack(smaller = true) }
       catch case error if away.nonEmpty => Closing.inOrder(() => throw error, () => discard(error.getMessage))
   private def checkUsable: Unit = damage.foreach(d => throw IllegalStateException(d.message))
 
@@ -229,7 +229,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * It is set when the sequence was asked to continue, and all of the model's layers see
     * every position on one axis.
     */
-  def goesOn: Boolean = turnFirst.isDefined
+  def slides: Boolean = turnFirst.isDefined
 
   /** Makes a pool from the `pages` pages behind the first rows, with each page in the slot it
     * was written to. The cache gets the pool together with the pages the sequence will hold
@@ -240,7 +240,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
 
   private def makePool(from: Int, pages: Int, written: Int): Unit =
     checkUsable
-    require(goesOn, "a pool is made only where the sequence goes on")
+    require(slides, "a pool is made only where the sequence goes on")
     require(acceptsPool, "a pool requires a backend that can score all its pooled layers")
     require(gone == 0, "a pool is made only before any rows were taken out")
     require(pooled.isEmpty, "a pool is made only where there is none yet")
@@ -268,7 +268,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val first = Math.min(length, context / 4)
     val from  = length - Math.max(1, (context - first) / 4 * 3)
     // A sequence that keeps its pages reads the whole prompt: what is not held is kept.
-    Option.when(goesOn && !pools && gone == 0 && length > context && from > first)(SessionCache.PromptEnds(first, from))
+    Option.when(slides && !pools && gone == 0 && length > context && from > first)(SessionCache.PromptEnds(first, from))
 
   /** Leaves `n` positions unread behind the `used` rows the cache holds. Those rows are the
     * first rows of the sequence and what stays of it from here on.
@@ -299,7 +299,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * grows for them where it can. Zero means no pass fits.
     */
   private[model] def selectPass(written: Int, pending: Int, take: Int => Int): Int =
-    if !goesOn then take(Int.MaxValue)
+    if !slides then take(Int.MaxValue)
     else
       checkUsable
       val used = written - gone
@@ -468,7 +468,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
           else (drop.toInt to limit).find(n => blockBoundary(head + gone + n)) match
             case None => false
             case Some(n) =>
-              backend.cutKv(held, head, n, used)
+              turn.cut(backend)(held, head, n, used)
               if head > 0 then turn(held, now, rows = head, by = n, used = used)
               gone += n
               true
@@ -736,17 +736,17 @@ private[scallama] object SessionCache:
   /** Something a sequence keeps next to its cache. It needs room for the same number of
     * positions as the cache.
     */
-  trait Beside:
+  trait CacheExtra:
     /** Whether it has room for `positions`, or gets it now. */
     def room(positions: Int): Boolean
     /** Gives its device memory back until `room` is asked for again. The part that belongs
       * to the first `rows` rows is kept in host memory, where there is room for it.
       */
-    def stow(rows: Int): Unit
+    def spill(rows: Int): Unit
     def stowedBytes: Long
-  object Alone extends Beside:
+  object Alone extends CacheExtra:
     def room(positions: Int): Boolean = true
-    def stow(rows: Int): Unit = ()
+    def spill(rows: Int): Unit = ()
     def stowedBytes: Long = 0L
 
   /** The smallest number of positions by which a cache is enlarged. */

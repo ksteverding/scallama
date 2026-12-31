@@ -5,7 +5,7 @@ import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
 import scallama.{Device, Engine, EngineOptions, ExpertFixture, Fixtures, MadeUpGguf, PredictionDifference, Prompt}
-import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvPages, Preparing}
+import scallama.backend.{Backend, CpuBackend, EarlyLaunches, KvCacheType, KvPages, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 
@@ -64,7 +64,7 @@ class NemoCudaPassSuite extends munit.FunSuite:
         val model = Transformer(gpu, file, maxBatch = batch, longPasses = Some(true))
         gpu.prefetchAtLoad(0L): Unit
         run(model, file)
-        assertEquals(gpu.foreseenPasses, Some(Foreseen(0L, 0L)))
+        assertEquals(gpu.foreseenPasses, Some(EarlyLaunches(0L, 0L)))
         val pool = gpu.expertCache.getOrElse(fail("no expert cache"))
         assertEquals(pool.totalBytes, total)
         assertEquals(pool.cachedBytes, cap)
@@ -171,7 +171,7 @@ class NemoCudaPassSuite extends munit.FunSuite:
       }
     }
 
-  for (name, exact) <- modes; resident <- Resident.values; format <- (if exact then Seq("F32", "MXFP4") else Seq("F32")) do
+  for (name, exact) <- modes; resident <- Resident.values; format <- (if exact then Seq("F32", "MXFP4", "mixed") else Seq("F32")) do
     test(s"$name CUDA with $resident of the $format experts resident matches all three streams after each write") {
       assume(Fixtures.hasCuda, "needs CUDA")
       def compare(file: GgufFile): Unit =
@@ -204,7 +204,10 @@ class NemoCudaPassSuite extends munit.FunSuite:
           Files.deleteIfExists(left): Unit
           Files.deleteIfExists(right): Unit
           Files.delete(dir)
-      if format == "MXFP4" then packed(compare) else Using.resource(GgufFile.open(path))(compare)
+      format match
+        case "mixed" => mixedLayers(compare)
+        case "MXFP4" => packed(compare)
+        case _       => Using.resource(GgufFile.open(path))(compare)
     }
 
   test("the CUDA engine reads the fixture's raw prompt and scores the whole vocabulary") {
@@ -224,12 +227,17 @@ class NemoCudaPassSuite extends munit.FunSuite:
   // latent vector is distinct from both the 32-wide residual and the 32 hidden units.
   private def packed(run: GgufFile => Unit): Unit = packedFixture(fixedPair = false)(run)
 
-  /** @param predicts the file ends with a prediction block and stores the stream matrices as F16, as Ollama's does */
-  private def packedFixture(fixedPair: Boolean, predicts: Boolean = false)(run: GgufFile => Unit): Unit =
+  /** @param predicts the file ends with a prediction block and stores the stream matrices as F16, as Ollama's does
+    * @param up the format of the experts' up matrices, whose rows have the latent width
+    * @param halves the vectors, the routers and the convolutions are BF16, as in some published files
+    * @param formats matrices to fill with fresh blocks in the given formats
+    */
+  private def packedFixture(fixedPair: Boolean, predicts: Boolean = false, up: GgmlType = GgmlType.MXFP4, halves: Boolean = false,
+      formats: Map[String, GgmlType] = Map.empty)(run: GgufFile => Unit): Unit =
     import MadeUpGguf.{Meta, Tensor}
     import GgmlType.{BF16, F16, MXFP4, Q8_0}
     Using.resources(GgufFile.open(path), Arena.ofConfined()) { (file, arena) =>
-      val latent = 64
+      val latent = up.blockElems.max(64)
       val metadata = file.metadata.map((k, v) => k -> MadeUpGguf.meta(v)).updated("nemochonk.moe_latent_size", Meta.Num(latent))
       def matrix(name: String, dims: Seq[Int], values: Array[Float], tpe: GgmlType): Tensor =
         val bytes = ByteBuffer.allocate(tpe.byteSize(values.length).toInt).order(ByteOrder.LITTLE_ENDIAN)
@@ -244,14 +252,16 @@ class NemoCudaPassSuite extends munit.FunSuite:
         val name = t.name
         val dims = t.shape.toIndexedSeq
         def resized = dims.map(d => if d == 16 then latent else d)
-        if name.endsWith("_exps.weight") then
-          ExpertFixture.stored(ExpertFixture.quantized(name, IArray.from(resized), MXFP4, name.hashCode.toLong, arena)).head
+        if formats.contains(name) || name.endsWith("_exps.weight") then
+          val format = formats.getOrElse(name, if name.endsWith("_up_exps.weight") then up else MXFP4)
+          ExpertFixture.stored(ExpertFixture.quantized(name, IArray.from(resized), format, name.hashCode.toLong, arena)).head
         else if fixedPair && name.endsWith("exp_probs_b.bias") then
           // Without prior counts ExpertTier starts with IDs 0, 1 and 2 of each layer.
           // A bias larger than the sigmoid range picks one cached ID and one missing ID.
           Tensor(name, dims, f32 = Seq(2f, 0f, 0f, 0f, 0f, 2f))
         else if name.endsWith("ffn_routed_norm.weight") then
-          Tensor(name, resized, f32 = Seq.fill(latent)(1f))
+          val ones = Array.fill(latent)(1f)
+          if halves then matrix(name, resized, ones, BF16) else Tensor(name, resized, f32 = ones.toSeq)
         else if name.endsWith("_mix.weight") || name.endsWith("indexer.proj.weight") then
           matrix(name, dims, Dequant.all(t), if predicts then F16 else BF16)
         else if dims.size == 2 && !name.endsWith("ffn_gate_inp.weight") && !name.endsWith("ssm_conv1d.weight") then
@@ -260,6 +270,7 @@ class NemoCudaPassSuite extends munit.FunSuite:
             values((i / resized.last % t.rows) * t.cols + i % t.cols)
           }
           matrix(name, resized, expanded, Q8_0)
+        else if halves then matrix(name, dims, Dequant.all(t), BF16)
         else ExpertFixture.stored(t).head
       }.toVector
       if !predicts then MadeUpGguf.withFile(metadata.toSeq, tensors)(run)
@@ -302,13 +313,75 @@ class NemoCudaPassSuite extends munit.FunSuite:
       }
     }
 
-  test("the processor reads the packed fixture mapped and decoded with the same scores") {
-    packed { file =>
+  private val Mixed = Seq(GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.IQ2_XXS)
+  private def mixed(up: GgmlType)(run: GgufFile => Unit): Unit = packedFixture(fixedPair = false, up = up, halves = true)(run)
+
+  private def mixedLayers(run: GgufFile => Unit): Unit =
+    import GgmlType.{IQ2_XXS, IQ4_NL, Q2_K}
+    val formats = Map(
+      "blk.2.ffn_latent_up.weight" -> IQ4_NL,
+      "blk.3.ffn_latent_down.weight" -> IQ4_NL,
+      "blk.3.ffn_up_exps.weight" -> Q2_K,
+    )
+    packedFixture(fixedPair = true, up = IQ2_XXS, halves = true, formats = formats) { file =>
+      for (name, format) <- formats do assertEquals(file.tensor(name).tpe, format, name)
+      run(file)
+    }
+
+  test("the processor reads the packed fixtures mapped and decoded with the same scores") {
+    def compare(file: GgufFile): Unit =
       val expected = reference(file, tokens)
-      Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file.tensors.values, KvCacheType.Native, Preparing.Silent)) { cpu =>
+      Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file.tensors.values, KvCacheType.Native, StartProgress.Silent)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 5)
         Using.resource(model.newSession(64))(s => checkRows(s.evalEach(tokens), expected, exact = true, "mapped"))
       }
+    packed(compare)
+    Mixed.foreach(mixed(_)(compare))
+    mixedLayers(compare)
+  }
+
+  for (mode, exact) <- modes; up <- Mixed do
+    test(s"$mode CUDA reads $up and MXFP4 experts beside vectors, routers and convolutions in BF16") {
+      assume(Fixtures.hasCuda, "needs CUDA")
+      mixed(up) { file =>
+        val expected = reference(file, tokens)
+        val request = DenseRequest(file, ModelConfig.fromGguf(file), 5, positions = 96, slots = 1)
+        for resident <- Resident.values do
+          val cap = resident.bytes(expertBytes(file))
+          Using.resource(CudaBackend(exact = exact, dense = Some(request), kvCacheType = KvCacheType.Native,
+              expertCacheBytes = Some(cap))) { gpu =>
+            val model = Transformer(gpu, file, maxBatch = 5)
+            gpu.prefetch(0L)
+            Using.resource(model.newSession(64))(s => checkRows(s.evalEach(tokens), expected, exact, s"$up with $resident"))
+            val pool = gpu.expertCache.getOrElse(fail("no expert cache"))
+            assertEquals(pool.cachedBytes, cap)
+            if resident == Resident.All then assertEquals(pool.chosen, 4L * tokens.length)
+          }
+      }
+    }
+
+  test("CUDA streams or shares IQ2_XXS and Q2_K experts between IQ4_NL projections") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    mixedLayers { file =>
+      val expected = reference(file, tokens)
+      val request = DenseRequest(file, ModelConfig.fromGguf(file), 5, positions = 96, slots = 1)
+      val total = expertBytes(file)
+      // Each of the two routed layers picks experts 0 and 5. Only 0 is resident in a half pool.
+      val pairs = 2L * tokens.length
+      for (mode, exact) <- modes do
+        val cap = if exact then 0L else total / 2
+        Using.resource(CudaBackend(exact = exact, dense = Some(request), kvCacheType = KvCacheType.Native,
+            expertCacheBytes = Some(cap), expertsBy = Option.unless(exact)("float"))) { gpu =>
+          val model = Transformer(gpu, file, maxBatch = 5)
+          gpu.prefetch(0L)
+          Using.resource(model.newSession(64))(s => checkRows(s.evalEach(tokens), expected, exact, mode))
+          val pool = gpu.expertCache.getOrElse(fail("no expert cache"))
+          assertEquals(pool.totalBytes, total)
+          assertEquals(pool.cachedBytes, cap)
+          assertEquals(pool.streamedUses, if exact then 2 * pairs else 0L)
+          assertEquals(pool.residentUses, if exact then 0L else pairs)
+          assertEquals(pool.cpuUses, if exact then 0L else pairs)
+        }
     }
   }
 
@@ -319,9 +392,9 @@ class NemoCudaPassSuite extends munit.FunSuite:
     }
   }
 
-  test("the fast CUDA engine serves both hits and misses with half the MXFP4 experts resident") {
+  for format <- Seq("MXFP4", "mixed") do test(s"the fast CUDA engine serves both hits and misses with half the $format experts resident") {
     assume(Fixtures.hasCuda, "needs CUDA")
-    packedFixture(fixedPair = true) { file =>
+    def serve(file: GgufFile): Unit =
       val expected = reference(file, tokens)
       val total = expertBytes(file)
       val options = EngineOptions(device = Device.Cuda, contextSize = 96, kvCacheType = KvCacheType.Native)
@@ -339,7 +412,7 @@ class NemoCudaPassSuite extends munit.FunSuite:
         assertEquals(pool.totalBytes, total)
         assertEquals(pool.cachedBytes, total / 2)
         assert(pool.residentUses > 0 && pool.cpuUses + pool.streamedUses > 0, clues(pool))
-        assertEquals(engine.backendForeseenPasses, Some(Foreseen(0L, 0L)))
+        assertEquals(engine.backendEarlyPasses, Some(EarlyLaunches(0L, 0L)))
       }
-    }
+    if format == "mixed" then mixedLayers(serve) else packedFixture(fixedPair = true)(serve)
   }

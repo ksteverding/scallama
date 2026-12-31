@@ -80,7 +80,7 @@ final class CudaKvPages private[cuda] (
     if crosses(first, rows) then
       // The copy grows with the context, and so does the scratch it goes into. A pass with
       // such a copy is not one that the device may be given before the host has walked through it.
-      driver.aside(gathering = true)
+      driver.outsideGraph(gathering = true)
       val (k, v) = scratch(Math.multiplyExact(rows.toLong, stride))
       val map = deviceTable
       kernels.gatherPages(map, k, BlockSize, first, rows, stride, offset)

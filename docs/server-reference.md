@@ -10,6 +10,7 @@ On this page:
 [agent programs](#what-was-tried-with-agent-programs) ·
 [tool calls](#tool-calls) ·
 [log probabilities](#log-probabilities) ·
+[logit lens](#logit-lens) ·
 [JSON and strict tools](#structured-json-and-strict-tools) ·
 [cache](#keyvalue-cache) ·
 [stable batching](#stable-batching) ·
@@ -41,7 +42,7 @@ On this page:
 
 **Request fields.** Both completion routes read `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 `max_completion_tokens` (or `max_tokens`), `stop` (a string or a list), `stream`,
-`stream_options.include_usage`, `response_format` and `cache_salt`. Chat also reads `think`,
+`stream_options.include_usage`, `response_format`, `cache_salt` and `lens`. Chat also reads `think`,
 `reasoning_effort` (or `reasoning.effort`), `enable_thinking` (also inside
 `chat_template_kwargs`), `tools`, `tool_choice`, `parallel_tool_calls`, `logprobs`, `top_logprobs`, `modalities` and `video_parts`.
 
@@ -82,7 +83,7 @@ fields the server does not know are ignored.
   it `chat_template_kwargs.enable_thinking` does, then `enable_thinking` beside it, then
   `reasoning_effort` or, without that, `reasoning.effort`: `none` turns
   reasoning off and any other effort turns it on. A request with none of them gets no
-  reasoning, except on `qwen4:35b-a3b`, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
+  reasoning, except on `qwen4:35b-a3b`, Qwen3.8 Flash Next, `lfm3:1.7b`, `lfm3-vl:2b`, `lfm3-omni:2b`,
   Muse Glimmer, Nemotron 3.5 Lightning, NemoChonk, Inkling 2 and Mistral 3 Reasoning files, which reason by
   themselves. LFM2.5, DeepSeek R1 and GPT-OSS always reason. An effort does not start reasoning in a spoken
   answer; it does with a forced tool call (`required` or a named function). JSON output
@@ -91,7 +92,7 @@ fields the server does not know are ignored.
   the same token limit. Read the JSON from `content`
   and the reasoning from `reasoning_content`, including when streaming.
 - **Reasoning effort.** GPT-OSS knows `low`, `medium` (default) and `high`; Qwen4 knows `low`,
-  `high` (default) and `xhigh`, and writes `medium` as `high`; Qwen3.8 knows `low`, `medium` and
+  `high` (default) and `xhigh`, and writes `medium` as `high`; Qwen3.8, also as Flash Next, knows `low`, `medium` and
   `xhigh` (default), and writes `high` as `xhigh`; Muse Glimmer knows `low`, `medium`,
   `high` and `xhigh` (default in 1.5; 1.0 defaults to `high`); Inkling 2 knows `low`, `medium`, `high` (default) and `xhigh`, which
   its prompt states as the numbers 0.2, 0.7, 0.9 and 0.99, and 0 for `think: false` or
@@ -392,6 +393,11 @@ tools.
   named function, a model that ends without a complete call gets HTTP 500
   `tool_call_missing` (the message carries the start of what it wrote). A named choice
   returns only calls to that function. A call to another function cannot satisfy it.
+- When the tokenizer normalizes text to Unicode NFC, give functions names that keep
+  their spelling under NFC. This applies to callable tools and calls in the history.
+  In the `<function=…>` format it also applies to top-level parameter names,
+  including the preceding equals sign. The engine refuses names that would change.
+  Descriptions and argument values can still contain decomposed text.
 - With `none` the client gets no call. The prompt keeps the tools, so that such a request in
   the middle of a conversation takes the conversation from the cache. GPT-OSS and Inkling 2 are led
   into the frame their format has for an answer once they have reasoned, and a model whose call marker is one token
@@ -492,7 +498,53 @@ Entries can include the tokens of a stop string. A request with logprobs makes i
 fetch whole vocabulary rows, which can slow the requests that run at the same time.
 
 Logprobs are refused with JSON output, strict tools the model may call, spoken answers,
-`video_parts`, a draft model or a Gemma 4 assistant with one slot, and on `/v1/completions`.
+`video_parts`, an ordinary draft model or a Gemma 4 assistant with one slot, and on `/v1/completions`.
+
+## Logit lens
+
+Both completion routes take a `"lens"` object. The answer then also has what each layer of the model
+predicts ([the logit lens](usage.md#the-logit-lens)), in a form like that of `logprobs`:
+
+```sh
+curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "qwen3:14b",
+  "messages": [{"role": "user", "content": "The capital of France is"}],
+  "max_tokens": 4,
+  "lens": {"layers": "every:4", "positions": "generated", "top": 10, "mask_punctuation": true}
+}'
+```
+
+| Field | Meaning | Default |
+|---|---|---|
+| `layers` | `"all"`, `"A-B"`, `"every:N"`, a layer or a list of layers | `"all"` |
+| `positions` | `"last"`, `"last:N"`, `"all"`, a position of the prompt or a list of them, or `"generated"` for the tokens of the answer | `"last"` |
+| `top` | How many tokens to list for each layer and position, 1 to 20 | `5` |
+| `mask_punctuation` | List only tokens that have a letter, a digit or an emoji in them, or a part of a character. The log probabilities stay those of the whole vocabulary. | `false` |
+
+`choices[0].lens` has an entry for each position:
+
+```json
+{"generated": true, "content": [
+  {"position": 41, "token": " Rome", "bytes": [32, 82, 111, 109, 101],
+   "layers": [{"layer": 14, "top_logprobs": [{"token": " Italy", "logprob": -1.2, "bytes": [32, 73, 116, 97, 108, 121]}]}]}]}
+```
+
+At a position of the prompt (`"generated": false`) a layer lists what would come after the token there.
+For a token of the answer (`"generated": true`) it lists what would stand in its place.
+`scallama lens --from answer.json --html lens.html` draws a saved answer as a page.
+
+Once the answer is written, the lens evaluates the text again from the first position asked for. A model with
+recurrent layers begins at the last end of a message before it. What comes before that is in the cache, unless
+another request has taken the slot since. With `"stream": true` the reading comes with the chunk that
+has the `finish_reason`. Other requests wait for a reading once, between two of their steps. An early position
+of a long text makes that wait long.
+
+**Limits.** A reading may take 256 output projections. The server counts one for each position of the last
+layer, and one for up to 32 positions of any other layer. It counts as if one pass read every position. A long
+reading that takes several passes can need a few more. A request for more is refused before
+the answer is written. Of a long answer the lens reads the first tokens, as many as fit. It reads text only,
+not images, sound, video or spoken answers, and no embedding, decision or noncausal models. A reading too
+large for the [response memory](#admission-and-limits) ends the request with the error `response_too_large`.
 
 ## Structured JSON and strict tools
 
@@ -613,8 +665,7 @@ limit. `go-on` lets the engine choose, `page` keeps older positions in host memo
 `--kv-cache q8` packs keys and values in 8 bits, with a rotation that spreads large values
 before rounding; it can change which token wins near a tie. `auto` (the default) keeps
 native where it fits, or, without `--context`, where each slot still gets 8,192 positions;
-otherwise it takes Q8 if the key-head widths allow (64, 128 or 256). `--exact`, `--stable-batching`, `--draft` and a selected
-`--assistant` keep native; `--kv-cache q8` with `--exact` fails at startup. Startup explains the choice; `/stats` gives it in
+otherwise it takes Q8 if the key-head widths allow (64, 128 or 256). `--exact`, `--stable-batching` and `--draft` keep native; `--kv-cache q8` with `--exact` fails at startup. Startup explains the choice; `/stats` gives it in
 `slots.cache_type`.
 
 **Shared prefixes.** With several eligible text slots the cache is kept in 64-token pages,
@@ -714,7 +765,7 @@ measurements. With another card or fresh measurements, the engine can choose oth
 and give another text. Stable batching does not make answers more correct.
 
 It covers text generation on dense models on CUDA with the native cache. Q8, shared KV
-pages, `--draft`, `--assistant`, `--exact`, the CPU backend, experts and recurrent state
+pages, `--draft`, `--exact`, the CPU backend, experts and recurrent state
 prevent it; startup and `slots.stable_batching_unmet` in `/stats` name the blockers. Media,
 speech and constrained requests take the ordinary path. With stable batching a text encoder
 embeds each text alone, even when loaded with `--embedding-model`. On the same build,
@@ -727,12 +778,14 @@ Some files of the `qwen35` family hold one more layer behind the model's own, wh
 next tokens: `qwen3.8:27b` and `qwen3.6:27b` do, `qwen3.5:9b` and `qwen3.5:0.8b` do not. `run`,
 `chat`, `generate` and `serve` use it by themselves; `chat` and `serve` say so on their first
 line, and `generate` (and `run` with a prompt) on the figures line after the answer.
-`--assistant off` does without it; `--assistant auto` insists, and fails where it cannot be
-used.
+`--draft off` does without it. For a resident model `--draft on` insists on the
+layer. For a split model the engine first checks the available memory and times its passes.
 
 It drafts one or two tokens for a request that is alone, and the model checks them in one pass.
 While two or more requests run, it rests. So a server with several slots drafts whenever only one
-of them is busy. The engine times its passes and drafts only as many tokens as pay.
+of them is busy. The engine times its passes and drafts only as many tokens as pay. Where the
+answer repeats a longer piece of its own text, as an edited file does, it checks up to seven
+tokens copied from there ([prompt lookup](#prompt-lookup)) if that promises more than the layer.
 
 On an RTX 4090, one request to `qwen3.8:27b` (Q4_K_M, 400 tokens, December 2026):
 
@@ -750,7 +803,12 @@ On an RTX 4090, one request to `qwen3.8:27b` (Q4_K_M, 400 tokens, December 2026)
   without can part at a near tie: [repeatability](limitations.md#repeatability-of-answers).)
 - **What it costs.** The layer reads the prompt too, which takes 2 to 4% longer. It needs memory:
   0.8 GB for the 27B models, a good part of it for two copies of what the model remembers of a
-  sequence. Where less than four times that is free, the engine leaves the layer out and says so.
+  sequence. For a resident model the engine leaves the layer out where less than four times
+  that is free. For a text model split between the processor and the card, it budgets the
+  layer on the card and keeps the recurrent state of the processor layers on the host.
+  It tries one and two proposals within the requested limit. The layer stays only if the
+  measured rounds promise faster decoding after allowing for displaced target layers and
+  the engine can keep the context it would have had without the layer.
 - **Long texts come first.** When a conversation, a prompt or another slot needs the memory and
   nothing else can give it, the engine gives the layer's memory back, says so, and goes on without
   drafting until the model is loaded again. So the longest prompt is as long as without the layer. A prompt
@@ -758,58 +816,146 @@ On an RTX 4090, one request to `qwen3.8:27b` (Q4_K_M, 400 tokens, December 2026)
 - **Plain steps** are taken for requests with images, video, a schema, a constrained tool call
   (strict, forced, a held name, or `parallel_tool_calls: false`) or log probabilities. Tools that
   the model is free to call are no obstacle.
-- **Not used** with `--exact`, `--stable-batching`, `--draft`, a Q8 cache, the CPU, or a model
-  split between card and processor.
+- **Not used** with `--exact`, `--stable-batching`, `--draft`, a Q8 cache or a CPU-only model.
+  Use `--kv-cache native` to try the layer when the engine would otherwise choose Q8.
 
 In `/stats`, `assistant_mode` is `qwen35-nextn`, or `none` once the layer's memory was given back; `tokens.drafted` and `tokens.drafts_accepted` say
 how often it was right.
 
+**Nemotron 3.5 Lightning.** The [store file](models.md#nemotron-35-lightning) holds such a layer too, with 128 experts of its own.
+The engine uses it by itself where every expert fits on the card beside it. The layer takes about 1.6 GB. By the sizes in
+the file that is 35 GB before the caches, so it needs a card of 40 GB or more. On a smaller card the model runs without it,
+and with `--draft on` loading ends with an error. The context is as long as without the layer: it rests while
+conversations need the place of some experts, and gives up its memory where they need that too.
+In `/stats`, `assistant_mode` is `lightning-nextn`.
+
+On a Quadro RTX 8000 48 GB, one request to `nemotron-3.5-lightning:30b` (400 tokens, two starts each, December 2026):
+
+| Answer | With the layer | Without |
+|---|---:|---:|
+| Python code | 144 to 153 tokens/s | 120 |
+| A story | 127 to 128 | 121 to 122 |
+| Reasoning | 159 to 167 | 127 to 128 |
+| A file written out again with one name changed | 258 to 259 | 249 to 250 |
+
+The last row uses prompt lookup in both columns. The layer reads the prompt too, which took 4 to 8% longer.
+
 ## Qwen4 prediction
 
-A Qwen4 file with a `nextn_predict_layers` block can propose one token ahead; the target
+A Qwen4 file with a `nextn_predict_layers` block can propose one token ahead. The target
 checks it and, on a match, emits two tokens in one step. The target samples every token
-itself; the proposal uses no random draw.
-It is off by default: use `--assistant auto` with one slot. It needs the model resident on
-CUDA, the native cache and no `--stable-batching` or `--exact`. In `/stats`,
-`assistant_mode` is `qwen4-nextn`.
+itself. The proposal uses no random draw.
 
-It needs memory beyond the model (the block, a second cache and 1.6 GB working room). For
-`qwen4:35b-a3b`, 24 GB cards refused it or loaded it only at small contexts; 32 GB and 48 GB
-cards loaded it at the default context. Without `--context`, the engine shortens the context
-to fit. Only plain text is eligible; media, constrained output, log probabilities and seeded
-greedy requests take ordinary steps.
+`run`, `chat`, `generate` and `serve` use the block by themselves where it fits on the card
+with every expert, a private native cache and the first positions of a conversation, and
+where its matrices have the target's formats. Stable batching and exact inference rule it out.
+The engine times ordinary steps and steps with prediction, including proposals, and stops
+proposing when the expected tokens per second fall to the ordinary rate or below. It then
+tries again a few requests later. Short requests can skip the trials.
+
+- **The context stays.** It is as long as without the block, less what the block's 35 MB of
+  weights besides its experts take. Its experts lie in memory that conversations can have,
+  like all others. Once a conversation has taken the place of some experts, the block rests
+  and gives its cache back. It drafts again for a new conversation when all experts are back.
+- **What it brings.** On an RTX A5000 24 GB, one request to `qwen4:latest` (400 tokens, December 2026) wrote code
+  at 157 to 167 tokens/s with the block and 123 to 129 without, and reasoned at 161 against 128.
+  On a Quadro RTX 8000 48 GB it was 123 to 128 against 100 for code and 124 to 128 against 102 for reasoning. A story
+  came as fast as without it. An edited file, which prompt lookup already writes faster than any of these,
+  gains nothing. On the 48 GB card a prompt of 1,035,836 tokens fitted with the block loaded.
+- **One request at a time.** On a server with several slots it drafts for a request that runs
+  alone and rests while several run together. An answer that had company goes on without
+  drafts to its end. The block keeps the text of one conversation. The next one goes on from
+  the beginning that both share, such as a system prompt. One that comes back after another had
+  its turn is answered without drafts.
+
+`--draft off` disables prediction. `--draft on` requires it at load, can shorten
+an automatic context to keep every expert on the card, and bypasses the speed comparison. In `/stats`, `assistant_mode`
+is `qwen4-nextn` while the block is available. Check the draft counts to see work done.
+When automatic prediction steps aside, ordinary decoding can still use prompt lookup. It also
+steps aside for the rest of an answer that has copied 32 tokens of its text, as an edited file
+does: lookup checks up to seven tokens there at once, the block one.
+The draft counts then include both sources and the lookup-only aliases are absent.
+
+The block and its experts stay loaded. Its own cache and block index grow with the text.
+If the target needs the memory of the cache, the engine gives it back and continues without prediction.
+The 1.5 GiB left for scratch also applies when prediction is off. Only plain text with a shortlist is eligible.
+Media, constrained output, log probabilities and seeded greedy requests skip prediction.
 
 ## Gemma 4 native assistant
 
 A Gemma 4 whose store manifest has an assistant layer
 (`application/vnd.ollama.image.draft`) uses it by itself in `run`, `chat`, `generate` and
 `serve`; `chat` and `serve` say so on their first line, and `generate` (and `run` with a
-prompt) on the figures line after the answer. `--assistant off` does without it;
-`--assistant auto` insists and fails where there is none. For separate files, use
-`--model TARGET.gguf --assistant ASSISTANT.gguf`.
+prompt) on the figures line after the answer. `--draft off` does without it;
+`--draft on` insists and fails where there is none. For separate files, use
+`--model TARGET.gguf --draft ASSISTANT.gguf`.
 
 A multi-slot server drafts for several plain-text requests in one pass; requests with a
-schema, strict tools, `parallel_tool_calls: false`, log probabilities or media, and many with
+schema, strict tools, `parallel_tool_calls: false` or log probabilities, and many with
 a forced tool call, share the pass with ordinary steps. A request whose tools the model may
-call freely is drafted. The engine chooses the burst length at work, up to `--draft-length`.
+call freely is drafted, and so is one with an image or sound; with one slot, such a request takes
+ordinary steps. The engine chooses the burst length at work, up to `--draft-length`.
 Near a tie, a greedy answer can differ from one without drafting. Where the number of rows
 in a pass affects rounding, seeded greedy requests and greedy requests under `--stable-batching`
 skip drafting even with one slot. The same applies to a separate draft model.
+With several slots, a sampled answer with a `seed` gets the draws that plain steps give it.
+A separate draft beside a split target keeps those draws with one slot too. Other one-slot
+drafts draw more often, so the same seed can give a different answer.
 The engine does not take the assistant by itself with
 `--exact`, a Q8 cache, shared pages, `--stable-batching`, the CPU, media on the command line,
-or too little free memory.
+a model split between the card and the processor, or too little free memory.
 
-**Other drafts.** `--draft D` uses a small model of the same vocabulary; it serves one
-request at a time, and the server defaults to one slot with it. A single-slot text load of
-a large model can print a hint naming a suitable local draft. On a model split between CPU
-and GPU, the draft width adapts up to 31 tokens. `--draft-min-confidence` sets the
-probability below which no token is proposed.
+**Draft models.** `--draft D` uses a small model of the same vocabulary. The server defaults to
+one slot with it. With `--parallel N` it drafts for all plain-text requests that run together, by
+the rules of the assistant above. It cannot read an image or sound, so a request with one takes
+ordinary steps, with any number of slots. An ordinary draft model in a model's package is used by itself
+with one slot; with several, `--draft on` asks for it. `--draft-min-confidence` sets the
+probability below which no token is proposed. A single-slot text load of a large model can print a
+hint naming a suitable local draft.
+
+The small model reads every request too, and it follows every answer, even while the engine proposes
+nothing because the text is hard to guess. That is one small step for each token. So a draft pays where
+the model is many times larger than the draft. With several slots each of them also needs memory for the
+small model's cache, so the context the engine chooses is shorter. Where a conversation finds no
+memory at all, the engine gives the small model's memory back, says so, and goes on without drafting
+until the model is loaded again.
+
+On a split model the engine compares the draft on the processor and on the card where
+each fits. With one slot it can go up to 31 proposals. With several slots it times the
+requests together and reserves a draft cache for each. The target checks at most 32 rows
+in all, including the next input of each request. Where a wider pass could change the
+arithmetic, a greedy or seeded request keeps its ordinary steps. Two requests that run as
+separate steps can still share a check using the same decode kernels.
 
 In `/stats`, `assistant_mode` names the assistant, and `tokens.drafted`,
 `tokens.drafts_accepted`, `tokens.verify_passes`, `tokens.draft_seconds` and
 `tokens.verify_seconds` show how it ran.
 
-**Prompt lookup.** The engine also proposes the request's own earlier text and checks it in
+## Muse Glimmer's draft
+
+`muse-glimmer-1.5:30b` comes with a draft model of 1.9 GB, DFlash2. It proposes up to 15 tokens at once
+from what the model has just computed, and the model checks them in one pass. `run`, `chat`, `generate` and
+`serve` use it by themselves where the card has about 4 GB for it beside the weights. The context stays as long as
+without it: where conversations or images need its memory, the engine gives the draft up, says so, and goes
+on without drafting until the model is loaded again. `--draft off` does without it.
+
+`--draft on` insists on it. The draft then keeps its place, and the context is chosen from what is left.
+For separate files, name it with `--draft FILE`. With either option `serve` has one slot unless you give `--parallel N`.
+
+With several slots it drafts for all plain-text requests that run together, as the Gemma 4 assistant does, with the
+same rules for requests that take ordinary steps and for greedy answers near a tie. It drafts behind images too,
+with any number of slots. The engine
+times its passes and lets as many of the proposed tokens be checked as pays, or none. With many requests
+the drafts get shorter, since a pass checks at most 32 tokens for all of them.
+`--draft-length N` lowers the most for one request.
+
+It needs the whole model on a CUDA card and the native cache, and cannot be combined with
+`--exact` or `--stable-batching`. A conversation does not go on past its context
+with it. In `/stats`, `assistant_mode` is `dflash2`, or `none` once the memory was given back.
+
+## Prompt lookup
+
+The engine also proposes the request's own earlier text and checks it in
 one pass. That helps where an answer repeats what it has read: an edited file, a quoted
 passage, a tool call. It needs no second model. The engine learns at work which repeats are
 worth a check, and tries the others ever more rarely. Free writing gains nothing and was up to 4%
@@ -825,8 +971,11 @@ slower.
   part at a near tie. And the next turn of a conversation can begin to read a few tokens earlier than
   without lookup, which can turn a near tie in its answer.)
   A request whose check finds no memory goes on with plain steps.
-- Requests with images, video, a schema, a constrained tool call or log probabilities take plain steps.
-  Tools that the model is free to call are no obstacle.
+- Beside a [prediction layer](#prediction-layer), in the rounds where a copy promises more.
+- Requests with a schema, a constrained tool call or log probabilities take plain steps.
+  Tools that the model is free to call are no obstacle, and neither are images, video or sound: the
+  engine proposes from the words around them. A model with linear attention, and LFM, takes plain steps
+  while no saved state lies behind the last image or sound, since only tokens can be read again.
 
 One request, tokens a second without → with prompt lookup, December 2026. The rows are of different
 requests, so compare within a row:
@@ -839,8 +988,9 @@ requests, so compare within a row:
 | `llama3.2:3b` on an RTX A4000 | 110 → 220 | 103 → 136 | 129 → 129 |
 | `lfm3:1.7b` on an RTX A4000 | 203 → 297 | 199 → 295 | 205 → 202 |
 
-`SCALLAMA_LOOKUP=0` turns it off, and `1` allows it in passes of any number of requests
-([tuning](tuning.md)). `/stats` reports `tokens.lookup_drafted` and `tokens.lookup_accepted`.
+`SCALLAMA_LOOKUP=0` turns it off, and `1` allows it in passes of any number of requests,
+except for the models that draft only while one request runs ([tuning](tuning.md)). When lookup is the only source of drafts, `/stats` reports
+`tokens.lookup_drafted` and `tokens.lookup_accepted`.
 
 ## Embeddings
 
@@ -1021,7 +1171,9 @@ than the longest pass ends healthy requests: one pass over a long prompt can tak
 seconds. Decoding its media and waiting for a slot are no progress, so together they have
 one work time. Set `max_tokens` to bound the length of an answer. A long answer without
 `stream` sends nothing until it is complete, and many clients give up after some minutes:
-stream it. A client that disconnects is cancelled; a stream whose reader stalls for several
+stream it. A stream whose client has gone ends with the next write. Without `stream` the request
+ends only if the client reset the connection. After an ordinary close it runs to its end,
+because a client that has closed only its sending side still waits for the answer. A stream whose reader stalls for several
 seconds (the write limit is 10 s) is cancelled with `output_backlog` or `write_timeout`. Model
 progress during a write extends the work deadline. The write limit stays fixed. At the
 default limits, `H = 512 MiB` admits 64 requests with 2 MiB bodies.

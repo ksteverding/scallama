@@ -2,13 +2,13 @@ package scallama
 
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.sampling.{GrammarVocabulary, SamplingParams}
-import scallama.backend.{Backend, CpuBackend, Foreseen, KvCacheType, KvWanted, Measuring, Preparing}
+import scallama.backend.{Backend, CpuBackend, EarlyLaunches, KvCacheType, KvFormatNeeds, MeasureMode, StartProgress}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, Lens, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
+import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
 import scallama.tokenizer.templates.Lfm2MoeTemplate
-import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Stretch, Tokenizer}
+import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Segment, Tokenizer}
 import scallama.video.Video
 import scallama.vision.{ImageInput, PixtralEncoder, PixtralVision}
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
@@ -38,7 +38,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   require(options.parallel >= 1 && options.parallel <= Transformer.MaxLogitRows, s"parallel must be 1 to ${Transformer.MaxLogitRows}")
   val config: ModelConfig = ModelConfig.fromGguf(gguf)
-  NemoFiles.check(gguf, config, mediaGguf, options)
+  private val activeWeights = NemoFiles.checked(gguf, config, mediaGguf, options)
   // A looped model's layers read keys and values only in the native format (`nativeOnly` below).
   require(config.looping.isEmpty || options.kvCacheType != KvCacheType.Q8, s"$modelName is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out")
   private def layout(pairs: Boolean) = PrefixSharing.choose(options, config, hasMedia, pairs)
@@ -84,46 +84,41 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private def nativeOnly = config.looping.map(_ => "a looped model").orElse(config.nemo.map(_ => "NemoChonk attention"))
   private def kvWanted(sharing: Boolean, withPartner: Boolean) = Option.when(options.kvCacheType == KvCacheType.Auto) {
     val heads = config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet
-    KvWanted(positions = contextSize, sequences = options.parallel, remembered = config.statePlanes(contextSize, _).sum,
+    KvFormatNeeds(positions = contextSize, sequences = options.parallel, remembered = config.statePlanes(contextSize, _).sum,
       native = footprint(KvCacheType.Native, sharing), packed = footprint(KvCacheType.Q8, sharing), heads = heads,
       needsNative = (if withPartner then options.needsNativeKv else options.targetNativeKv).orElse(nativeOnly),
-      called = if options.exact then "float32" else "float16", floor = Option.when(options.contextAsFits)(KvWanted.NativeFloor))
+      called = if options.exact then "float32" else "float16", floor = Option.when(options.contextAsFits)(KvFormatNeeds.NativeFloor))
   }
   // The model as the device keeps it with what it saw of the card: its tensors by name, shape
   // and format, never its path.
-  private val tensors = gguf.tensors.values.mkString("\n")
+  private val tensors = activeWeights.tensors.values.mkString("\n")
   private def initialPositions = if options.contextAsFits then contextSize.min(SessionCache.First) else contextSize
   private def denseRequest(layout: PrefixSharing, withPartner: Boolean, minimum: Int, limit: Option[Int]) =
-    import DenseRequest.{Context, Prediction}
+    import DenseRequest.Context
     val batch = batchRows
     val positions = limit.getOrElse(initialPositions)
-    val draft = decoder.standalone.filter(_ => withPartner)
+    val draft = decoder.small.filter(_ => withPartner)
     val media = (vision.nonEmpty && gemmaProjector.isEmpty) || hearing.nonEmpty || voice.nonEmpty
-    val assistant = withPartner && decoder.assistant.isDefined && !decoder.unasked
     val drafting = decoder.drafting(draft, layout, alone, plainOptions)
     val context = if !options.contextAsFits then Context.Explicit else if limit.isEmpty then Context.Automatic else Context.Fixed
     val image = gemmaProjector.fold(DenseRequest.Image())(g => DenseRequest.Image(g.frameFloor, g.encodingHeap))
-    val prediction =
-      if decoder.predicts(layout.active) then Prediction.Layer
-      else if assistant then Prediction.Assistant
-      else Prediction.Off
     DenseRequest.fromEnvironment(DenseRequest(gguf, config, batch, positions, slots = options.parallel,
       draft = draft, drafting = drafting, context = context, sharing = layout.active, minimum = minimum,
-      media = media, image = image, predictionMode = prediction))
+      media = media, image = image, predictionMode = decoder.onCard(layout.active, withPartner)))
   // Only the worker opens a backend, after the tokenizer and prompt metadata are valid.
   private def openBackend(layout: PrefixSharing, withPartner: Boolean = true, minimum: Int = 0, limit: Option[Int] = None): Backend = makeBackend.fold[Backend] {
     EncoderWorker.device(options.device, config.pooling.isDefined) match
-      case Device.Cpu => CpuBackend.forModel(config.architecture, gguf, options.kvCacheType, options.preparing)
+      case Device.Cpu => CpuBackend.forModel(config.architecture, activeWeights, options.kvCacheType, options.preparing)
       case _ if config.architecture.textEncoder => CudaBackend(deviceIndex = options.gpu, exact = options.exact, preparing = options.preparing, adapting = false, encoderOnly = true, stableBatching = options.stableBatching)
       case Device.Auto | Device.Cuda =>
         CudaBackend(deviceIndex = options.gpu, exact = options.exact, kvCacheType = options.kvCacheType, stableBatching = (if withPartner then options else plainOptions).stableText(config, layout.active), preparing = options.preparing, model = Some(tensors), scoreCap = config.attentionSoftCap,
           situ = config.looping.map(_.activation),
-          footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = gguf +: draftGguf.filter(_ => withPartner).toSeq,
-          adapting = options.adapting, reporting = options.measuring == Measuring.ForReport, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
+          footprint = Some(footprint(options.kvCacheType, layout.active)), expertFiles = activeWeights +: draftGguf.filter(_ => withPartner).toSeq,
+          adapting = options.adapting, reporting = options.measuring == MeasureMode.ForReport, kvWanted = kvWanted(layout.active, withPartner), dense = Some(denseRequest(layout, withPartner, minimum, limit)))
   }(_())
   val tokenizer: Tokenizer = Vocabulary.checked(config, Tokenizer.fromGguf(gguf), gguf.tensor("token_embd.weight").rows)
   val parallel: Int        = options.parallel
-  private[scallama] def weightBytes: Long = gguf.byteSize
+  private[scallama] def weightBytes: Long = activeWeights.byteSize
 
   /** The image input, if the model came with one that this engine can run. An image whose rows
     * must be evaluated together has to fit in one batch, together with one token of every other
@@ -160,7 +155,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   private val templateSource = ModelStore.chatTemplate(modelName, gguf)
   private val modelLabels = Lfm2MoeTemplate.labels(gguf)
-  private[scallama] val template = ChatTemplate.select(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource, modelLabels)
+  private[scallama] val template = ChatTemplate.select(config.architecture.id, tokenizer.specialToken(_).isDefined, templateSource, modelLabels).map(_.writtenFor(tokenizer))
 
   /** How the model's chat format was found: from its family's template, from the marks of a common
     * format, or not at all.
@@ -210,7 +205,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     (description, kv, encoder)
   }
   export prompts.{noVideo, reader, reasonsBeforeCall, supportsAudio, supportsImages, supportsJsonTools, supportsTools}
-  private[scallama] lazy val reportFormat = server.MetricsReport.format(loaded.promptLookup)
+  private[scallama] lazy val reportFormat = server.MetricsReport.format(loaded.promptLookup && loaded.mode == DraftMode.Off)
 
   def prefixSharing: Boolean = sharingChoice.active
 
@@ -221,13 +216,13 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * are kept in 8 bits, or why they stay in the native format though the context does not fit
     * in it.
     */
-  def kvCacheSaid: Option[String] = loaded.reportBackend.flatMap(_.kvChoice.said).filter(_ => loaded.decoder.flatMap(_.placement).isEmpty)
+  def kvCacheSaid: Option[String] = loaded.reportBackend.flatMap(_.kvChoice.note).filter(_ => loaded.decoder.flatMap(_.placement).isEmpty)
   /** The worker prices the draft between passes. A closed engine gives no estimate. */
   private[scallama] def draftPrice(file: GgufFile): Option[String] =
     val price = new java.util.concurrent.atomic.AtomicReference(Option.empty[String])
     val reply = new CompletableFuture[Either[Rejection, Unit]]
     def estimate = loaded.reportBackend.flatMap(_ => loaded.decoder).flatMap(_.placement).flatMap(_.pricedHint(file, options.splitDraftWidth))
-    submit(Command.Aside(() => price.set(estimate), reply), reply): Unit
+    submit(Command.BetweenPasses(() => price.set(estimate), reply), reply): Unit
     price.get()
 
   def denseSaid: Option[String] = loaded.decoder.flatMap(_.placement).map(_.description)
@@ -246,7 +241,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * (`FinishReason.Context` says so).
     */
   def slotContext: Int = loaded.slotContext
-  private[scallama] def goesOn: Boolean = loaded.goesOn
+  private[scallama] def beyondContext: Boolean = loaded.beyondContext
 
   private[scallama] def encoderDeviceError = loaded.deviceError
   private[scallama] def decoderRecovery = loaded.recovery.get
@@ -261,7 +256,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** How many passes the device was given early, before the host launched them, since the model
     * loaded, and how many of those had to be run again. None where the backend counts none.
     */
-  def backendForeseenPasses: Option[Foreseen] = loaded.reportBackend.flatMap(_.foreseenPasses)
+  def backendEarlyPasses: Option[EarlyLaunches] = loaded.reportBackend.flatMap(_.foreseenPasses)
 
   /** How many positions of the context `prompt` takes. This is for a caller that asks before it
     * sends something that may not fit.
@@ -296,23 +291,24 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       _       <- logProbsRefusal(native, spoken = false)
       grammar <- constraints.sampler(native)
       encoded <- prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer)
-      result  <- {
-        val rests = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
-        val job = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens)
+      lens    <- native.lens.traverse(LensRequests.beside(this, encoded.inputs, _, native.cacheSalt))
+      rests    = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
+      job      = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens)
+      result  <-
         try submit(Command.Generate(job), job.result)
         catch case interrupted: InterruptedException =>
           job.result.cancel(false): Unit
           throw interrupted
-      }
-    yield result
+      read    <- lens.traverse(_(job.answer))
+    yield if read.isEmpty then result else result.copy(lens = read.headOption)
 
   /** A spoken answer to `encoded`, sent as a request among the others. Words go to `onText` and
     * sound goes to `onSound` while it is being made, and the whole answer comes back at the end.
     */
-  private def spoken(request: CompletionRequest, encoded: Encoded, continuing: Boolean, speaking: Lfm3Voice, onText: String => Unit, onSound: Array[Float] => Unit): Either[Rejection, Spoken] =
+  private def spoken(request: CompletionRequest, encoded: Encoded, continuing: Boolean, speaking: Lfm3Voice, onText: String => Unit, onSound: Array[Float] => Unit): Either[Rejection, SpeechResult] =
     val output = SpeechOutput(continuing, onSound)
     val job   = Job(request.copy(maxTokens = Math.min(request.maxTokens, EngineLimits.MostSpeech)), encoded, chunk => onText(chunk.text), metrics, tokenizer, aloud = Some(output.aloud))
-    submit(Command.Generate(job), job.result).map(r => Spoken(r.text, output.samples, speaking.rate, r.promptTokens, r.completionTokens, r.finish))
+    submit(Command.Generate(job), job.result).map(r => SpeechResult(r.text, output.samples, speaking.rate, r.promptTokens, r.completionTokens, r.finish))
 
   /** The samples per second of the model's speech, if the model speaks. */
   def speechRate: Option[Int] = voice.filter(_ => speaks).map(_.rate)
@@ -323,7 +319,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     */
   def readOut(text: String, voice: String = "female", language: String = "en", sampling: SamplingParams = SamplingParams())(
       onSound: Array[Float] => Unit = _ => ()
-  ): Either[Rejection, Spoken] =
+  ): Either[Rejection, SpeechResult] =
     for
       speaking <- this.voice.filter(_ => speaks).toRight(mute)
       _        <- RequestValidation.sampling(sampling)
@@ -337,10 +333,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * and so on. Words and sound are given to `onText` and `onSound` as they are made, on the
     * engine thread, and come back whole at the end.
     */
-  def completeAloud(request: CompletionRequest)(onText: String => Unit = _ => (), onSound: Array[Float] => Unit = _ => ()): Either[Rejection, Spoken] =
+  def completeAloud(request: CompletionRequest)(onText: String => Unit = _ => (), onSound: Array[Float] => Unit = _ => ()): Either[Rejection, SpeechResult] =
     for
       _        <- RequestValidation.sampling(request.sampling)
       _        <- logProbsRefusal(request, spoken = true)
+      _        <- Either.cond(request.lens.isEmpty, (), Rejection.Unsupported("a lens does not read a spoken answer"))
       _        <- Either.cond(request.grammar.isEmpty && !request.constrainedNativeTools && request.strictTool.isEmpty, (), Rejection.Unsupported("structured generation requires a text response"))
       marks    <- speechMarks.toRight(mute)
       speaking <- voice.toRight(mute)
@@ -354,7 +351,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   /** The segments in which a video is looked at part by part: each is as long as this model
     * can be shown at the usual size and rate of its frames.
     */
-  private[scallama] def videoParts(video: Array[Byte]): Either[Rejection, Seq[Stretch]] =
+  private[scallama] def videoParts(video: Array[Byte]): Either[Rejection, Seq[Segment]] =
     for
       eyes  <- prompts.videoInput
       parts <- Video.parts(video, eyes, hearing.filter(_ => prompts.supportsAudio), videoRoom(slotContext)).left.map(Rejection.InvalidInput(_))
@@ -366,7 +363,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * This is for videos too long to be shown whole in frames of a size that says anything.
     * `onNote` receives the note on each part as it is made, together with the part's number.
     */
-  def watch(video: Array[Byte], question: String)(onNote: (Int, PartNote) => Unit = (_, _) => ()): Either[Rejection, Watched] =
+  def watch(video: Array[Byte], question: String)(onNote: (Int, PartNote) => Unit = (_, _) => ()): Either[Rejection, VideoAnswer] =
     generating.flatMap(_ => WorkQueue.current(workQueue).duringWatch(watching.answer(video, question, onNote)))
 
   /** The `k` most likely next tokens after `prompt`, with their log-probabilities. */
@@ -381,14 +378,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     * ([[scallama.model.Lens]]).
     */
   def lens(prompt: Prompt, ask: LensAsk): Either[Rejection, LensReading] =
-    Lens.refusal(config).map(why => Rejection.Unsupported(s"the lens does not read $modelName: $why")).toLeft(())
-      .flatMap(_ => prompts.encode(prompt))
-      .filterOrElse(_.inputs.forall(_.isToken), Rejection.InvalidInput("the lens reads text only: the prompt has an image, a recording or a video in it"))
-      .flatMap(encoded => Lens.taps(config, ask, encoded.inputs.length).left.map(Rejection.InvalidInput(_)).map(encoded -> _))
-      .flatMap { (encoded, taps) =>
-        val reply = new CompletableFuture[Either[Rejection, LensReading]]
-        submit(Command.Lens(encoded.inputs, taps, ask.top, reply), reply)
-      }
+    prompts.encode(prompt).flatMap(encoded => LensRequests.plan(this, encoded.inputs, ask)).flatMap(LensRequests.read(this, _))
 
   /** A model that reads a text as a whole has nothing to say about what comes next. */
   private def generating: Either[Rejection, Unit] =
@@ -418,7 +408,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   private def passRows(backend: Backend, context: Int, drafting: => Boolean): Int = if batchRows != Transformer.DefaultBatch || options.stableBatching then batchRows else
     val sized = if options.contextAsFits then context.min(SessionCache.First) else context
     val rowBytes = kvRowBytes(if options.kvCacheType == KvCacheType.Q8 then KvCacheType.Q8 else KvCacheType.Native)
-    LoadParts.passRows(backend, gguf, config, sized, options.parallel, rowBytes, if drafting then decoder.bytes(sized, rowBytes) else 0L)
+    LoadParts.passRows(backend, gguf, config, sized, options.parallel, rowBytes, if drafting then decoder.bytes(backend, sized, rowBytes) else 0L)
 
   /** The rows that go through a layer together. A model that reads a prompt as a whole and can
     * be shown images needs room for their rows in one pass.
@@ -491,7 +481,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   /** Test hook: the worker throws `error` at its next command, as a failing device would. */
   private[scallama] def failWorker(error: Throwable): Unit =
-    inbox.offer(Command.Aside(() => throw error, new CompletableFuture())): Unit
+    inbox.offer(Command.BetweenPasses(() => throw error, new CompletableFuture())): Unit
 
   /** Body of the engine thread: loads the model, then schedules until shut down. */
   // A failed load or worker, fatal errors included, marks the engine gone and answers its callers.
@@ -511,7 +501,8 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
           DenseLoading.using(CpuBackend.forModel(config.architecture, gguf, options.kvCacheType, options.preparing))((b, release) => serve(b, None, release))
         case retry: LoadParts.WithoutPartner if retry.getSuppressed.isEmpty =>
           releaseDraft
-          load(alone, Some(retry.getMessage), retry.boundary)
+          val replanning = (decoder.small.nonEmpty && options.parallel > 1) || config.architecture == Architecture.Qwen35
+          load(alone, Some(retry.getMessage), if replanning then None else retry.boundary)
     catch case error: Throwable =>
       // The engine reports that it is gone before anything is torn down. That way readers stop
       // sending work, and every caller still waiting gets an answer.
@@ -538,9 +529,9 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     lazy val tower = eyes
     // The rows of a pass depend on what experts and caches find free (`passRows`). So an image
     // encoder that cannot free its memory for them is loaded before that number is chosen.
-    if config.experts.nonEmpty && vision.exists(!_.givesWay) then tower: Unit
+    if config.experts.nonEmpty && vision.exists(!_.stagesWeights) then tower: Unit
     def drafting = omittedAtOpen.isEmpty && decoder.declined(backend).isEmpty
-    val model = options.preparing.during(Preparing.Step.Weights)(Transformer(backend, gguf, passRows(backend, limit.getOrElse(contextSize), drafting), positions = limit.getOrElse(contextSize)))
+    val model = options.preparing.during(StartProgress.Step.Weights)(Transformer(backend, gguf, passRows(backend, limit.getOrElse(contextSize), drafting), positions = limit.getOrElse(contextSize)))
     // Sequence slots are created as requests need them. What a backend keeps in spare memory
     // (experts, decoded weights) must leave room for them. The measurement of the multiplication
     // variants already needs to know how much room they must leave.
@@ -548,7 +539,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     val asked = if leftOut.isDefined then alone else paired
     val choice = if asked.active && model.placement.exists(_.count == config.layers) then asked.copy(unmet = Seq("all decoder layers are on the processor")) else asked
     val sharing = choice.active
-    val slots = decoder.reserveSlots(model, contextSize, limit, sharing)
+    val slots = decoder.reserveSlots(model, contextSize, limit, sharing, leftOut.nonEmpty)
     val tuneAttention = decoder.trials(model, slots.ordinary)
     val beforeParts = slots.beforeParts
     val ears = hearing.map(input => LoadParts.component("sound encoder")(input.encoder(backend)))
@@ -561,16 +552,19 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       val assistant = assisting.map(_.load(model, options.parallel))
       // Size the cache after loading the encoder. Otherwise its resident weights and buffers
       // would come out of the space set aside for experts.
-      if vision.nonEmpty then LoadParts.beforeFirst(model, slots.ordinary, slots.pages, slots.state)(tower): Unit
+      if vision.nonEmpty then SlotMemory.beforeFirst(model, slots.ordinary, slots.pages, slots.state)(tower): Unit
       LoadParts.Paired[model.type](assistant, slots.withExperts(draft))
     }
-    val predictor = decoder.prediction(model, slots.reserved, limitWithExperts, sharing)(use)
-    val ahead = decoder.ahead(model, limitWithExperts, sharing, alone = omitted.nonEmpty)
+    val predictor = if omitted.nonEmpty then None else decoder.prediction(model, slots.reserved, limitWithExperts, sharing)(use)
+    val ahead = slots.loadPrediction(limitWithExperts, alone = omitted.nonEmpty)
+    // Whether the model's own layer drafts and has experts.
+    val routed = predictor.isDefined || ahead.routed
+    val automatic = pairedAutomatically || decoder.unasked && routed
     val each = predictor.fold(limitWithExperts)(_.context)
-    val shared = slots.shared(beforeParts)
-    tuneAttention(each, pairedAutomatically)
+    val shared = slots.shared(beforeParts, ahead.lent)
+    tuneAttention(each, automatic)
 
-    def prepareScheduler(): LoadParts.Running = LoadParts.partner(pairedAutomatically) {
+    def prepareScheduler(): LoadParts.Running = LoadParts.partner(automatic || model.placement.nonEmpty && ahead.proposer.nonEmpty) {
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
       val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, EngineLoader.replayOptions(options, each)))
       val lookup = PromptLookup.chosen(config, measuring = options.measuring).filter(_ => options.promptLookup)
@@ -578,19 +572,19 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       val scheduler = Scheduler(model, draft = draft.map(_.session), eyes = tower, ears = ears, talker = talker,
         options = (if leftOut.nonEmpty then plainOptions else options).copy(contextSize = each, kvCacheType = backend.kvFormat),
         sharing = sharing, metrics = metrics, stopTokens = stopTokens, inbox = inbox, assisting = assistant, closing = () => !lifecycle.state.ready,
-        predictor = predictor, ahead = ahead.layer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}",
+        predictor = predictor, ahead = ahead.proposer, weights = s"${gguf.path.getFileName}:${gguf.byteSize}",
         lookup = lookup.isDefined, lookupRequests = lookup.getOrElse(0),
         onFatal = (error, reason) => { lifecycle.failed(reason); recovery.observe(error) },
         firstPositions = Some(reservation.first), pool = shared)
       use((() => scheduler.releaseSlots(includeDraft = false)): AutoCloseable)
+      if model.placement.nonEmpty && ahead.proposer.exists(_.most == 0) then
+        throw IllegalArgumentException("the slots needed the memory reserved for drafting")
       val allocated = slots.pages.filter(_ => model.placement.isDefined).fold(scheduler.initialCacheBytes)(_.cache(each, options.parallel))
-      val policy =
-        if predictor.isDefined then LoadParts.ExpertPolicy.Resident
-        else if pairedAutomatically then LoadParts.ExpertPolicy.RequireRoom
-        else LoadParts.ExpertPolicy.Flexible
-      val loaded = LoadParts.experts(model, reservation, allocated, draft, policy)
-      val experts = loaded.map(LoadParts.placementLine(_, each, contextSize, config, options.contextAsFits,
-        gguf.byteSize + draftGguf.filter(_ => draft.isDefined).fold(0L)(_.byteSize)))
+      val policy = ExpertParts.Policy.of(resident = routed && !decoder.unasked, automatic)
+      val loaded = ExpertParts.load(model, reservation, allocated, draft, policy)
+      if config.experts.nonEmpty && backend.deviceMemory.nonEmpty then ahead.proposer.foreach(_.rehearse(each))
+      val experts = loaded.map(ExpertParts.placementLine(_, each, contextSize, config, options.contextAsFits,
+        weightBytes + draftGguf.filter(_ => draft.isDefined).fold(0L)(_.byteSize)))
       LoadParts.Running(scheduler, experts, recovery)
     }
 
@@ -601,10 +595,10 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     shared.foreach(pool => Console.err.println(Messages.slotPool(options.parallel, pool.pages * slots.pageBytes)))
     backend.servingReady()
     lifecycle.ready()
-    started.complete(Described(description, model, each, mode = DraftMode.of(assistant, draft, predictor, ahead.layer),
+    started.complete(Described(description, model, each, mode = DraftMode.of(assistant, draft, predictor, ahead),
       experts = experts.map(backend.servingLine), parkedIn = scheduler.parkedIn, promptLookup = scheduler.promptLookup,
       leftOut = omitted.orElse(ahead.leftOut), layout = choice.afterLoad(omitted).copy(copies = scheduler.forks),
-      recovery = Some(recovery), goesOn = scheduler.goesOn, drafts = () => ahead.layer.forall(_.most > 0)))
+      recovery = Some(recovery), beyondContext = scheduler.beyondContext, drafts = () => predictor.forall(_.available) && ahead.proposer.forall(_.most > 0)))
     scheduler.schedule()
   }.get
 

@@ -78,6 +78,30 @@ object Recode:
     val rounded = Math.signum(level) * Math.floor(Math.abs(level) + 0.5)
     Math.max(-Byte.MaxValue.toDouble, Math.min(Byte.MaxValue.toDouble, rounded)).toByte
 
+  /** Expand part of one Q5_0 matrix into the upload buffer. A transfer may split
+    * a Q8_0 block, even between the two bytes of its original scale.
+    *
+    * @param from the matrix's byte offset in the source
+    * @param offset where the requested bytes start in the expanded matrix
+    */
+  private[scallama] def q5ToQ8(source: MemorySegment, from: Long, offset: Long, dst: MemorySegment): Unit =
+    val first = offset / Q8Bytes
+    val end = Math.ceilDiv(offset + dst.byteSize(), Q8Bytes.toLong)
+    val levels = new Array[Byte](Q8Values)
+    loop(Math.toIntExact(end - first)) { i =>
+      val block = first + i
+      val in = from + block * GgmlType.Q5_0.blockBytes
+      val out = block * Q8Bytes - offset
+      val lo = (-out).max(0L)
+      val hi = (dst.byteSize() - out).min(Q8Bytes.toLong)
+      if lo < Q8ScaleBytes then
+        MemorySegment.copy(source, in + lo, dst, out + lo, hi.min(Q8ScaleBytes.toLong) - lo)
+      if hi > Q8ScaleBytes then
+        Dequant.levels(GgmlType.Q5_0, source, in, levels)
+        val start = lo.toInt.max(Q8ScaleBytes)
+        MemorySegment.copy(levels, start - Q8ScaleBytes, dst, ValueLayout.JAVA_BYTE, out + start, hi.toInt - start)
+    }
+
   /** Converts a tensor in a leveled format to Q8_0.
     *
     * A block of a leveled format holds its scale and its levels. It becomes one Q8_0 block for

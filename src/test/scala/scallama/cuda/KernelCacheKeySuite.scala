@@ -10,7 +10,7 @@ class KernelCacheKeySuite extends munit.FunSuite:
     val linear = Input("attention.cu")
     val paged = Input(linear.file, DenseEntries.PagedRows)
     val installed = scala.collection.mutable.ArrayBuffer.empty[String]
-    val modules = KernelCache.start(Seq(linear, paged, linear), scallama.backend.Preparing.Silent) { input =>
+    val modules = KernelCache.start(Seq(linear, paged, linear), scallama.backend.StartProgress.Silent) { input =>
       assert(Thread.currentThread() ne driver)
       Prepared(input.file, input.defines.getOrElse("PAGED_ROWS", "linear"), None, () => fail("no driver"))
     } { prepared =>
@@ -37,9 +37,9 @@ class KernelCacheKeySuite extends munit.FunSuite:
     for file <- List("recurrent.cu", "streams.cu", "encoder.cu") do
       assertEquals(key(file), ordinary, file)
     // Check the compiler options independently of keptName, including the target and code form.
-    val parts = timed.sorted.flatMap(f => Seq(f, Kept.key(Seq(f, "(8,6)", "13.1", "device code") ++ Nvrtc.Options*)))
-    assertEquals(ordinary, Kept.key(parts*))
-    val old = Kept.key(timed.take(5) ++ Nvrtc.Options*)
+    val parts = timed.sorted.flatMap(f => Seq(f, FileStore.key(Seq(f, "(8,6)", "13.1", "device code") ++ Nvrtc.Options*)))
+    assertEquals(ordinary, FileStore.key(parts*))
+    val old = FileStore.key(timed.take(5) ++ Nvrtc.Options*)
     assertNotEquals(ordinary, old)
   }
 

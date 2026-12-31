@@ -29,13 +29,13 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     ujson.Obj("id" -> model.modelName, "object" -> "model", "created" -> started, "owned_by" -> "scallama",
       "context_length" -> model.slotContext, "meta" -> ujson.Obj("n_ctx" -> model.slotContext),
       "architecture" -> ujson.Obj("input_modalities" -> takes, "output_modalities" -> (Seq(gives) ++ Option.when(model.speaks)("audio"))))
-  private def models(ex: HttpExchange)(answer: Seq[Engine] => Either[Refusal, ujson.Value]): Unit =
-    if !ready then refuse(ex, Refusal(503, "engine_unavailable", s"${engine.modelName} is not available"))
+  private def models(ex: HttpExchange)(answer: Seq[Engine] => Either[HttpError, ujson.Value]): Unit =
+    if !ready then refuse(ex, HttpError(503, "engine_unavailable", s"${engine.modelName} is not available"))
     else answer(engine +: encoder.toSeq).fold(refuse(ex, _), respond(ex, 200, _))
   private def model(ex: HttpExchange): Unit =
     val id = ex.getRequestURI.getPath.stripPrefix(OneModel)
     models(ex)(_.find(_.modelName.stripSuffix(":latest") == id.stripSuffix(":latest")).map(modelCard)
-      .toRight(Refusal(404, "model_not_found", s"model '$id' is not loaded")))
+      .toRight(HttpError(404, "model_not_found", s"model '$id' is not loaded")))
   private type Post = (HttpExchange, Array[Byte]) => Unit
   private def listed(ex: HttpExchange): Unit =
     models(ex)(loaded => Right(ujson.Obj("object" -> "list", "data" -> ujson.Arr.from(loaded.map(modelCard)))))
@@ -75,7 +75,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
             try
               memory.charge(scallama.ResponseMemory.envelopeBytes(engine.modelName.length))
               ScopedValue.where(scallama.ResponseMemory.scope, memory).run(() => posts(path)(ex, body))
-            catch case _: scallama.ResponseMemory.Exceeded => refuse(ex, Refusal.of(scallama.Rejection.ResponseSize))
+            catch case _: scallama.ResponseMemory.Exceeded => refuse(ex, HttpError.of(scallama.Rejection.ResponseSize))
           }
         }
     }
@@ -99,8 +99,8 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
 
   /** An answer with audio, for a chat with a model that speaks. */
   private def spoken(ex: HttpExchange, parsed: Parsed, reply: Reply): Unit =
-    if !reply.chat then refuse(ex, Refusal(400, "unsupported", "an answer with audio is a chat completion"))
-    else if !engine.speaks then refuse(ex, Refusal.of(engine.mute))
+    if !reply.chat then refuse(ex, HttpError(400, "unsupported", "an answer with audio is a chat completion"))
+    else if !engine.speaks then refuse(ex, HttpError.of(engine.mute))
     else if parsed.stream then aloudStream(ex, parsed, reply)
     else aloud(ex, parsed.request, reply)
 
@@ -112,8 +112,8 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
   private def watched(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
     val seen =
       for
-        asked <- videoQuestion(request.prompt).toRight(Refusal.invalid("'video_parts' takes one user message with one video and a question"))
-        seen  <- engine.watch(asked.video, asked.question)().left.map(Refusal.of)
+        asked <- videoQuestion(request.prompt).toRight(HttpError.invalid("'video_parts' takes one user message with one video and a question"))
+        seen  <- engine.watch(asked.video, asked.question)().left.map(HttpError.of)
       yield seen
     seen match
       case Left(refusal) => refuse(ex, refusal)
@@ -140,7 +140,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     */
   private def aloud(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
     engine.completeAloud(request)() match
-      case Left(rejection) => refuse(ex, Refusal.of(rejection))
+      case Left(rejection) => refuse(ex, HttpError.of(rejection))
       case Right(said) =>
         val audio    = ujson.Obj("id" -> s"audio-${java.util.UUID.randomUUID}", "data" -> Base64.getEncoder.encodeToString(SpeechFormat.Wav.encode(said)), "format" -> "wav", "transcript" -> said.text)
         val message  = ujson.Obj("role" -> "assistant", "content" -> said.text, "audio" -> audio)
@@ -165,7 +165,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val asked =
       for
         request <- SpeechRequest.read(body)
-        rate    <- engine.speechRate.toRight(Refusal.of(engine.mute))
+        rate    <- engine.speechRate.toRight(HttpError.of(engine.mute))
       yield (request, rate)
     asked match
       case Left(refusal) => refuse(ex, refusal)
@@ -173,7 +173,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         def read() = engine.readOut(request.text, request.voice, request.language)()
         if request.stream then RawSpeech.stream(ex, ingress, request.format, rate)(read())
         else read() match
-          case Left(rejection) => refuse(ex, Refusal.of(rejection))
+          case Left(rejection) => refuse(ex, HttpError.of(rejection))
           case Right(said) =>
             val sound = request.format.encode(said)
             ex.getResponseHeaders.set("X-Scallama-Finish-Reason", said.finish.tag)
@@ -186,10 +186,10 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val answered =
       for
         json    <- RequestParser.document(body)
-        _       <- Either.cond(engine.decides, (), Refusal(501, "unsupported", s"${engine.modelName} is not a decision model"))
-        request <- DecisionRequest.parse(json).left.map(Refusal.invalid)
+        _       <- Either.cond(engine.decides, (), HttpError(501, "unsupported", s"${engine.modelName} is not a decision model"))
+        request <- DecisionRequest.parse(json).left.map(HttpError.invalid)
         _ = scallama.ResponseMemory.current.foreach(_.charge(DecisionMemory.bytes(request)))
-        decided <- engine.decide(request).left.map(Refusal.of)
+        decided <- engine.decide(request).left.map(HttpError.of)
       yield decided
     answered match
       case Left(refusal) => refuse(ex, refusal)
@@ -199,13 +199,16 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
 
   /** The whole answer in one response. */
   private def answer(ex: HttpExchange, request: CompletionRequest, reply: Reply): Unit =
-    engine.complete(request)().left.map(Refusal.of).flatMap { result =>
-      ChatEvents.recovered(request, result, engine.reader, asked => engine.complete(asked)()).left.map(Refusal.of).flatMap { case (asked, generated) =>
-        answered(asked, generated, engine.reader).map(choice => (choice, generated))
-      }
-    } match
+    val made =
+      for
+        first              <- engine.complete(request)().left.map(HttpError.of)
+        (asked, generated) <- ChatEvents.recovered(request, first, engine.reader, asked => engine.complete(asked)()).left.map(HttpError.of)
+        choice             <- answered(asked, generated, engine.reader)
+      yield (choice, generated)
+    made match
       case Left(refusal) => refuse(ex, refusal)
       case Right((choice, result)) =>
+        result.lens.foreach(reading => choice("lens") = LensOption.content(engine.tokenizer, reading))
         val response = reply.envelope(reply.kind, Seq(choice))
         response("usage") = usage(result)
         response("timings") = timings(result)
@@ -216,7 +219,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val made = mutable.ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
-      val writer = ChatEvents.Writer(reply)
+      val writer = ChatEvents.Writer(reply, reading => Some(LensOption.content(engine.tokenizer, reading)))
       lazy val events: AnswerStream.Events = ingress.events(ex, () => ring.ask(), Option.when(reply.chat)(() => writer.alive(events)))
       def generate(request: CompletionRequest)(feed: SampledText => Unit) =
         AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)

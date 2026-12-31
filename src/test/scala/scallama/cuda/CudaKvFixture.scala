@@ -12,7 +12,7 @@ private[cuda] trait CudaKvFixture extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(device(driver))
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = true, q8 = false, direct = false)
         val layout = KvLayout.dense(2 * KvPool.Rows, Seq(width))

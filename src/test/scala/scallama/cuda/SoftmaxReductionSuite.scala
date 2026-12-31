@@ -13,7 +13,7 @@ class SoftmaxReductionSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val (rows, positions) = (5, 513)
         val input = Array.fill(rows * positions)(20f)

@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemoryFault, MemorySize, Releasable, Span, Stowed, WindowRows}
+import scallama.backend.{Backend, Closing, KeptAfter, KvLayout, KvLost, MemoryFault, MemorySize, Releasable, Span, Spilled, WindowRows}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import scala.collection.mutable
 
@@ -45,7 +45,7 @@ private final class Kept[S, R <: AutoCloseable](val state: S):
   *               before it (`passing`).
   */
 private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B, config: ModelConfig, context: Int = 0, first: Int = 0)(
-    cached: Option[(KvLayout, () => backend.KvCache)] = None) extends SessionCache.Beside:
+    cached: Option[(KvLayout, () => backend.KvCache)] = None, hostStates: Option[HostStates[backend.Memory]] = None) extends SessionCache.CacheExtra:
   private val rings = cached.filter((layout, _) => layout.compact)
   /** The indexer's keys of a sequence that may grow beyond what attention reads whole (`Indexing`).
     * They have room for as many positions as the cache has. They grow with it and leave the device
@@ -53,7 +53,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     */
   private enum Index:
     case Here(positions: Int, memory: backend.Memory)
-    case Away(host: Option[Stowed[MemorySize, backend.Memory]])
+    case Away(host: Option[Spilled[MemorySize, backend.Memory]])
   private def sized(positions: Int) = config.indexMemory(context, positions)
   private val indexed = new AtomicReference(
     sized(first).filter(_ => backend.choosesBlocks).map(size => Index.Here(first, backend.memory(config.recurrent.count(!_), size)): Index))
@@ -84,10 +84,11 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
             indexed.set(Some(Index.Here(positions, more)))
             true
 
-  def stow(rows: Int): Unit = if rows == 0 then
-    val unused = spare.toVector
-    spare.clear()
-    unused.foreach(backend.releaseMemory)
+  def spill(rows: Int): Unit = if rows == 0 then
+    if hostStates.isEmpty then
+      val unused = spare.toVector
+      spare.clear()
+      unused.foreach(backend.releaseMemory)
     indexed.set(if releaseIndex() then Some(Index.Away(None)) else None)
   else
     try
@@ -114,7 +115,19 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
       host.foreach(_.close())
       true
 
-  private def fresh(size: MemorySize) = backend.memory(config.recurrent.count(identity), size)
+  private def fresh(size: MemorySize): backend.Memory =
+    val state = backend.memory(config.recurrent.count(identity), size)
+    hostStates.foreach(_.add(state))
+    state
+  private def discard(state: backend.Memory): Unit =
+    hostStates.foreach(_.remove(state))
+    backend.releaseMemory(state)
+  private def remember(from: backend.Memory, to: backend.Memory): Unit =
+    backend.remember(from, to)
+    hostStates.foreach(_.remember(from, to))
+  private def clear(state: backend.Memory): Unit =
+    backend.clear(state)
+    hostStates.foreach(_.clear(state))
   private val size = Indexing.state(config, context)
   private val owned = new AtomicReference(size.map(fresh))
   def live: Option[backend.Memory] = owned.get()
@@ -135,8 +148,16 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     def rows: Option[Rows] = None
 
   private val marks = mutable.ArrayBuffer.empty[Mark]
-  /** The memory of a removed mark, kept for the next one: at most one. */
+  /** A spare for the next mark. A split keeps all its spares from the start (`reserveMarks`). */
   private val spare = mutable.ArrayBuffer.empty[backend.Memory]
+  private def addSpare(shape: MemorySize): Unit = spare += backend.allocatingState(fresh(shape)): Unit
+
+  /** A split slot must not ask for device memory after readiness. Even with all marks held,
+    * a pass can need one more state before it is known which mark it replaces.
+    */
+  def reserveMarks(): Unit = for shape <- size if hostStates.nonEmpty do
+    for _ <- marks.length + spare.length until Transformer.MaxMarks + 1 do addSpare(shape)
+
   /** The marks of a check whose proposals are being decided. Their positions come after every mark. */
   private val checked = mutable.ArrayBuffer.empty[Checked]
 
@@ -156,9 +177,10 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     */
   private def letGo(gone: Iterable[Mark]): Unit =
     val free = gone.flatMap(_.kept.letGo()).toVector
-    val kept = free.take(1 - spare.length)
-    spare ++= kept
-    Closing.inOrder(free.drop(kept.length).map(state => () => backend.releaseMemory(state))*)
+    val kept = if hostStates.isDefined then free else free.take(1 - spare.length)
+    // A pass may already have written the new mark into the last spare.
+    spare.prependAll(kept)
+    Closing.inOrder(free.drop(kept.length).map(state => () => discard(state))*)
 
   /** Continues from the marks `other` has made within the first `end` positions, which both sequences hold
     * from then on. Nothing is copied: what this sequence remembers itself comes from the last of them
@@ -169,7 +191,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     marks ++= other.marks.iterator.takeWhile(_.at <= end).map(mark => new Mark(mark.at, mark.kept.held(), mark.tails))
     // A sequence that never wrapped its rings holds every row where its position says, and so does the copy
     // of its first rows. Of one that did wrap its rings, a ring's rows are no copy of anything: the marks
-    // bring their own (`gives`).
+    // bring their own (`sharesMarks`).
     floor = if other.floor == 0 then 0 else Int.MaxValue
 
   /** Whether `mark` has the rows that a sequence reads from the rings at that mark, or takes them now
@@ -187,7 +209,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     * sequence has wrapped its rings, those marks keep what they read from the rings; marks that have not
     * kept it yet take it now.
     */
-  def gives(end: Int): Boolean = rings match
+  def sharesMarks(end: Int): Boolean = rings match
     case Some((_, cache)) if floor != 0 =>
       marks.iterator.takeWhile(_.at <= end).forall(keeps(_, cache()))
     case _ => true
@@ -221,7 +243,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     lastMark
 
   def restore(): Unit = if ahead then
-    for state <- live do last.fold(backend.clear(state))(m => backend.remember(m.state, state))
+    for state <- live do last.fold(clear(state))(m => remember(m.state, state))
     // What the rings held before the mark is still there, or the mark has kept it. A sequence that begins
     // anew reads none.
     for (_, cache) <- rings do last match
@@ -235,7 +257,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
 
   def mark(position: Int, history: SessionHistory): Unit = for state <- live if !marks.lastOption.exists(_.at == position) do
     restore()
-    keep(position, history, tails.fold(Map.empty[Int, ConvTail])(_.snapshot))(backend.remember(state, _))
+    keep(position, history, tails.fold(Map.empty[Int, ConvTail])(_.snapshot))(remember(state, _))
 
   /** Marks `position`, after every other mark, with a state that `write` makes: one that comes from
     * somewhere else than the sequence.
@@ -254,12 +276,15 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
       val dropped = marks.remove(marks.length - 2)
       history.forgetMark(dropped.at)
       letGo(Some(dropped))
+    // Outside the scheduler a split session can still need a spare. It owns both parts of
+    // that state even if the write fails.
+    if hostStates.isDefined && spare.isEmpty then addSpare(shape)
     val made = backend.allocatingState {
       val to = spare.lastOption.getOrElse(fresh(shape))
       write(to)
       to
     }
-    spare.clear()
+    if spare.nonEmpty then spare.remove(spare.length - 1): Unit
     marks += new Mark(position, new Held(made), tails)
 
   /** What is remembered at `position`, where that position is marked, or at `end`, where the sequence
@@ -284,7 +309,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   /** A state for the check of one proposal, which the sequence keeps for the next check. */
   def spareState: backend.Memory =
     if spare.isEmpty then
-      try spare += backend.allocatingState(fresh(size.get))
+      try addSpare(size.get)
       catch case error if MemoryFault.allocationFailed(error) => throw VerificationShortage(error)
     spare.last
 
@@ -299,7 +324,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
     checked.clear()
     spare.clear()
     tails.foreach(_.clear())
-    Closing.inOrder(states.map(state => () => backend.releaseMemory(state)) :+ (() => releaseIndex(): Unit)*)
+    Closing.inOrder(states.map(state => () => discard(state)) :+ (() => releaseIndex(): Unit)*)
 
 /** The states that a check of proposals leaves, holding what the layers remember after some of its rows.
   * Only one sequence at a time has proposals checked, and they are decided before the next pass, so all
@@ -311,7 +336,7 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   * (`Steps.checked`). With recorded answers and draft lengths of up to seven, this lost less than 1%
   * compared with a state for every row.
   */
-private[model] final class CheckStates[B <: Backend & Singleton](val backend: B, config: ModelConfig):
+private[model] final class CheckStates[B <: Backend & Singleton](val backend: B, config: ModelConfig)(host: Option[HostStates[backend.Memory]]):
   private type States = Releasable[Vector[backend.Memory]]
 
   /** The engine thread lends the states to a check. Even a shortage during that pass
@@ -340,7 +365,8 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
       if size == before then of else throw IllegalStateException("cannot resize states during a check")
     case _ =>
       giveBack(): Unit
-      val made = backend.releasable(size.fold(Vector.empty)(s => Vector.fill(CheckStates.Places)(backend.memory(config.recurrent.count(identity), s))))
+      val device = backend.releasable(size.fold(Vector.empty)(s => Vector.fill(CheckStates.Places)(backend.memory(config.recurrent.count(identity), s))))
+      val made = host.fold(device)(_.checks(device))
       held = Held.Available(made, size)
       made
 
@@ -390,5 +416,5 @@ private[scallama] object CheckStates:
     */
   val Rows = 8
 
-  def ready(model: Transformer, context: Int = Int.MaxValue): Boolean = model.walk.checks.ready(context)
-  def giveBack(model: Transformer): Boolean = model.walk.checks.giveBack()
+  def ready(model: Transformer, context: Int = Int.MaxValue): Boolean = model.layerPass.checks.ready(context)
+  def giveBack(model: Transformer): Boolean = model.layerPass.checks.giveBack()

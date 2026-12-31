@@ -27,7 +27,7 @@ class StableTextEligibilitySuite extends munit.FunSuite:
     assertEquals(stable.stableUnmet(dense.copy(experts = Some(ExpertShape(4, 2, 16))), false), Seq("a model with experts"))
     assertEquals(EngineOptions(kvCacheType = KvCacheType.Q8).stableUnmet(dense, false), Seq.empty)
     assertEquals(stable.copy(kvCacheType = KvCacheType.Q8, draftModel = Some("draft")).stableUnmet(dense, false), Seq("a quantized KV cache", "a draft model"))
-    assertEquals(stable.copy(assistantModel = Some("auto")).stableUnmet(dense, false), Seq("a decoder requested with --assistant"))
+    assertEquals(stable.copy(assistantModel = Some("auto")).stableUnmet(dense, false), Seq("a decoder requested with --draft"))
     assertEquals(stable.copy(device = Device.Cpu).stableUnmet(dense.copy(experts = Some(ExpertShape(4, 2, 16))), true),
       Seq("the CPU backend", "shared KV pages", "a model with experts"))
   }
@@ -68,7 +68,7 @@ class StableTextEligibilitySuite extends munit.FunSuite:
     val paired = PrefixSharing.choose(server, dense, false, pairs = true)
     assertEquals(paired.unmet, Seq("a decoder that came with the model"))
     assert(!paired.active)
-    for reason <- Seq("too little free device memory for the decoder", "the engine selected 8-bit KV for the context") do
+    for reason <- Seq("too little free device memory for the decoder", "the engine selected 8-bit KV for the context (--kv-cache native keeps the decoder, with a shorter context)") do
       assertEquals(paired.afterLoad(Some(reason)).unmet, Seq(s"the bundled decoder needed a private cache and was then left out ($reason)"))
     assert(PrefixSharing.choose(server.copy(prefixSharing = Some(true)), dense, false, pairs = true).active)
     assertEquals(PrefixSharing.choose(server.copy(stableBatching = true), dense, false, pairs = true).unmet, Seq("stable batching"))
@@ -79,7 +79,7 @@ class StableTextEligibilitySuite extends munit.FunSuite:
     val media = "a model with image input, sound input or voice output"
     val cases = Seq(
       (ordinary.copy(draftModel = Some("draft")), dense, false, "a draft model"),
-      (ordinary.copy(assistantModel = Some("auto")), dense, false, "a decoder requested with --assistant"),
+      (ordinary.copy(assistantModel = Some("auto")), dense, false, "a decoder requested with --draft"),
       (ordinary, dense, true, media),
       (ordinary, dense.copy(causal = false), false, "noncausal attention"),
       (ordinary, dense.copy(conv = Some(3), recurrent = IArray(true)), false, "recurrent memory"),

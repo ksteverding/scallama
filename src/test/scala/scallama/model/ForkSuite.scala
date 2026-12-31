@@ -1,7 +1,7 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.backend.{Backend, CpuBackend, GrownKv, KvCacheType, KvLayout, LendingWorth, MemorySize, Stowed}
+import scallama.backend.{Backend, CpuBackend, GrownKv, KvCacheType, KvLayout, LendingBenefit, MemorySize, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.gguf.GgufFile
 
@@ -46,7 +46,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
             fork.mark()
             read(fork, said(8, 4))(4)
             fork.history.bindSources(Map(picture -> "picture"))
-            assertEquals(Fork.gives(source, two, fork.history.sourceKeys), at)
+            assertEquals(Fork.sharedPrefix(source, two, fork.history.sourceKeys), at)
             assertEquals(Fork(model)(source, fork, two, at), at)
             assertEquals(fork.position -> fork.commonPrefix(two), at -> at)
             assertEquals(wound.truncate(at), at)
@@ -79,8 +79,8 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
         for end <- Seq(6, prompt.length - 1) do
           source.eval(prompt.slice(source.position, end), _ => Rows(new Array[Float](9 * model.config.inputWidth), columns = 3))
           source.mark()
-        assertEquals(Fork.gives(source, prompt, Map(picture -> "a cat")), prompt.length - 1)
-        assertEquals(Fork.gives(source, prompt, Map(picture -> "a dog")), 6)
+        assertEquals(Fork.sharedPrefix(source, prompt, Map(picture -> "a cat")), prompt.length - 1)
+        assertEquals(Fork.sharedPrefix(source, prompt, Map(picture -> "a dog")), 6)
       }
     }
   }
@@ -125,8 +125,8 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
           override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
             growths.incrementAndGet()
             if !stowed && refused.compareAndSet(false, true) then GrownKv(cache, None) else super.grownKv(cache, wanted, rows)
-          override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
-            Some(new Stowed[KvLayout, KvCache]:
+          override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
+            Some(new Spilled[KvLayout, KvCache]:
               def bytes = 1L
               def back(size: KvLayout): KvCache =
                 refused.set(true)
@@ -147,12 +147,12 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
             slot.eval(prompt.take(kept)): Unit
             slot.mark()
           val idle = scala.collection.mutable.ArrayBuffer(source)
-          val begun = scala.collection.mutable.ArrayBuffer.empty[Transformer#Session]
-          val forks = scallama.PrefixForks[model.type](model)(idle, slot => begun += slot: Unit)
+          target.history.noted()
+          val forks = scallama.PrefixForks[model.type](model)(idle)
           val borrowed = forks.borrow(target, prompt, kept, Seq(source, target))
           assert(refused.get())
-          assertEquals((borrowed, target.position, Fork.gives(target, prompt, Map.empty)), (kept, kept, kept))
-          assert(begun.isEmpty)
+          assertEquals((borrowed, target.position, Fork.sharedPrefix(target, prompt, Map.empty)), (kept, kept, kept))
+          assertEquals(target.history.stayed, kept)
           assertEquals(idle.toSeq, Seq(source))
           assertEquals(target.eval(prompt.drop(kept)).toList, alone.eval(prompt.drop(kept)).toList)
           if !stowed then Using.resource(small()) { next =>
@@ -174,7 +174,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
       val short = java.util.concurrent.atomic.AtomicBoolean(false)
       val backend = new CpuBackend():
         // Experts want what a sequence does not use, so an emptied cache goes back to its first size.
-        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1e9, 1.0))
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1e9, 1.0))
         override def memory(layers: Int, size: MemorySize): Memory =
           if short.get then throw CudaError("the index", outOfMemory = true) else super.memory(layers, size)
       Using.resource(backend) { backend =>
@@ -185,7 +185,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
         source.mark()
         read(target, said(7, 50))(50)
         short.set(true)
-        val forks = scallama.PrefixForks[model.type](model)(scala.collection.mutable.ArrayBuffer.empty, _ => ())
+        val forks = scallama.PrefixForks[model.type](model)(scala.collection.mutable.ArrayBuffer.empty)
         intercept[ContextOverflow](forks.borrow(target, prompt, 0, Seq(source, target)))
         // With memory again the slot is as good as a new one.
         short.set(false)
@@ -203,7 +203,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
       val backend = new CpuBackend:
         private var indexBytes = 0L
         private var limit = Long.MaxValue
-        override private[scallama] def stowMemory(saved: Memory, part: MemorySize) = Some(new Stowed[MemorySize, Memory]:
+        override private[scallama] def stowMemory(saved: Memory, part: MemorySize) = Some(new Spilled[MemorySize, Memory]:
           private val layers = saved.maps.length
           def bytes = part.devicePlanes(layers).sum
           def back(size: MemorySize) =
@@ -213,7 +213,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
             remember(saved, made, part)
             made
           def close() = ())
-        override private[scallama] def stowKv(cache: KvCache, written: Int) = Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def stowKv(cache: KvCache, written: Int) = Some(new Spilled[KvLayout, KvCache]:
           def bytes = kvCacheBytes(cache.layout)
           def back(size: KvLayout) =
             if blocked.get() || size.positions > written || indexBytes > limit then throw CudaError("no room for both", outOfMemory = true)
@@ -269,7 +269,7 @@ class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
               assert(fresh.room(prompt.length))
               assertEquals(fresh.reservedPositions, room)
             }
-            val forks = scallama.PrefixForks[model.type](model)(scala.collection.mutable.ArrayBuffer.empty, _ => ())
+            val forks = scallama.PrefixForks[model.type](model)(scala.collection.mutable.ArrayBuffer.empty)
             assertEquals(forks.borrow(target, prompt, 6, Seq(source, target)), 21)
             assertEquals(target.reservedPositions, room)
             assertEquals(target.eval(prompt.drop(21)).toList, source.eval(prompt.drop(21)).toList)

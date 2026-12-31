@@ -6,7 +6,7 @@ package scallama
   */
 private object SharedPass:
   enum Pass:
-    case Normal, Decode
+    case Normal, Decode, PairFirst, PairLast
     case Prefill(rows: Int)
 
   /** The longest time a pass may take when it also carries a sequence that is generating. The

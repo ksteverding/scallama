@@ -25,13 +25,13 @@ class AdaptiveSuite extends munit.FunSuite:
   }
 
   test("the state is the reason in half of the last readings of work or more, heat before power, else not throttled") {
-    assertEquals(CardState.verdict(Seq.fill(10)(Power | Hot)), Some(ByHeat))
-    assertEquals(CardState.verdict(Seq.fill(5)(Power) ++ Seq.fill(5)(Hot)), Some(ByHeat))
-    assertEquals(CardState.verdict(Seq.fill(6)(Power) ++ Seq.fill(4)(Hot)), Some(ByPower))
-    assertEquals(CardState.verdict(Seq.fill(4)(Power) ++ Seq.fill(6)(0L)), Some(NotThrottled))
+    assertEquals(CardState.stateOf(Seq.fill(10)(Power | Hot)), Some(ByHeat))
+    assertEquals(CardState.stateOf(Seq.fill(5)(Power) ++ Seq.fill(5)(Hot)), Some(ByHeat))
+    assertEquals(CardState.stateOf(Seq.fill(6)(Power) ++ Seq.fill(4)(Hot)), Some(ByPower))
+    assertEquals(CardState.stateOf(Seq.fill(4)(Power) ++ Seq.fill(6)(0L)), Some(NotThrottled))
     // Other reasons (the clock asked for by the application, a brake from outside) are not these.
-    assertEquals(CardState.verdict(Seq.fill(10)(0x1L | 0x80L)), Some(NotThrottled))
-    assertEquals(CardState.verdict(Seq.fill(9)(Hot)), None)
+    assertEquals(CardState.stateOf(Seq.fill(10)(0x1L | 0x80L)), Some(NotThrottled))
+    assertEquals(CardState.stateOf(Seq.fill(9)(Hot)), None)
   }
 
   test("a state stands for the work since it began, over the readings of the last ten seconds of work") {
@@ -66,7 +66,7 @@ class AdaptiveSuite extends munit.FunSuite:
   private def runBy(seed: Int, other: Long => Double, start: Machine, seen: Seen, n: Int = 3, most: Int = 20_000): (Machine, Seq[(Event, Long)]) =
     val random  = Random(seed)
     val key     = Comparing.key(n).get
-    val verdict = start.stands(key)
+    val verdict = start.currentFor(key)
     @scala.annotation.tailrec
     def go(m: Machine, i: Int, at: Long, said: Vector[(Event, Long)]): (Machine, Seq[(Event, Long)]) =
       if i >= most || m.decided.contains((seen.state, key)) then (m, said)
@@ -91,7 +91,7 @@ class AdaptiveSuite extends munit.FunSuite:
     */
   private def traffic(seed: Int, other: Double, start: Machine, base: Double = 12e6, most: Int = 100_000): (Machine, Seq[Event]) =
     val random  = Random(seed)
-    val verdict = start.stands(3)
+    val verdict = start.currentFor(3)
     def length  = 300 + random.nextInt(141)
     @scala.annotation.tailrec
     def go(m: Machine, i: Int, at: Long, positions: Vector[Int], lengths: Vector[Int], said: Vector[Event]): (Machine, Seq[Event]) =
@@ -334,8 +334,8 @@ class AdaptiveSuite extends munit.FunSuite:
   }
 
   test("the same basis reads kept winners and does not compare again") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-same-basis")))
-    val store = Remembered(disk, "card")
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-same-basis")))
+    val store = MeasureStore(disk, "card")
     val basis = "basis-same"
     val key = Comparing.kept(ByPower, 3)
     store(key) = Comparing.write(Profile.Rules, basis)
@@ -360,8 +360,8 @@ class AdaptiveSuite extends munit.FunSuite:
   }
 
   test("a different basis ignores the old winner and compares again") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-basis-change")))
-    val store = Remembered(disk, "card")
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-basis-change")))
+    val store = MeasureStore(disk, "card")
     val key = Comparing.kept(ByPower, 3)
     store(key) = "measured@A"
     Using.resource(Adaptive("basis-change-fixture", Some(store), Profile.Rules)) { adaptive =>
@@ -386,7 +386,7 @@ class AdaptiveSuite extends munit.FunSuite:
   }
 
   test("the basis covers both sets, kernels and calibration thresholds") {
-    import scallama.backend.Measuring
+    import scallama.backend.MeasureMode
     import scallama.gguf.GgmlType
     import RowSharing.{Candidates, Chosen, Way}
     val format = GgmlType.Q4_K
@@ -400,7 +400,7 @@ class AdaptiveSuite extends munit.FunSuite:
     def choices(rules: Chosen, measured: Chosen): Seq[String] =
       Using.resource(Adaptive("basis-test-fixture", None, Profile.Rules)) { adaptive =>
         val plans = RowPlans(false, Some(adaptive))
-        plans.calibrate(format, cols, rows, candidates, None, Measuring.AsKept)((_, _, _) => Map(true -> rules, false -> measured))
+        plans.calibrate(format, cols, rows, candidates, None, MeasureMode.AsKept)((_, _, _) => Map(true -> rules, false -> measured))
         plans.choicesWritten
       }
     val baseChoices = choices(rulesA, measuredA)
@@ -431,8 +431,8 @@ class AdaptiveSuite extends munit.FunSuite:
   }
 
   test("an upgrade keeps the card state and compares only used pairs") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-upgrade")))
-    val store = Remembered(disk, "card")
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-upgrade")))
+    val store = MeasureStore(disk, "card")
     PowerLimit.Seen(true, 1, PowerLimit.Evidence.Readings(10, 10, 10)).keep(Some(store))
     for state <- CardState.values; k <- Comparing.Keys do store(Comparing.kept(state, k)) = Profile.Measured.written
     assertEquals(store(PowerLimit.What).flatMap(PowerLimit.read), Some(true))

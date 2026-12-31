@@ -5,7 +5,7 @@ import scallama.Prompt
 
 class NemoChonkStreamSuite extends munit.FunSuite:
   import NemoChonkPromptSuite.{encoder, tokenizer}
-  import Piece.*
+  import ResponseEvent.*
   import PromptText.{caller, template as sampled}
 
   private val template = ChatTemplate.select("nemochonk", tokenizer.specialToken(_).isDefined).get
@@ -17,8 +17,8 @@ class NemoChonkStreamSuite extends munit.FunSuite:
   private def production = encoder.reader(Prompt.Chat(Seq(Message(Role.User, "Hi")), tools = tools))
 
   // Only the grouping of adjacent text deltas can depend on the cut.
-  private def combined(pieces: Seq[Piece]): Seq[Piece] =
-    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+  private def combined(pieces: Seq[ResponseEvent]): Seq[ResponseEvent] =
+    pieces.foldLeft(Vector.empty[ResponseEvent]) { (out, piece) =>
       (out.lastOption, piece) match
         case (Some(Content(a)), Content(b))     => out.init :+ Content(a + b)
         case (Some(Reasoning(a)), Reasoning(b)) => out.init :+ Reasoning(a + b)
@@ -26,7 +26,7 @@ class NemoChonkStreamSuite extends munit.FunSuite:
         case _ => out :+ piece
     }
 
-  private def everySplit(wire: PromptText, fresh: => ResponseReader): Seq[Piece] =
+  private def everySplit(wire: PromptText, fresh: => ResponseReader): Seq[ResponseEvent] =
     val input = SampledText.opening(wire, tokenizer)
     assertEquals(input.text, wire.text)
     val whole = fresh
@@ -90,11 +90,11 @@ class NemoChonkStreamSuite extends munit.FunSuite:
       val chunks = Seq(utf8.feed(bytes.take(split)), utf8.feed(bytes.drop(split)), utf8.flush())
       val reader = ResponseReader(template, true, tools).streaming
       val found = chunks.flatMap(reader.feed) ++ reader.finish()
-      assertEquals(found.collect { case Piece.Reasoning(s) => s }.mkString, " 🐝[TOOL_CALLS]how?", split)
-      assertEquals(found.collect { case Piece.Content(s) => s }.mkString, "  Hi  Zürich  Done!", split)
-      assertEquals(found.collect { case Piece.CallStart(name) => name }, Seq("lookup", "lookup"), split)
-      assertEquals(found.collect { case Piece.Arguments(s) => s }.mkString, args + args, split)
-      assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(true, true), split)
+      assertEquals(found.collect { case ResponseEvent.Reasoning(s) => s }.mkString, " 🐝[TOOL_CALLS]how?", split)
+      assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString, "  Hi  Zürich  Done!", split)
+      assertEquals(found.collect { case ResponseEvent.CallStart(name) => name }, Seq("lookup", "lookup"), split)
+      assertEquals(found.collect { case ResponseEvent.Arguments(s) => s }.mkString, args + args, split)
+      assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true, true), split)
   }
 
   test("a split marker after malformed arguments still starts the next call") {
@@ -102,27 +102,27 @@ class NemoChonkStreamSuite extends munit.FunSuite:
     for split <- wire.indices do
       val reader = ResponseReader(template, false, tools).streaming
       val found = reader.feed(wire.take(split)) ++ reader.feed(wire.drop(split)) ++ reader.finish()
-      assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(false, true), split)
-      assertEquals(found.collect { case Piece.Arguments(s) => s }.mkString, "oops" + args, split)
+      assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false, true), split)
+      assertEquals(found.collect { case ResponseEvent.Arguments(s) => s }.mkString, "oops" + args, split)
     val reader = ResponseReader(template, false, tools).streaming
     val cut = reader.feed("[TOOL_CALLS]lookup[ARGS]oops[TOOL_") ++ reader.finish()
-    assertEquals(cut.collect { case Piece.Arguments(s) => s }.mkString, "oops[TOOL_")
+    assertEquals(cut.collect { case ResponseEvent.Arguments(s) => s }.mkString, "oops[TOOL_")
   }
 
   test("the separator between parallel strict calls is not an answer") {
     val reader = ResponseReader(template, false, tools).parallel
     val found = reader.feed(call + "\n" + call) ++ reader.finish()
-    assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(true, true))
-    assertEquals(found.collect { case Piece.Content(s) => s }.mkString, "")
+    assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true, true))
+    assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString, "")
   }
 
   test("a call without a name is incomplete, whole and streamed") {
     for stream <- Seq(false, true) do
       val reader = ResponseReader(template, false, tools, streamArguments = stream)
       val found = reader.feed("[TOOL_CALLS][ARGS]{}") ++ reader.finish()
-      assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(false))
-      assertEquals(found.collect { case Piece.Content(s) => s }.mkString, "[TOOL_CALLS][ARGS]{}")
-      assertEquals(found.collect { case Piece.CallStart(n) => n }, Nil)
+      assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false))
+      assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString, "[TOOL_CALLS][ARGS]{}")
+      assertEquals(found.collect { case ResponseEvent.CallStart(n) => n }, Nil)
   }
 
   test("a sampled call marker ends an incomplete header, its ordinary spelling stays in bad arguments") {
@@ -133,20 +133,20 @@ class NemoChonkStreamSuite extends munit.FunSuite:
       reader.feed(chunk) ++ reader.finish()
     val first = marker + "broken"
     val found = read(first + call, Seq(0, first.length))
-    assertEquals(found.collect { case Piece.CallStart(n) => n }, Seq("lookup"))
-    assertEquals(found.collect { case Piece.Content(s) => s }.mkString, first)
-    assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(false, true))
+    assertEquals(found.collect { case ResponseEvent.CallStart(n) => n }, Seq("lookup"))
+    assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString, first)
+    assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false, true))
     val quoted = read(marker + "lookup[ARGS]oops" + call, Seq(0))
-    assertEquals(quoted.collect { case Piece.Arguments(s) => s }.mkString, "oops" + call)
-    assertEquals(quoted.collect { case Piece.CallEnd(ok) => ok }, Seq(false))
+    assertEquals(quoted.collect { case ResponseEvent.Arguments(s) => s }.mkString, "oops" + call)
+    assertEquals(quoted.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false))
   }
 
   test("a stream keeps whitespace between the arguments marker and the object") {
     val reader = ResponseReader(template, true, tools).streaming
     val text = " \t\n" + args
     val found = ("[TOOL_CALLS]lookup[ARGS]" + text).grouped(1).flatMap(reader.feed).toList ++ reader.finish()
-    assertEquals(found.collect { case Piece.Arguments(s) => s }.mkString, text)
-    assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(true))
+    assertEquals(found.collect { case ResponseEvent.Arguments(s) => s }.mkString, text)
+    assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true))
   }
 
   test("a new sampled call after an unfinished object starts a separate call outside a string") {
@@ -158,12 +158,12 @@ class NemoChonkStreamSuite extends munit.FunSuite:
     for split <- 0 to text.length if split == text.length || !Character.isLowSurrogate(text(split)) do
       val reader = ResponseReader(template, false, tools, controls = Map(9 -> marker)).streaming
       val pieces = reader.feed(sampled.slice(0, split)) ++ reader.feed(sampled.slice(split, text.length)) ++ reader.finish()
-      assertEquals(pieces.collect { case Piece.CallStart(name) => name }, Seq("broken", "lookup"), split)
-      assertEquals(pieces.collect { case Piece.CallEnd(ok) => ok }, Seq(false, true), split)
-      assertEquals(pieces.collect { case Piece.Arguments(s) => s }.mkString, broken + args, split)
+      assertEquals(pieces.collect { case ResponseEvent.CallStart(name) => name }, Seq("broken", "lookup"), split)
+      assertEquals(pieces.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false, true), split)
+      assertEquals(pieces.collect { case ResponseEvent.Arguments(s) => s }.mkString, broken + args, split)
     val reader = ResponseReader(template, false, tools).streaming
     val cut = reader.feed(marker + "broken[ARGS]{" + "[TOOL_") ++ reader.finish()
-    assertEquals(cut.collect { case Piece.Arguments(s) => s }.mkString, "{[TOOL_")
+    assertEquals(cut.collect { case ResponseEvent.Arguments(s) => s }.mkString, "{[TOOL_")
   }
 
   test("a strict call ending in the Tekken token for a brace and newline has no answer after it") {
@@ -171,6 +171,6 @@ class NemoChonkStreamSuite extends munit.FunSuite:
       val reader = ResponseReader(template, false, tools).automatic
       val text = call + "\n"
       val found = reader.feed(text.dropRight(split)) ++ reader.feed(text.takeRight(split)) ++ reader.finish()
-      assertEquals(found.collect { case Piece.CallEnd(ok) => ok }, Seq(true), split)
-      assertEquals(found.collect { case Piece.Content(s) => s }.mkString, "", split)
+      assertEquals(found.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true), split)
+      assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString, "", split)
   }

@@ -11,18 +11,18 @@ class MistralToolStreamSuite extends munit.FunSuite:
     for split <- 0 to Opening.length do
       val stream = reader("lookup")
       val early = stream.feed(broken + Opening.take(split))
-      assertEquals(early.collect { case Piece.Content(s) => s }.mkString, broken, split)
-      assertEquals(early.count(_ == Piece.CallEnd(false)), 1, split)
+      assertEquals(early.collect { case ResponseEvent.Content(s) => s }.mkString, broken, split)
+      assertEquals(early.count(_ == ResponseEvent.CallEnd(false)), 1, split)
       val later = stream.feed(Opening.drop(split) + "lookup[ARGS]{}") ++ stream.finish()
-      assertEquals(later.collect { case Piece.CallStart(name) => name }, Seq("lookup"), split)
-      assertEquals(later.count(_ == Piece.CallEnd(true)), 1, split)
+      assertEquals(later.collect { case ResponseEvent.CallStart(name) => name }, Seq("lookup"), split)
+      assertEquals(later.count(_ == ResponseEvent.CallEnd(true)), 1, split)
 
   test("an offered name can reach the header limit with the argument marker split at any character"):
     for size <- Seq(64, 256) do
       val name = "a" * size
       val stream = reader(name)
       val pieces = (Opening + name + "[ARGS]{}").grouped(1).flatMap(stream.feed).toList ++ stream.finish()
-      assertEquals(pieces, List(Piece.CallStart(name), Piece.Arguments("{"), Piece.Arguments("}"), Piece.CallEnd(true)))
+      assertEquals(pieces, List(ResponseEvent.CallStart(name), ResponseEvent.Arguments("{"), ResponseEvent.Arguments("}"), ResponseEvent.CallEnd(true)))
 
   test("header searches resume within one marker of the last chunk"):
     val input = new StringBuilder("a" * 48)
@@ -37,14 +37,14 @@ class MistralToolStreamSuite extends munit.FunSuite:
     val stream = reader("lookup")
     val spaces = " " * 100
     val prefix = stream.feed(Opening + "lookup[ARGS]" + spaces)
-    assertEquals(prefix, Seq(Piece.CallStart("lookup"), Piece.Arguments(spaces)))
-    assertEquals(stream.feed("{}") ++ stream.finish(), Seq(Piece.Arguments("{"), Piece.Arguments("}"), Piece.CallEnd(true)))
+    assertEquals(prefix, Seq(ResponseEvent.CallStart("lookup"), ResponseEvent.Arguments(spaces)))
+    assertEquals(stream.feed("{}") ++ stream.finish(), Seq(ResponseEvent.Arguments("{"), ResponseEvent.Arguments("}"), ResponseEvent.CallEnd(true)))
 
   test("a stream retains no copy of malformed argument text it has sent"):
     val bad = "oops" * 1024
     val input = new StringBuilder("lookup[ARGS]" + bad + "[TOOL_")
     val (next, sent) = begin(streaming = true, BoundedJson.depth).read(input, from => input.indexOf(Opening, from))
-    assertEquals(sent, Seq(Piece.CallStart("lookup"), Piece.Arguments(bad)))
+    assertEquals(sent, Seq(ResponseEvent.CallStart("lookup"), ResponseEvent.Arguments(bad)))
     assertEquals(input.result(), "[TOOL_")
     next.get.state match
       case BadArgs(_, raw) => assert(raw.isEmpty)
@@ -71,4 +71,4 @@ class MistralToolStreamSuite extends munit.FunSuite:
       assertEquals(reader.bufferedOpeners, 0)
       if thought then reader.feed("[/THINK]") else reader.feed("""" }""")
       val end = reader.feed(chunk) ++ reader.feed("lookup[ARGS]{}") ++ reader.finish()
-      assertEquals(end.collect { case Piece.CallEnd(ok) => ok }, Seq(true))
+      assertEquals(end.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true))

@@ -1,7 +1,7 @@
 package scallama.cuda
 
-import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
-import ExpertFfn.{MostExperts, MostUsed}
+import scallama.backend.{ExpertGating, ExpertRouting, RouterBiasSpace, Routes, Routing}
+import ExpertRouting.{MostExperts, MostUsed}
 import Kernels.{blocks, MaxGridY, Warp}
 
 /** Keeps routing weights in routing order, whether the weights stay on the device or the host
@@ -27,21 +27,21 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
   /** The host needs the IDs for admission and use counts. The routing weights can stay on the
     * device until a miss or a product without a grouped tile needs them.
     */
-  final class Selection(val experts: Array[Int], val shares: DevPtr, val ids: DevPtr):
+  final class Selection(val experts: Array[Int], val routeWeights: DevPtr, val ids: DevPtr):
     /** Uploads where the chosen experts are, from this pass's pool and stage. Admission may have
       * reused any expert slot since the last pass.
       */
     def upload(set: DevExperts, places: Map[Int, DevPtr]): DevPtr =
       val addresses = new Array[Long](set.count)
       places.foreach((e, at) => addresses(e) = at.address)
-      val table = shares + ExpertRouter.ChoiceBytes * experts.length
+      val table = routeWeights + ExpertRouter.ChoiceBytes * experts.length
       driver.upload(table, addresses)
       table
 
     def read(): Routes =
       val weights = new Array[Float](experts.length)
       driver.decides()
-      driver.download(shares, weights)
+      driver.download(routeWeights, weights)
       Routes(experts, weights)
 
   private def launch(scores: DevPtr, table: DevPtr, bases: DevPtr, shares: DevPtr, ids: DevPtr, set: DevExperts,
@@ -55,13 +55,17 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
         kernels.sigmoidRoute.launch(1, n, threads)(scores, table, bases, shares, ids, set.count, used, set.routerBias,
           if policy.normalize then 1 else 0, policy.scale, set.choice.fold(DevPtr.Null)(_.card))
 
-  private def ordered(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, shares: DevPtr): Selection =
+  private def launchOrdered(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, shares: DevPtr): (Int, DevPtr) =
     val count = n * used
     val ids = ExpertRouter.idsAt(shares, count)
     for first <- 0 until n by MaxGridY do
       val at = first * 4L * used
       launch(scores.floats(first.toLong * set.count), DevPtr.Null, DevPtr.Null, shares + at, ids + at,
         set, Math.min(n - first, MaxGridY), used, policy)
+    (count, ids)
+
+  private def ordered(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting, shares: DevPtr): Selection =
+    val (count, ids) = launchOrdered(scores, n, set, used, policy, shares)
     val indices = new Array[Int](count)
     fetch(ids, indices)
     Selection(indices, shares, ids)
@@ -75,9 +79,14 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
 
   def select(scores: DevPtr, n: Int, set: DevExperts, used: Int, policy: ExpertRouting): Routes =
     // Keep the same exp and reduction for exact products even when the pool is partial or a
-    // pass exceeds the device's grouping limit.
-    if kernels.exact && way.isEmpty && supported(set, used) && tiles.pairs(set) then
-      ordered(scores, n, set, used, policy, scratch(ExpertRouter.ChoiceBytes * n * used)).read()
+    // pass exceeds the device's grouping limit. Shares and IDs lie side by side, so one
+    // settled transfer reads both.
+    if kernels.exact && way.isEmpty && supported(set, used) && ExpertTiles.pairs(set) then
+      val shares = scratch(ExpertRouter.ChoiceBytes * n * used)
+      val (count, _) = launchOrdered(scores, n, set, used, policy, shares)
+      val both = new Array[Int](2 * count)
+      fetch(shares, both)
+      ExpertRouter.unpackChoices(both, count)
     else
       if set.routerBias != DevPtr.Null then
         kernels.addBias.launch(blocks(n.toLong * set.count, 256), 1, 256)(scores, set.routerBias, n.toLong * set.count, set.count)
@@ -92,7 +101,7 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
   /** A base address, a routing weight and an expert ID per chosen expert. */
   def route(scores: DevPtr, table: DevPtr, bases: DevPtr, set: DevExperts, n: Int, used: Int, policy: ExpertRouting): Unit =
     val slots = n * used
-    val shares = ExpertRouter.sharesAt(bases, slots)
+    val shares = ExpertRouter.weightsAt(bases, slots)
     launch(scores, table, bases, shares, ExpertRouter.idsAt(shares, slots), set, n, used, policy)
 
 private object ExpertRouter:
@@ -100,7 +109,7 @@ private object ExpertRouter:
   // weight and the first ID share one word.
   inline val ChoiceBytes = 4L + 4L
   inline val SlotBytes = 8L + ChoiceBytes
-  inline def sharesAt(bases: DevPtr, slots: Int): DevPtr = bases + slots * 8L
+  inline def weightsAt(bases: DevPtr, slots: Int): DevPtr = bases + slots * 8L
   inline def idsAt(shares: DevPtr, slots: Int): DevPtr = shares + slots * 4L
 
   def packed(chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Array[Long] =
@@ -113,6 +122,17 @@ private object ExpertRouter:
     }
     table
 
-  def supports(policy: ExpertRouting): Boolean = policy.gating match
+  def unpackChoices(both: Array[Int], count: Int): Routes =
+    val weights = new Array[Float](count)
+    val experts = new Array[Int](count)
+    scallama.loop(count) { i =>
+      weights(i) = java.lang.Float.intBitsToFloat(both(i))
+      experts(i) = both(count + i)
+    }
+    Routes(experts, weights)
+
+  /** Ranking by logit + bias is in `NemoExperts` alone. */
+  def supports(policy: ExpertRouting): Boolean = policy.biasSpace == RouterBiasSpace.Score && (policy.gating match
     case ExpertGating.Softmax => policy.normalize && policy.scale == 1f
     case ExpertGating.Sigmoid => policy.scale.isFinite && policy.scale > 0f
+  )

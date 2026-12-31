@@ -37,7 +37,7 @@ class ResponseMemorySuite extends munit.FunSuite:
         routes.route(ex)
         assertEquals(ex.status, 413)
         assertEquals(ujson.read(out.toByteArray)("error")("code").str, "response_too_large")
-        ingress.memory.during(r => assert(r.reserve(8192)(_ => Refusal.invalid("leaked")).isRight))
+        ingress.memory.during(r => assert(r.reserve(8192)(_ => HttpError.invalid("leaked")).isRight))
       }
     }
   }

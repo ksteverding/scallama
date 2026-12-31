@@ -19,7 +19,7 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
   private def sampledExcept(text: String, skipAt: Int): SampledText =
     SampledText(text, marker.findAllMatchIn(text).filter(_.start != skipAt).map(m => SpecialToken(ids(m.matched), m.start, m.end)).toVector)
 
-  private def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[Piece] =
+  private def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[ResponseEvent] =
     (0 until input.text.length by width).flatMap(at => reader.feed(input.slice(at, (at + width).min(input.text.length))))
 
   test("reasoning and answer frames are read at every chunk width") {
@@ -27,9 +27,9 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
     for width <- Seq(1, 2, 3, 5, 1000) do
       val reader = ResponseReader(template, thinking = true, tools, controls = controls)
       val pieces = feed(reader, sampled(wire), width) ++ reader.finish()
-      assertEquals(pieces.collect { case Piece.Reasoning(text) => text }.mkString, "think")
-      assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, "answer")
-      assertEquals(pieces.collect { case Piece.Commentary(text) => text }.mkString, "")
+      assertEquals(pieces.collect { case ResponseEvent.Reasoning(text) => text }.mkString, "think")
+      assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, "answer")
+      assertEquals(pieces.collect { case ResponseEvent.Commentary(text) => text }.mkString, "")
   }
 
   test("a tool call is read with typed arguments and several calls are several messages") {
@@ -41,7 +41,7 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
     for width <- Seq(1, 3, 17, 1000) do
       val reader = ResponseReader(template, thinking = true, tools, controls = controls)
       val pieces = feed(reader, sampled(first + second), width) ++ reader.finish()
-      val calls = pieces.collect { case Piece.Calls(found) => found }.flatten
+      val calls = pieces.collect { case ResponseEvent.Calls(found) => found }.flatten
       assertEquals(calls, Seq(
         ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3)),
         ToolCall("other", ujson.Obj("flag" -> true)),
@@ -53,12 +53,12 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
       "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
     val reader = ResponseReader(template, thinking = true, tools, controls = controls)
     val pieces = feed(reader, sampled(body), 5) ++ reader.finish(FinishReason.Stop, Some(ids(MuseGlimmer.Eot)))
-    assertEquals(pieces.collect { case Piece.Calls(found) => found }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
+    assertEquals(pieces.collect { case ResponseEvent.Calls(found) => found }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
     val other = ResponseReader(template, thinking = true, tools, controls = controls)
     val ended = feed(other, sampled(body), 5) ++ other.finish(FinishReason.Stop, Some(ids.values.max + 1))
-    assertEquals(ended.collect { case Piece.Calls(found) => found.size }, Seq(1), "ended by the vocabulary's own end token")
+    assertEquals(ended.collect { case ResponseEvent.Calls(found) => found.size }, Seq(1), "ended by the vocabulary's own end token")
     val unfinished = ResponseReader(template, thinking = true, tools, controls = controls)
-    assertEquals(feed(unfinished, sampled(body), 5) ++ unfinished.finish(FinishReason.Length), Seq(Piece.CallEnd(false)))
+    assertEquals(feed(unfinished, sampled(body), 5) ++ unfinished.finish(FinishReason.Length), Seq(ResponseEvent.CallEnd(false)))
   }
 
   test("commentary is its own piece and a marker spelled as ordinary text stays content") {
@@ -66,8 +66,8 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
     val inner = wire.indexOf("<|eom|>", wire.indexOf("literal"))
     val reader = ResponseReader(template, thinking = true, tools, controls = controls)
     val pieces = feed(reader, sampledExcept(wire, inner), 4) ++ reader.finish()
-    assertEquals(pieces.collect { case Piece.Commentary(text) => text }.mkString, "working")
-    assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, "literal <|eom|> stays")
+    assertEquals(pieces.collect { case ResponseEvent.Commentary(text) => text }.mkString, "working")
+    assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, "literal <|eom|> stays")
   }
 
   test("a forced call opening leaves only the arguments to read") {
@@ -75,7 +75,7 @@ class MuseGlimmerStreamSuite extends munit.FunSuite:
     val reader = ResponseReader(template, thinking = false, tools, sampled(opening), controls = controls)
     val rest = "<atem:parameter name=\"city\">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|>"
     val pieces = feed(reader, sampled(rest), 3) ++ reader.finish()
-    assertEquals(pieces.collect { case Piece.Calls(found) => found }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
+    assertEquals(pieces.collect { case ResponseEvent.Calls(found) => found }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
   }
 
   test("the tools parser reads values by the offered schema and rejects malformed envelopes") {

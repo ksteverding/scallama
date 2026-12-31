@@ -33,6 +33,24 @@ private[scallama] object SplitParts:
   /** How the name of part `no` of `count` ends. A locale with its own digits does not change it. */
   def ending(no: Long, count: Long): String = "-%05d-of-%05d.gguf".formatLocal(Locale.ROOT, no, count)
 
+  /** A table and its scale may be in different parts. In that case start with the
+    * first part and run the usual checks, reusing the part that was already opened.
+    */
+  private[gguf] def forTensor[P <: Part](part: P, missingScale: => Boolean)(read: Path => P): Seq[P] =
+    if !later(part) then of(part)(read)
+    else if !missingScale then Seq(part)
+    else
+      val parts = count(part)
+      val first = part.path.getFileName.toString match
+        case Named(prefix, no, total) if total.toLong == parts && no.toLong <= parts =>
+          numbered(part, no.toLong, parts)
+          part.path.resolveSibling(prefix + ending(1, parts))
+        case _ => throw GgufError(s"${part.path} has the n-gram table without its scale: give the first part ending in ${ending(1, parts)}")
+      if !Files.isRegularFile(first) then throw GgufError(s"${part.path} has the n-gram table without its scale: missing first part $first")
+      val head = read(first)
+      if count(head) != parts then throw GgufError(s"$first and ${part.path} differ in $Count")
+      of(head)(path => if path == part.path then part else read(path))
+
   /** All files of the model whose first file is `first`, in order.
     *
     * A model of one file gives `first` alone. The other files lie next to `first`, and `read`

@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.backend.TrialReading
+import scallama.backend.TrialConditions
 
 /** What load-time measurements share: an input to multiply, a timer, and what a trial
   * needs to be like real work. The card stays busy, and its weights are read from memory.
   *
   * @param remembered where what was found about the card is kept between runs
   */
-private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[Remembered]):
+private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[MeasureStore]):
   import Trials.*
 
   /** A batch of `rows` rows of width `cols` to multiply, to be freed by the caller. Its
@@ -26,12 +26,12 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   /** Half a MiB of weights per multiprocessor (24 MiB on an RTX A4000).
     * A trial of a tile for a few rows can combine several of these ranges in one launch.
     */
-  val stretch: Long = Stretch * driver.multiprocessors
+  val trialBytes: Long = Stretch * driver.multiprocessors
 
   /** How many products of a matrix of `bytes` a trial run queues. It queues as many as fill
-    * one range of `stretch` bytes, and at most eight.
+    * one range of `trialBytes` bytes, and at most eight.
     */
-  def products(bytes: Long): Int = Math.clamp(stretch / Math.max(bytes, 1L), 1L, MostProducts).toInt
+  def products(bytes: Long): Int = Math.clamp(trialBytes / Math.max(bytes, 1L), 1L, MostProducts).toInt
 
   private def optional(alloc: Long => DevPtr, bytes: Long): Option[DevPtr] =
     CudaError.unlessShort(alloc(bytes))
@@ -109,29 +109,29 @@ private object Trials:
     *
     * @param settle gives back the memory the trial's operands grew to hold
     */
-  def optional(what: String, settle: () => Unit, read: () => TrialReading = () => TrialReading())(trial: => Unit): Unit =
+  def optional(what: String, settle: () => Unit, read: () => TrialConditions = () => TrialConditions())(trial: => Unit): Unit =
     try watching(what, read, settle)(trial)
     catch case error: CudaError if scallama.backend.MemoryFault.allocationFailed(error) =>
       settle()
       Console.err.println(s"The card has no memory to spare for timing $what: the engine serves without that measurement. ${error.getMessage}")
 
-  private val observer = LoadScope[() => TrialReading]()
+  private val observer = LoadScope[() => TrialConditions]()
 
-  def watching(what: String, read: () => TrialReading, settle: () => Unit = () => ())(trial: => Unit): Unit =
+  def watching(what: String, read: () => TrialConditions, settle: () => Unit = () => ())(trial: => Unit): Unit =
     if accepted(what)(observer.during(read)(trial)).isEmpty then settle()
 
   def accepted[A](what: String)(trial: => A): Option[A] =
     try Some(trial)
-    catch case error: TrialReading.Disturbed if scallama.backend.MemoryFault.canRecover(error) =>
+    catch case error: TrialConditions.Disturbed if scallama.backend.MemoryFault.canRecover(error) =>
       Console.err.println(s"Skipped timing $what after two attempts because ${error.getMessage}. Defaults are not saved.")
       None
 
   private def checked[A](body: => A)(noisy: A => Boolean): A =
-    observer.value.fold(body)(read => TrialReading.checked(read)(body)(noisy))
+    observer.value.fold(body)(read => TrialConditions.checked(read)(body)(noisy))
 
   /** The same for times that are only compared with each other, so the clock may move. */
   private def relative[A](body: => A)(noisy: A => Boolean): A =
-    observer.value.fold(body)(read => TrialReading.checked(() => read().withoutClocks)(body)(noisy))
+    observer.value.fold(body)(read => TrialConditions.checked(() => read().withoutClocks)(body)(noisy))
 
   /** The median time of a run and its median absolute deviation, both in seconds. */
   final case class Timing[A](way: A, seconds: Double, scatter: Double = 0.0)

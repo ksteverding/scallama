@@ -25,7 +25,7 @@ final case class BlockChoice(heads: Int, dim: Int, most: Int, block: Int):
   * would. `pairing` says how the values pair. There is one object per layer, because a card
   * keeps a table for each array it is given.
   */
-final case class BlockTurn(rows: Array[Double], blocks: Array[Double], pairing: RopePairing)
+final case class BlockRotation(rows: Array[Double], blocks: Array[Double], pairing: RopePairing)
 
 /** Where the indexer's vectors of a segment are, for a sequence whose rows are not all at
   * their place in it on every axis (because it has an image). It holds the position of each row of
@@ -40,9 +40,9 @@ final case class BlockPlaces(rows: AxisPositions, firsts: AxisPositions)
   * `M` of sequences and their caches `K`.
   */
 private[scallama] trait StreamOps[B, W, M, K]:
-  def keep(keys: B, memory: M, span: Span, slot: Int, choice: BlockChoice, keyGain: W, eps: Float, turn: BlockTurn, places: Option[BlockPlaces]): Unit
+  def keep(keys: B, memory: M, span: Span, slot: Int, choice: BlockChoice, keyGain: W, eps: Float, turn: BlockRotation, places: Option[BlockPlaces]): Unit
   def choose(keys: B, queries: B, memory: M, span: Span, slot: Int, choice: BlockChoice, keyGain: W, queryGain: W, eps: Float,
-      turn: BlockTurn, chosen: B, places: Option[BlockPlaces]): Unit
+      turn: BlockRotation, chosen: B, places: Option[BlockPlaces]): Unit
   def attend(q: B, cache: K, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: B, choice: BlockChoice, out: B): Unit
   def pair(x: B, streams: B, embedding: W, hidden: W, first: Int, n: Int, size: StreamSize, eps: Float, out: B): Unit
   def spread(x: B, n: Int, size: StreamSize, state: B): Unit
@@ -60,7 +60,7 @@ private[scallama] trait StreamOps[B, W, M, K]:
   * @param shares `count × width`: the normalized streams to one number for each stream. The
   *               mixer before the output has none
   */
-final case class StreamMixer[W](gain: W, down: W, up: W, shares: Option[W])
+final case class StreamMixer[W](gain: W, down: W, up: W, streamGates: Option[W])
 
 /** The weights that add a layer's hashed n-gram embeddings to the streams
   * (`Backend.ngramInput`).

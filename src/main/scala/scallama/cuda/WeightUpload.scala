@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.Preparing
+import scallama.backend.StartProgress
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, Recode, TensorInfo}
 import scallama.model.DeviceNeeds
@@ -34,9 +34,9 @@ private object WeightUpload:
     require(DeviceNeeds.nativeFormats(t.tpe), s"${t.name}: no CUDA kernel for ${t.tpe}")
     require(t.cols % t.tpe.blockElems == 0, s"${t.name}: row width ${t.cols} is not a multiple of the ${t.tpe} block size")
 
-  def checked(stored: TensorInfo, kernels: Kernels, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
+  def checked(stored: TensorInfo, kernels: Kernels, driver: Driver, slabs: WeightSlabs, preparing: StartProgress, destination: Option[DevPtr]): DevWeight =
     Using.resource(Arena.ofConfined()) { scope =>
-      val t = Recode(stored, kernels.matmul.contains, scope)
+      val t = Recode(stored, DeviceNeeds.readable(stored, kernels.matmul.contains), scope)
       requireKernel(t)
       apply(t, driver, slabs, preparing, destination)
     }
@@ -44,10 +44,10 @@ private object WeightUpload:
   /** Uploads into a planned layer allocation when one is supplied. Otherwise the general
     * allocator is used: small weights share slabs and larger weights take a block of the arena.
     */
-  def apply(t: TensorInfo, driver: Driver, slabs: WeightSlabs, preparing: Preparing, destination: Option[DevPtr]): DevWeight =
+  def apply(t: TensorInfo, driver: Driver, slabs: WeightSlabs, preparing: StartProgress, destination: Option[DevPtr]): DevWeight =
     val ptr = destination.getOrElse(slabs.place(t.data.byteSize() + Padding))
     write(t, ptr, driver)
-    preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
+    preparing.advanced(StartProgress.Step.Weights, t.data.byteSize())
     DevWeight(ptr, t.tpe, t.rows, t.cols)
 
   /** The encoder consumes one product at a time, always on the default stream. BF16 is

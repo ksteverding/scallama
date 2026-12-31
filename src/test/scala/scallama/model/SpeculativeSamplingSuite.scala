@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{CompletionRequest, Device, Encoded, Engine, EngineOptions, FinishReason, Job, Metrics, Prompt, SpeculativeCompletion, Steps}
-import scallama.{CancelReason, Command, Drafting, DraftLength, Scheduler, Top, WorkScope}
+import scallama.{CancelReason, Command, Scheduler, WorkScope}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, GrownKv, KvLayout, Span}
 import scallama.gguf.GgufFile
@@ -65,37 +65,24 @@ class SpeculativeSamplingSuite extends munit.FunSuite:
     }
   }
 
-  test("a draft that is too long for the rows left keeps the tokens that fit, whatever was drawn behind them") {
+  test("a draft whose cache cannot grow keeps the tokens it has made") {
     modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
-      val target = Transformer(CpuBackend(), file)
-      // Token 0 ends the answer, and with it the draft. It is as likely as token 1.
-      val even = new Proposer[target.type]:
-        val model: target.type = target
-        def burst(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
-          val scores = Top(Array(0, 1), Array(0f, 0f))
-          for i <- starts.indices do propose(i, scores).foreach(_ => propose(i, scores): Unit)
-      val tokenizer = Tokenizer.fromGguf(file)
-      for (seed, drafted) <- Seq(1L -> Seq(0), 2L -> Seq(1, 0)) do
-        // No draft and one token have taken the same time, so the next trial has two tokens.
-        val length = DraftLength()
-        for k <- 0 to 1; _ <- 1 to DraftLength.Trials do length.passed(DraftLength.Round(DraftLength.Work(2, 0, dense = false), k), 100L)
-        val ahead = Drafting[target.type](even, EngineOptions(device = Device.Cpu, contextSize = 16, draftLength = 2), Set(0), length)
-        def job(seed: Long) =
-          Job(CompletionRequest(Prompt.Raw("bcd"), SamplingParams(1f, 2, 1f, Some(seed)), maxTokens = 8), Encoded(Input.tokens(Array(1, 2, 3)), Nil), _ => (), Metrics(), tokenizer)
-        def ids(job: Job) = ahead.proposed(job).toSeq.map(_.fold(identity)((_, _) => fail("a token was expected")))
-        val jobs = Seq(job(4L), job(seed))
-        Using.resources(target.newSession(16), target.newSession(16)) { (first, second) =>
-          for ((job, session), row) <- jobs.zip(Seq(first, second)).zipWithIndex do
-            session.eval(job.prompt.inputs): Unit
-            job.pending = Array(Input.token(1))
-            job.sampler.uniform(): Unit
-            ahead.seed(job, session, row)
-          ahead.propose(jobs, 2, steps = false, dense = false)
-          assertEquals((ids(jobs.head).length, ids(jobs.last)), (2, drafted))
-          // To drop the longer draft would draw its first token anew, and the end of the answer, drawn in half of all cases, would come in three of four.
-          assertEquals(ahead.fit(jobs, 3), 3)
-          assertEquals(ids(jobs.last), drafted.take(1))
+      val limited = new CpuBackend():
+        override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = GrownKv(cache, None)
+      Using.resources(CpuBackend(), limited) { (backend, draftBackend) =>
+        val prompt = Array(1, 1, 1)
+        val model  = Transformer(backend, file)
+        val small  = Transformer(draftBackend, file)
+        // The draft has room for the prompt and one token more, so it makes two of the four that are asked for.
+        def cramped() = small.newSession(16, paged = false, first = prompt.length + 1, cuts = false, pages = false)
+        Using.resources(model.newSession(16), cramped()) { (target, draft) =>
+          val stats = SpeculativeGenerator.Stats()
+          val bursts = SpeculativeGenerator.bursts(target, draft, prompt, Sampler(SamplingParams.Greedy), 8, Set.empty, 4, 0, stats).toList
+          assertEquals((bursts.head.ids.length, bursts.head.decision.accepted), (2, 2))
+          // Behind them the draft finds no room for another token, and the model goes on alone.
+          assertEquals((stats.drafted, bursts.map(_.ids.length).sum), (2, 8))
         }
+      }
     }
   }
 
@@ -134,6 +121,37 @@ class SpeculativeSamplingSuite extends munit.FunSuite:
           assert(target.position >= prompt.inputs.length && target.position <= consumed.length)
           assertEquals(target.commonPrefix(consumed), target.position)
         }
+      }
+    }
+  }
+
+  test("a standalone draft counts an accepted stop token and excludes a correction") {
+    modelFile(55, everywhere = true, assistant = true, eos = 6) { file =>
+      modelFile(55, everywhere = true, assistant = true, constantOutput = true, eos = 6) { constant =>
+        val prompt = Encoded(Input.tokens(Array(1, 2, 3)), Nil)
+        val params = SamplingParams.Greedy.copy(seed = Some(7L))
+        val request = CompletionRequest(Prompt.Raw("bcd"), params, maxTokens = 3)
+        val options = EngineOptions(device = Device.Cpu, contextSize = 8, draftLength = 2, draftMinConfidence = 0)
+        // The target draws "p" then the stop token. The constant draft proposes "a" twice in each pass.
+        for (source, accepted, passes) <- Seq((file, 2, 1), (constant, 0, 2)) do
+          Using.resources(CpuBackend(), CpuBackend()) { (cpu, other) =>
+            Using.resources(Transformer(cpu, file).newSession(8), Transformer(other, source).newSession(8)) { (target, draft) =>
+              val metrics = Metrics()
+              val job = Job(request, prompt, _ => (), metrics, Tokenizer.fromGguf(file))
+              SpeculativeCompletion.run(job, target, Left(draft), options, Set(6), () => false)
+              val done = job.result.join().ok
+              assertEquals((done.text, done.completionTokens, done.finish), ("p", 1, FinishReason.Stop))
+              assertEquals(done.stoppedBy, Some(6))
+              assertEquals((done.draftedTokens, done.acceptedDraftTokens), (2 * passes, accepted))
+              assertEquals(metrics.verifyPasses.sum(), passes.toLong)
+              assertEquals(target.position, prompt.inputs.length + 1)
+              assertEquals(target.commonPrefix(prompt.inputs :+ Input.token(15)), target.position)
+              // Two proposals, then either two checks or one check and a correction.
+              val reference = Sampler(params)
+              for _ <- 0 until 4 * passes do reference.uniform(): Unit
+              assertEquals(job.sampler.uniform(), reference.uniform())
+            }
+          }
       }
     }
   }

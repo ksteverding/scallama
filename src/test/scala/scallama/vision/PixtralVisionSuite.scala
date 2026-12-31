@@ -4,7 +4,7 @@ import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.{Encoded, ExpertFixture, Fixtures, MadeUpGguf, NemoPictureSuite, Prepared, Prompt, PromptEncoder, SourceRows}
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{Backend, CpuBackend, KvCacheType, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Architecture, Input, Reading, Transformer}
@@ -159,7 +159,7 @@ class PixtralVisionSuite extends munit.FunSuite:
     }
 
   test("mapped Q8_0 products give the decoded processor's rows") {
-    packed(file => CpuBackend.forModel(Architecture.NemoChonk, file, KvCacheType.Native, Preparing.Silent), tolerance)
+    packed(file => CpuBackend.forModel(Architecture.NemoChonk, file, KvCacheType.Native, StartProgress.Silent), tolerance)
   }
 
   test("fast CUDA produces the processor's projected rows and separators with Q8_0 matrices") {

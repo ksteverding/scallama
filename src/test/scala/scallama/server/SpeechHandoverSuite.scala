@@ -5,7 +5,7 @@ import java.net.{HttpURLConnection, InetSocketAddress, SocketTimeoutException, U
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.CompletableFuture
 import scala.util.Using
-import scallama.{CompletionRequest, FinishReason, OutputHandover, Prompt, Rejection, ResponsePart, ServingLimits, Spoken}
+import scallama.{CompletionRequest, FinishReason, OutputHandover, Prompt, Rejection, ResponsePart, ServingLimits, SpeechResult}
 import scallama.audio.Waveform
 import scallama.tokenizer.SampledText
 
@@ -13,10 +13,10 @@ class SpeechHandoverSuite extends munit.FunSuite:
   private val rate = 24000
   private val samples = Array(0.25f, -0.5f)
   private val tail = Array(0.75f)
-  private val end = Spoken("said", Array.emptyFloatArray, rate, 2, 3, FinishReason.Stop)
+  private val end = SpeechResult("said", Array.emptyFloatArray, rate, 2, 3, FinishReason.Stop)
 
   /** Queue the last block before publishing the terminal result. Every slot is in use. */
-  private def speak(): Either[Rejection, Spoken] =
+  private def speak(): Either[Rejection, SpeechResult] =
     val ring = OutputHandover.current.get
     ring.offer(ResponsePart.Text(SampledText("said"), Nil))
     ring.offer(ResponsePart.Sound(samples))
@@ -73,7 +73,7 @@ class SpeechHandoverSuite extends munit.FunSuite:
 
   test("a producer refusal after flushed PCM interrupts the HTTP body") {
     val ingress = HttpIngress(ServingLimits.resolve(64L << 20, Map.empty))
-    val reply = CompletableFuture[Either[Rejection, Spoken]]()
+    val reply = CompletableFuture[Either[Rejection, SpeechResult]]()
     val path = "/v1/audio/speech"
     val http = OpenAiServer.listener(InetSocketAddress("127.0.0.1", 0))
     try
@@ -158,8 +158,8 @@ class SpeechHandoverSuite extends munit.FunSuite:
       val parsed = Parsed(CompletionRequest(Prompt.Raw("b")), stream = true, includeUsage = false, aloud = true)
       val stream = new AnswerStream.Events:
         def apply(data: String): Unit = events += data
-      def refuse(refusal: Refusal): Boolean =
-        assertEquals(refusal, Refusal.of(Rejection.Busy))
+      def refuse(refusal: HttpError): Boolean =
+        assertEquals(refusal, HttpError.of(Rejection.Busy))
         events += "refused"
         handled
       val writer = AudioStream(parsed, ChatEvents.Reply("voice", true), stream, refuse)
@@ -170,4 +170,4 @@ class SpeechHandoverSuite extends munit.FunSuite:
         assertEquals(all.size, 3)
         assertEquals(all.head, "refused")
         assertEquals(ujson.read(all(1))("choices")(0)("delta")("role").str, "assistant")
-        assertEquals(all.last, Refusal.of(Rejection.Busy).json().render())
+        assertEquals(all.last, HttpError.of(Rejection.Busy).json().render())

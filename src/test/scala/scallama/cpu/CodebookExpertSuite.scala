@@ -5,7 +5,7 @@ import scallama.ExpertFixture
 import scallama.gguf.{Dequant, GgmlType}
 
 class CodebookExpertSuite extends munit.FunSuite:
-  for tpe <- Seq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S) do
+  for tpe <- Seq(GgmlType.IQ1_M, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ3_XXS, GgmlType.IQ3_S, GgmlType.Q2_K, GgmlType.Q3_K) do
     test(s"a row of $tpe decoded in vectors is the row the reference decodes, bit for bit") {
       val vectors = ExpertRows(768, vectorized = true)
       val arena = Arena.ofConfined()

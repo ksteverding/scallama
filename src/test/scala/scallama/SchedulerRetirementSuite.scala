@@ -1,5 +1,6 @@
 package scallama
 
+import scallama.Fixtures.ok
 import scallama.backend.{Backend, CpuBackend, KvLayout, KvOut, Span}
 import scallama.cuda.CudaError
 import scallama.model.{Input, Reading, RecurrentFixture, SlidingWindowFixture, SourceId, Transformer}
@@ -21,7 +22,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
   private val options = EngineOptions(device = Device.Cpu, contextSize = 64)
 
   private def job(tokenizer: Tokenizer, metrics: Metrics, inputs: Array[Int], tokens: Int,
-      aloud: Option[Aloud] = None, rests: Seq[Int] = Nil): Job =
+      aloud: Option[SpeechSink] = None, rests: Seq[Int] = Nil): Job =
     val request = CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = tokens, pastEnd = true)
     Job(request, Encoded(Input.tokens(inputs), Nil), _ => (), metrics, tokenizer, rests, aloud)
 
@@ -49,7 +50,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
 
     def said(frame: Array[Int]): Array[Float] = new Array[Float](dim)
 
-    def sounding(): Voice.Sounding = new Voice.Sounding:
+    def sounding(): Voice.SpeechSynth = new Voice.SpeechSynth:
       def more(frames: Array[Int], before: Int): Array[Float] = Array(0.25f, -0.25f)
       def end(): Array[Float] = Array.empty
 
@@ -134,7 +135,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         val inbox     = new LinkedBlockingQueue[Command]
         val writes    = new AtomicInteger
         val marks     = SpeechTokens(audioStart = 1, mixedStart = 2, textEnd = 3, turnEnd = 4)
-        val aloud     = Aloud(continuing = false, _ => { writes.incrementAndGet(); throw new java.io.IOException("client went away") })
+        val aloud     = SpeechSink(continuing = false, _ => { writes.incrementAndGet(); throw new java.io.IOException("client went away") })
         // Its last input starts the answer in speech; the sink fails on the first stretch.
         val failing   = job(tokenizer, metrics, Array(1, 5, 6, 1), tokens = 100, aloud = Some(aloud))
         val healthy   = job(tokenizer, metrics, Array(5, 6, 7), tokens = 2)
@@ -269,6 +270,28 @@ class SchedulerRetirementSuite extends munit.FunSuite:
     }
   }
 
+  test("a request with an image takes plain steps with a named draft model and one slot") {
+    SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      Using.resource(CpuBackend()) { backend =>
+        val model   = Transformer(backend, file, maxBatch = 4)
+        val source  = SourceId(1, Reading.InOrder)
+        val picture = Prepared.Picture(PreparedImage(Image(1, 1, new Array[Byte](3)), 2, 1, "two rows"), 0)
+        val prompt  = Encoded(Input.tokens(Array(1, 4)) ++ Array(Input.row(source, 0), Input.row(source, 1), Input.token(3)), Seq(source -> picture))
+        val eyes: ImageEncoder = _ => Fixtures.randomVector(2 * model.config.inputWidth, 11L)
+        def answer(draft: Option[Transformer#Session], options: EngineOptions): CompletionResult =
+          val inbox = LinkedBlockingQueue[Command]()
+          val asked = Job(CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 12, pastEnd = true), prompt, _ => (), Metrics(), Tokenizer.fromGguf(file))
+          inbox.put(Command.Generate(asked))
+          asked.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+          run(Scheduler(model, draft, Some(eyes), None, None, options, false, Metrics(), Set.empty, inbox))
+          asked.result.join().ok
+        val alone  = options.copy(parallel = 1)
+        val beside = answer(Some(model.newSession(options.contextSize)), alone.copy(draftModel = Some("draft")))
+        assertEquals((beside.text, beside.completionTokens, beside.draftedTokens), (answer(None, alone).text, 12, 0))
+      }
+    }
+  }
+
   test("a cancelled active probe stops at its next pass boundary") {
     SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
       val inbox = LinkedBlockingQueue[Command]()
@@ -312,7 +335,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         val failOnce  = new AtomicBoolean(true)
         first.result.whenComplete { (_, _) =>
           // The aside is read after the loop has published the empty occupancy.
-          inbox.add(Command.Aside(() => { observed.complete(metrics.occupancy); () }, new CompletableFuture()))
+          inbox.add(Command.BetweenPasses(() => { observed.complete(metrics.occupancy); () }, new CompletableFuture()))
           inbox.add(Command.Generate(healthy)): Unit
         }: Unit
         healthy.result.whenComplete((_, _) => inbox.add(Command.Shutdown): Unit): Unit

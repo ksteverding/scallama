@@ -1,6 +1,7 @@
 package scallama.model
 
 import scallama.gguf.SplitParts
+import scallama.pull.{Manifest, Origin, PullName, SplitStore}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{FileVisitResult, Files, NoSuchFileException, Path, SimpleFileVisitor}
 import scala.jdk.CollectionConverters.*
@@ -13,7 +14,7 @@ import scala.collection.mutable
   *
   * @param name      the model and its tag, as `run` and `--model` take them
   * @param bytes     the size of all its files together
-  * @param weights   the GGUF file with its weights
+  * @param weights   the GGUF file with its weights, or the first part of a split GGUF
   * @param projector the file with its image or sound encoder, if it comes with one
   */
 final case class StoredModel(name: String, bytes: Long, weights: Path, projector: Option[Path])
@@ -27,11 +28,6 @@ final case class StoreListing(models: Seq[StoredModel], unreadable: Seq[String])
   * the host's name.
   */
 object ModelStore:
-  private val WeightsLayer   = "application/vnd.ollama.image.model"
-  private val ProjectorLayer = "application/vnd.ollama.image.projector"
-  private val DraftLayer     = "application/vnd.ollama.image.draft"
-  private val TemplateLayer  = "application/vnd.ollama.image.template"
-
   /** The largest size a chat template may be. Published templates are tens of kilobytes. A file
     * of a megabyte is not a template; it is a file that would be read whole into the heap.
     */
@@ -45,6 +41,9 @@ object ModelStore:
 
   /** The stores, in the order in which a name is looked for in them. */
   private[scallama] def roots: Seq[Path] = ollamaRoots
+
+  /** Split models have their own manifests and blobs outside Ollama's folders. */
+  private[scallama] def splitRoot(root: Path): Path = root.resolve("scallama")
 
   /** The stores the user may create where they do not exist: the one `OLLAMA_MODELS` names and
     * the one in the home folder. The others belong to an Ollama service.
@@ -60,17 +59,17 @@ object ModelStore:
 
   /** A named encoder's default serving window, where its Ollama package sets num_ctx. */
   def encoderContext(ref: String): Option[Int] =
-    packaged(ref, "application/vnd.ollama.image.params").toOption.flatten
+    packaged(ref, Manifest.Settings).toOption.flatten
       .flatMap(path => Try(ujson.read(Files.readString(path))("num_ctx").num).toOption)
       .collect { case n if n.isValidInt && n > 0 => n.toInt }
 
   private[scallama] def packagedAssistant(ref: String, roots: Seq[Path]): Either[String, Option[Path]] =
-    packaged(ref, DraftLayer, roots)
+    packaged(ref, Manifest.Draft, roots)
 
   def assistant(ref: String): Either[String, Path] =
-    if Files.isRegularFile(Path.of(ref)) then Left("--assistant auto needs an Ollama model name; use --assistant FILE with a GGUF target")
-    else firstManifest(ref, ollamaRoots).toRight(unknown(ref)).flatMap(_.blob(DraftLayer)).flatMap(
-      _.toRight(s"'$ref' comes without a paired assistant: leave --assistant out, or name an assistant file with --assistant FILE"))
+    if Files.isRegularFile(Path.of(ref)) then Left("--draft on needs an Ollama model name; use --draft FILE with a GGUF target")
+    else firstManifest(ref, ollamaRoots).toRight(unknown(ref)).flatMap(_.blob(Manifest.Draft)).flatMap(
+      _.toRight(s"'$ref' comes without a drafter: leave --draft out, or name one with --draft MODEL or --draft FILE"))
 
   /** Prefers the embedded template. Ollama puts GPT-OSS's tool manuals, and the form of
     * Mistral 3's calls, in a template layer alongside the weights. A GGUF opened by path has only
@@ -79,7 +78,7 @@ object ModelStore:
     */
   def chatTemplate(ref: String, file: scallama.gguf.GgufFile): Option[String] =
     file.get[String]("tokenizer.chat_template").orElse {
-      if Set("gpt-oss", "mistral3")(file[String]("general.architecture")) then optionalBlob(ref, TemplateLayer).map(path => template(ref, path))
+      if Set("gpt-oss", "mistral3")(file[String]("general.architecture")) then optionalBlob(ref, Manifest.Template).map(path => template(ref, path))
       else None
     }
 
@@ -94,7 +93,7 @@ object ModelStore:
     String(bytes, UTF_8)
 
   /** The file with the image encoder that an Ollama model comes with, if it has one. */
-  def projector(ref: String): Option[Path] = optionalBlob(ref, ProjectorLayer)
+  def projector(ref: String): Option[Path] = optionalBlob(ref, Manifest.Projector)
 
   private def optionalBlob(ref: String, kind: String): Option[Path] =
     packaged(ref, kind).fold(said => throw IllegalArgumentException(said), identity)
@@ -106,11 +105,18 @@ object ModelStore:
       case Some(entry) => entry.blob(kind)
 
   private def firstManifest(ref: String, roots: Seq[Path]): Option[StoreManifest] =
-    roots.iterator.map(root => StoreManifest(root, ref)).find(entry => Files.isRegularFile(entry.path))
+    val relative = manifest(ref)
+    lazy val hub = (ref.startsWith("hf.co/") || ref.startsWith("huggingface.co/")) && PullName.parse(ref).exists(_.origin == Origin.HuggingFace)
+    def in(root: Path, split: Boolean): Option[StoreManifest] =
+      val path = root.resolve(relative)
+      Option.when(Files.isRegularFile(path))(StoreManifest(root, ref, path, split))
+    roots.iterator.flatMap { root =>
+      in(root, split = false).orElse(if hub then in(splitRoot(root), split = true) else None)
+    }.nextOption()
 
-  private final case class StoreManifest(root: Path, name: String):
-    val path: Path = root.resolve(manifest(name))
-    private lazy val layers = ujson.read(Files.readString(path))("layers").arr
+  private final case class StoreManifest(root: Path, name: String, path: Path, split: Boolean):
+    private lazy val text   = Files.readString(path)
+    private lazy val layers = ujson.read(text)("layers").arr
 
     private def read[A](value: => A): Either[String, A] =
       Try(value).toEither.left.map(error => s"the manifest $path cannot be read (${scallama.Messages.text(error)}).${pullAgain(name)}")
@@ -130,17 +136,24 @@ object ModelStore:
 
     /** Ollama keeps the parts of a split GGUF as one layer each, without the names they are found by. */
     def weights: Either[String, Path] =
-      for
-        parts <- read(layers.count(_("mediaType").str == WeightsLayer))
-        _     <- Either.cond(parts <= 1, (), s"the store keeps '$name' as a split GGUF of $parts files, which is read from files only: give the path of its first file, which ends in ${SplitParts.ending(1, parts)}")
-        file  <- blob(WeightsLayer)
-        found <- file.toRight(incomplete(s"$path lists no $WeightsLayer layer"))
-      yield found
+      read(layers.count(_("mediaType").str == Manifest.Weights)).flatMap { parts =>
+        if split then splitWeights(parts)
+        else if parts > 1 then Left(s"the store keeps '$name' as a split GGUF of $parts files, which is read from files only: give the path of its first file, which ends in ${SplitParts.ending(1, parts)}")
+        else blob(Manifest.Weights).flatMap(_.toRight(incomplete(s"$path lists no ${Manifest.Weights} layer")))
+      }
+
+    private def splitWeights(count: Int): Either[String, Path] =
+      if count < 2 then Left(incomplete(s"$path lists fewer than two parts of a split GGUF"))
+      else read(SplitStore.parts(root, text, count)).flatMap { files =>
+        files.find(file => !readable(file)) match
+          case Some(file) => Left(incomplete(s"the part at $file cannot be read"))
+          case None       => Right(files.head)
+      }
 
     def model: Either[String, StoredModel] =
       for
         file      <- weights
-        projector <- declared(ProjectorLayer)
+        projector <- declared(Manifest.Projector)
         bytes     <- read(layers.iterator.map(_("size").num.toLong).sum)
       yield StoredModel(name, bytes, file, projector.filter(readable))
 
@@ -154,7 +167,7 @@ object ModelStore:
     * that the pull parser takes, not a path. A tag with a character the parser refuses gets no advice.
     */
   private def fetchable(ref: String): Boolean =
-    !pathLike(ref) && scallama.pull.PullName.parse(ref).isRight
+    !pathLike(ref) && PullName.parse(ref).isRight
 
   private def pullAgain(ref: String): String =
     if fetchable(ref) then s" scallama pull $ref fetches it again." else ""
@@ -191,7 +204,7 @@ object ModelStore:
   private[scallama] def stored(roots: Seq[Path]): Seq[StoredModel] = listing(roots).models
 
   private[scallama] def listing(roots: Seq[Path]): StoreListing =
-    val names: Seq[Either[String, String]] = roots.distinct.flatMap { root =>
+    val names: Seq[Either[String, String]] = roots.distinct.flatMap(root => Seq(root, splitRoot(root))).flatMap { root =>
       manifestsOf(root) match
         case Left(said)  => Seq(Left(said))
         case Right(None) => Nil

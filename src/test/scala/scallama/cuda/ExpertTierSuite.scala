@@ -9,7 +9,7 @@ import scallama.gguf.GgmlType
 /** Processor only. Checks ranking, publication and the units of the promotion grant. */
 class ExpertTierSuite extends munit.FunSuite:
   test("ties keep residents, ageing lets a new favourite replace a former favourite") {
-    val heat = ExpertHeat(4, Vector(0, 1), 2)
+    val heat = ExpertUses(4, Vector(0, 1), 2)
     assertEquals(heat.candidate, None)
     heat.observe(0, 10)
     heat.observe(1, 8)
@@ -31,10 +31,21 @@ class ExpertTierSuite extends munit.FunSuite:
     assertEquals(heat.candidate.flatMap(_.old), Some(0))
   }
 
+  test("a free place takes an expert that was never used, and none makes room for one") {
+    val heat = ExpertUses(3, Vector(0, 1), 2)
+    assertEquals(heat.candidate, None)
+    heat.widen(2)
+    val move = heat.candidate.get
+    assertEquals((move.old, move.fresh, move.slot), (None, 2, 2))
+    heat.withdraw(move)
+    heat.publish(move)
+    assert(heat.whole)
+  }
+
   test("admission prices current uses and surplus heat over a pool turnover") {
     def admitted(slots: Int, cost: Double, misses: Double, victimHeat: Double = 0, uses: Int = 1): Boolean =
       val seed = 0 until slots
-      val heat = ExpertHeat(100, seed, 64)
+      val heat = ExpertUses(100, seed, 64)
       seed.foreach(heat.observe(_, victimHeat))
       heat.observe(99, 1)
       heat.missed(misses)
@@ -49,7 +60,7 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("a transient stage can serve a batch without evicting a hotter resident") {
-    val heat = ExpertHeat(2, Vector(0), 4)
+    val heat = ExpertUses(2, Vector(0), 4)
     heat.observe(0, 4)
     heat.observe(1, 3)
     heat.missed(2)
@@ -59,7 +70,7 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("a foreground upload protects the whole route and reserves no address twice") {
-    val heat = ExpertHeat(5, Vector(0, 1, 2), 4)
+    val heat = ExpertUses(5, Vector(0, 1, 2), 4)
     heat.observe(3, 10)
     val move = heat.candidate.get
     heat.withdraw(move)
@@ -72,7 +83,7 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("a claimed slot is nobody's until it is filled, and stays free when it is spoiled") {
-    val heat = ExpertHeat(6, IndexedSeq(0, 1), 64)
+    val heat = ExpertUses(6, IndexedSeq(0, 1), 64)
     heat.observe(0, 5)
     assertEquals(heat.claim(3, Set(1)), Some(0), "the only slot that is not held, however hot")
     assert(!heat.residentAt(0) && !heat.residentAt(3))
@@ -87,7 +98,7 @@ class ExpertTierSuite extends munit.FunSuite:
   }
 
   test("a failed foreground write leaves a reusable vacancy and both experts unpublished") {
-    val heat = ExpertHeat(3, Vector(0), 4)
+    val heat = ExpertUses(3, Vector(0), 4)
     heat.observe(1, 3)
     intercept[IllegalStateException] {
       heat.admit(1, 3, 2, 1, true, _ => false)(_ => throw IllegalStateException("copy failed"))
@@ -103,7 +114,7 @@ class ExpertTierSuite extends munit.FunSuite:
   test("one token can pay for a fraction of an expert and idle time buys no credit") {
     assertEquals(ExpertPromotions.budget(1_000_000L, 8.0), 1_600_000.0)
     assertEquals(ExpertPromotions.budget(0L, 8.0), 0.0)
-    assertEquals(ExpertHeat.period(128, 8), 16)
+    assertEquals(ExpertUses.period(128, 8), 16)
   }
 
   test("only spare bytes pay for residence, and streaming needs room for the whole stage") {
@@ -142,7 +153,9 @@ class ExpertTierSuite extends munit.FunSuite:
         t.factors.toSeq.flatMap(f => MemorySegment.ofArray(Array(f(2))).toArray(ValueLayout.JAVA_BYTE)) ++
           t.data.asSlice(2 * bytes, bytes).toArray(ValueLayout.JAVA_BYTE)
       }
-      assertEquals(out.toArray(ValueLayout.JAVA_BYTE).toSeq, expected, clues(tpe, grant))
+      // Behind them only what fills the last word that a product may read.
+      assertEquals(out.toArray(ValueLayout.JAVA_BYTE).toSeq, expected.padTo(set.slotBytes.toInt, 0.toByte), clues(tpe, grant))
+      assert(set.slotBytes - expected.length < DevExperts.LoadBoundary, clues(tpe))
     }
   }
 

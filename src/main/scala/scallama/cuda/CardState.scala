@@ -62,13 +62,13 @@ private object CardState:
       else if busy < took * WholeShare then this
       else
         val kept = (masks ++ read).takeRight(Window)
-        val now  = verdict(kept)
+        val now  = stateOf(kept)
         if now == state then copy(masks = kept, since = since + took) else copy(masks = kept, state = now, since = 0)
 
     def seen: Option[Seen] = state.map(Seen(_, since, interruptions))
 
   /** What a run of readings says, if there are enough of them. */
-  def verdict(masks: Seq[Long]): Option[CardState] =
+  def stateOf(masks: Seq[Long]): Option[CardState] =
     Option.when(masks.sizeIs >= PowerLimit.EnoughReadings) {
       def share(bits: Long) = masks.count(m => (m & bits) != 0) >= masks.size * PowerLimit.ThrottledShare
       if share(PowerLimit.Heat) then ByHeat else if share(PowerLimit.PowerCap) then ByPower else NotThrottled

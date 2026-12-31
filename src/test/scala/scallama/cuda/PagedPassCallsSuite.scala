@@ -103,7 +103,7 @@ object PagedPassCallsProbe:
         def pass(active: Seq[b.KvCache], pos: Int, kind: String, label: String): Unit =
           println(label)
           active.foreach(b.prepareKvAppend(_, pos, pos + 1))
-          b.foreseen(kind, active.map(_ -> pos), () => ()) {
+          b.launchEarly(kind, active.map(_ -> pos), () => ()) {
             val rows = active.zipWithIndex.map((cache, i) => b.Sequence(cache, Span(i, 1, pos), None))
             val attend = b.attentionBatch(rows)
             for layer <- 0 until 2 do

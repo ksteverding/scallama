@@ -77,7 +77,7 @@ class Bf16ProjectionSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         for (rows, cols) <- Seq((19, 64), (17, 71), (25, 768)) do
           val weight = ExpertFixture.quantized("bf16", IArray(rows, cols), GgmlType.BF16, rows * 13 + cols, host)

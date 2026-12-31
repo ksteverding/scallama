@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
 import scallama.MadeUpGguf
 import scallama.MadeUpGguf.{Meta, Tensor}
-import scallama.backend.{CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, KvCacheType, StartProgress}
 import scallama.gguf.{GgmlType, Recode}
 import scallama.model.Architecture
 
@@ -74,7 +74,7 @@ class PixtralFormatSuite extends munit.FunSuite:
     for tpe <- Seq(GgmlType.BF16, GgmlType.F16, GgmlType.Q8_0) do
       MadeUpGguf.withFile(fields.toSeq, tensorsOf(tpe)) { file =>
         val vision = PixtralVision(file)
-        Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file, KvCacheType.Native, Preparing.Silent)) { backend =>
+        Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file, KvCacheType.Native, StartProgress.Silent)) { backend =>
           val encoder = vision.encoder(backend)
           for (image, expected) <- images.zip(reference) do
             val actual = encoder.encode(vision.prepared(image, "x"))

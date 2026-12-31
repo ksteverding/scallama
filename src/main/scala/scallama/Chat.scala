@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.tokenizer.{ChatTemplate, Message, Piece, ResponseReader, Role}
+import scallama.tokenizer.{ChatTemplate, Message, ResponseEvent, ResponseReader, Role}
 import java.io.{BufferedReader, PrintStream}
 import java.lang.foreign.{FunctionDescriptor, Linker}
 import java.lang.foreign.ValueLayout.JAVA_INT
@@ -147,10 +147,10 @@ object Chat:
       case chat: Prompt.Chat if engine.template.exists(format => format.frameTokens.nonEmpty || format == ChatTemplate.Lfm3Audio) =>
         val reader = engine.reader(chat)
         val reasoning = new StringBuilder
-        def show(piece: Piece): Unit = piece match
-          case Piece.Content(text) => write(text)
-          case Piece.Reasoning(text) if showReasoning => reasoning ++= text
-          case Piece.Commentary(text) => Console.err.print(text)
+        def show(piece: ResponseEvent): Unit = piece match
+          case ResponseEvent.Content(text) => write(text)
+          case ResponseEvent.Reasoning(text) if showReasoning => reasoning ++= text
+          case ResponseEvent.Commentary(text) => Console.err.print(text)
           case _ => ()
         engine.complete(request)(reader.sink(show)).map { result =>
           reader.finish(result).foreach(show)
@@ -175,11 +175,11 @@ object Chat:
   def said(reader: ResponseReader, result: CompletionResult): Message =
     said(reader.replay(result))
 
-  private def said(pieces: Seq[Piece]): Message =
-    val calls = pieces.collect { case Piece.Calls(found) => found }.flatten
-    val reasoning = pieces.collect { case Piece.Reasoning(part) => part }.mkString
-    val commentary = pieces.collect { case Piece.Commentary(part) => part }.mkString
-    val answer = pieces.collect { case Piece.Content(part) => part }.mkString
+  private def said(pieces: Seq[ResponseEvent]): Message =
+    val calls = pieces.collect { case ResponseEvent.Calls(found) => found }.flatten
+    val reasoning = pieces.collect { case ResponseEvent.Reasoning(part) => part }.mkString
+    val commentary = pieces.collect { case ResponseEvent.Commentary(part) => part }.mkString
+    val answer = pieces.collect { case ResponseEvent.Content(part) => part }.mkString
     Message(Role.Assistant, answer, calls, Option.when(reasoning.nonEmpty)(reasoning), commentary = Option.when(commentary.nonEmpty)(commentary))
 
   /** How long the rest of a paste is waited for, in milliseconds: too short to be felt after a line that was typed. */

@@ -72,6 +72,10 @@ class PairedDecoderSuite extends MadeUpStore:
     assertEquals(PairedDecoder.classify(model("lfm3", "lfm3.shortconv.l_cache" -> 3), qwen), PairedDecoder.Unfit)
     assert(!PairedDecoder.Unfit.usable)
 
+  test("a DFlash2 drafts for several requests of a Muse Glimmer by itself"):
+    assertEquals(PairedDecoder.classify(model("dflash"), model("muse-glimmer")), PairedDecoder.Block)
+    assert(PairedDecoder.Block.together && PairedDecoder.Block.usable)
+
   test("anything else is a decoder of a kind the engine does not know"):
     val unknown = Seq(
       model("dflash"),                                     // a family the engine does not run
@@ -96,7 +100,7 @@ class PairedDecoderSuite extends MadeUpStore:
     assertEquals(Messages.unknownDecoder("bolt:e4b", asked = false), "bolt:e4b comes with a decoder of a kind this engine does not know: it runs without it.")
     assertEquals(
       Messages.unknownDecoder("bolt:e4b", asked = true),
-      "bolt:e4b comes with a decoder of a kind this engine does not know: --assistant auto has nothing to use, and without --assistant the model runs alone.",
+      "bolt:e4b comes with a decoder of a kind this engine does not know: --draft on has nothing to use, and without --draft the model runs alone.",
     )
     val unfit = Messages.unfitDecoder("qwen3.5:0.8b", asked = false)
     assert(unfit.startsWith("qwen3.5:0.8b comes with a draft model, which this engine cannot use for it") && unfit.endsWith(": it runs without it.") && !unfit.contains("\n"), unfit)

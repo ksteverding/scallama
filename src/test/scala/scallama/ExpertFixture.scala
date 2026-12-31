@@ -34,6 +34,7 @@ private[scallama] object ExpertFixture:
         case GgmlType.Q4_K =>
           half(base, 0.001f + rng.nextFloat() * 0.001f)
           half(base + 2, 0.005f + rng.nextFloat() * 0.005f)
+        case GgmlType.F8_E4M3 => data.set(ValueLayout.JAVA_BYTE, base, (rng.nextInt(0x30) + 128 * rng.nextInt(2)).toByte)
         case GgmlType.MXFP4 => data.set(ValueLayout.JAVA_BYTE, base, (118 + rng.nextInt(4)).toByte)
         case GgmlType.NVFP4 => for i <- 0 until 4 do data.set(ValueLayout.JAVA_BYTE, base + i, (0x20 + rng.nextInt(0x38)).toByte)
         case GgmlType.Q6_K => half(base + 208, 0.0002f + rng.nextFloat() * 0.0002f)
@@ -49,5 +50,7 @@ private[scallama] object ExpertFixture:
         case GgmlType.IQ2_XXS | GgmlType.IQ2_XS | GgmlType.IQ2_S | GgmlType.IQ3_XXS | GgmlType.IQ3_S => half(base, 0.005f + rng.nextFloat() * 0.005f)
         case _ => half(base, 0.0005f + rng.nextFloat() * 0.0005f)
     // NVFP4 matrices have a factor each beside them in the file.
-    val factors = Option.when(tpe == GgmlType.NVFP4)(IArray.fill(if shape.length == 3 then shape(0) else 1)(0.0005f + rng.nextFloat() * 0.0005f))
+    val factors =
+      if tpe == GgmlType.F8_E4M3 then Some(IArray(0.25f))
+      else Option.when(tpe == GgmlType.NVFP4)(IArray.fill(if shape.length == 3 then shape(0) else 1)(0.0005f + rng.nextFloat() * 0.0005f))
     TensorInfo(name, shape, tpe, data, factors)

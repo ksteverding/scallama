@@ -6,7 +6,7 @@ import scallama.gguf.GgmlType
   * the GPU, float32 on the CPU or for exact inference. `Q8` stores blocks of 32 bytes with a
   * half-float scale. `Auto` is the engine's choice: the 8-bit cache where the context it would
   * give the model does not fit the GPU in the native precision and nothing requested needs that
-  * (`KvWanted`); the native cache otherwise.
+  * (`KvFormatNeeds`); the native cache otherwise.
   */
 enum KvCacheType(val id: String):
   case Auto   extends KvCacheType("auto")

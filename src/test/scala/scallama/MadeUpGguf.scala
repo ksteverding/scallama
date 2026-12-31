@@ -42,6 +42,12 @@ private[scallama] object MadeUpGguf:
     */
   final case class Tensor(name: String, dims: Seq[Int], tpe: GgmlType = GgmlType.F32, f32: Seq[Float] = Nil, raw: Seq[Byte] = Nil)
 
+  /** A tensor of F16 with `values`, each rounded to the nearest number that F16 holds. */
+  def half(name: String, dims: Seq[Int], values: Array[Float]): Tensor =
+    val stored = ByteBuffer.allocate(values.length * java.lang.Short.BYTES).order(ByteOrder.LITTLE_ENDIAN)
+    values.foreach(value => stored.putShort(java.lang.Float.floatToFloat16(value)))
+    Tensor(name, dims, GgmlType.F16, raw = stored.array.toIndexedSeq)
+
   def decoderMetadata(architecture: String, dim: Int, layers: Int, more: (String, Meta)*): Seq[(String, Meta)] = Seq(
     "general.architecture" -> Meta.Str(architecture),
     s"$architecture.embedding_length" -> Meta.Num(dim),

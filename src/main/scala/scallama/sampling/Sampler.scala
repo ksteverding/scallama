@@ -2,7 +2,7 @@ package scallama.sampling
 
 import scallama.{argMax, loop, sumOf, topIndices, Top}
 import scala.annotation.tailrec
-import scala.util.Random
+import scala.util.{Random, Sorting}
 import scala.collection.mutable
 
 /** Sampling parameters. A temperature of zero selects the most likely token. */
@@ -35,6 +35,7 @@ final class Sampler(params: SamplingParams):
   SamplingRange.of(params.temperature, params.topK, params.topP, params.minP).foreach { range =>
     throw IllegalArgumentException(s"${range.field} must be ${range.requirement}")
   }
+  private[scallama] def seeded: Boolean = params.seed.isDefined
   private val rng = params.seed.fold(new Random)(new Random(_))
 
   private val single = params.temperature == 0f || params.topK == 1
@@ -176,6 +177,25 @@ object Sampler:
   def topLogProbs(logits: Array[Float], k: Int): Seq[(Int, Double)] =
     val logProb = logSoftmax(logits)
     topIndices(logits, k).toSeq.map(i => i -> logProb(i))
+
+  /** Log-probabilities of the `k` most likely tokens accepted by `keep`, with each log
+    * probability still computed over the whole unmasked vocabulary. Inspects a small top
+    * window first so large vocabularies are rarely scanned in full.
+    */
+  private[scallama] def topLogProbs(logits: Array[Float], k: Int, keep: Int => Boolean): Seq[(Int, Double)] =
+    val logProb = logSoftmax(logits)
+    if k <= 0 || logits.isEmpty then Nil
+    else
+      @tailrec def find(window: Int): Seq[Int] =
+        val ranked = topIndices(logits, window)
+        val kept   = ranked.filter(keep)
+        if kept.length >= k || window >= logits.length then kept.take(k).toSeq
+        else if window >= logits.length / 4 then
+          val allowed = logits.indices.filter(keep).toArray
+          Sorting.stableSort(allowed, (a: Int, b: Int) => logits(a) > logits(b) || (logits(b).isNaN && !logits(a).isNaN))
+          allowed.take(k).toSeq
+        else find((window * 4).min(logits.length))
+      find((k * 4).max(32).min(logits.length)).map(i => i -> logProb(i))
 
   /** Log probability of `chosen` under the plain softmax of all `logits`, and the `k` most
     * likely alternatives. Both are computed once over the same distribution: temperature 1,

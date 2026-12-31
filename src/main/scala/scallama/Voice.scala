@@ -15,10 +15,10 @@ private[scallama] trait Voice:
   def penaltyFrames: Int
   def propose(from: Array[Float], known: Array[Int]): Array[Float]
   def said(frame: Array[Int]): Array[Float]
-  def sounding(): Voice.Sounding
+  def sounding(): Voice.SpeechSynth
 
 private[scallama] object Voice:
   /** The sound of frames of codes, a segment at a time. */
-  trait Sounding:
+  trait SpeechSynth:
     def more(frames: Array[Int], before: Int): Array[Float]
     def end(): Array[Float]

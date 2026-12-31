@@ -35,7 +35,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         val routes = OpenAiRoutes(engine, None, ingress, WorkQueue(limits))
         val body = """{"input":"bolt"}""".getBytes(UTF_8)
         val ex = HttpIngressSuite.Exchange("/v1/embeddings", ByteArrayInputStream(body), ByteArrayOutputStream())
-        def available(bytes: Long) = ingress.memory.during(_.reserve(bytes)(_ => Refusal.invalid("budget held")).isRight)
+        def available(bytes: Long) = ingress.memory.during(_.reserve(bytes)(_ => HttpError.invalid("budget held")).isRight)
         armed.set(true)
         val done = pool.submit((() => routes.route(ex)): Runnable)
         val duringReadback = try
@@ -92,7 +92,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
             val healthy = ByteArrayOutputStream()
             assertEquals(post(2, false, healthy).status, 200)
             assert(ujson.read(healthy.toByteArray)("choices")(0)("text").str.nonEmpty)
-            ingress.memory.during(r => assert(r.reserve(limits.responseBytes)(_ => Refusal.invalid("claim leaked")).isRight))
+            ingress.memory.during(r => assert(r.reserve(limits.responseBytes)(_ => HttpError.invalid("claim leaked")).isRight))
           finally release.countDown()
         }
       }
@@ -138,13 +138,13 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
           ingress.handle(permit, Some("POST"), true)(_ => ingress.respond(permit, 200, ujson.Obj()))
           assertEquals(permit.status, 200)
           val pinned = if stream then limits.handoverBytes + 4096 else 4096L
-          ingress.memory.during(r => assert(r.reserve(limits.responseBytes - pinned + 1)(_ => Refusal.invalid("held")).isLeft))
+          ingress.memory.during(r => assert(r.reserve(limits.responseBytes - pinned + 1)(_ => HttpError.invalid("held")).isLeft))
         finally finish.countDown()
         gone.set(false)
         val healthy = exchange()
         routes.route(healthy)
         assertEquals(healthy.status, 200)
-        ingress.memory.during(r => assert(r.reserve(limits.responseBytes)(_ => Refusal.invalid("leaked")).isRight))
+        ingress.memory.during(r => assert(r.reserve(limits.responseBytes)(_ => HttpError.invalid("leaked")).isRight))
       }
     }
   }

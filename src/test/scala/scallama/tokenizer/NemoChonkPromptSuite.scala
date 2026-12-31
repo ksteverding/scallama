@@ -37,12 +37,7 @@ object NemoChonkPromptSuite:
   private lazy val template = ChatTemplate.select("nemochonk", tokenizer.specialToken(_).isDefined).get
   private[tokenizer] lazy val encoder = PromptEncoder("nemochonk", tokenizer, Some(template), None, None, false, 0)
 
-class NemoChonkPromptSuite extends munit.FunSuite:
-  import NemoChonkPromptSuite.*
-
-  test("NemoChonk puts its default effort before the first instruction"):
-    assertEquals(template.render(Seq(Message(Role.User, "Hi")), thinking = true),
-      """[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]Hi[/INST]""")
+  private[scallama] val examples = reference("cases").obj.toVector
 
   private def message(m: ujson.Value): Message =
     val calls = m.obj.get("tool_calls").toSeq.flatMap(_.arr).map { call =>
@@ -52,18 +47,28 @@ class NemoChonkPromptSuite extends munit.FunSuite:
     Message(Role.parse(m("role").str).get, m("content").str, calls, m.obj.get("reasoning_content").map(_.str),
       toolCallId = m.obj.get("tool_call_id").map(_.str))
 
-  for (name, entry) <- reference("cases").obj do test(s"$name matches the publisher's template and Tekken IDs") {
+  private[scallama] def prompts(encoder: PromptEncoder, template: ChatTemplate, name: String, entry: ujson.Value): Seq[(Boolean, Vector[Int])] =
     val messages = entry("messages").arr.toSeq.map(message)
     val tools = entry.obj.get("tools").toSeq.flatMap(_.arr)
     val effort = entry.obj.get("reasoning_effort").map(e => ReasoningEffort.parse(e.str).ok)
     val schema = entry.obj.get("json_schema").map(s => JsonGrammar.compile(s).ok)
     // This template has no switch for thinking. In particular, neither setting opens a thought.
-    for thinking <- Seq(false, true) do
+    for thinking <- Seq(false, true) yield
       val chat = Prompt.Chat(messages, thinking, tools, reasoningEffort = effort)
       // The publisher renders this history without the tools. Admission checks it separately.
       val prompt = if name == "no user" then encoder.encodeText(template.renderParts(messages, thinking, tools))
         else encoder.encode(chat, json = schema).ok
-      val encoded = prompt.inputs.toVector.map(_.fold(identity)((_, _) => fail("unexpected media")))
+      thinking -> prompt.inputs.toVector.map(_.fold(identity)((_, _) => sys.error("unexpected media")))
+
+class NemoChonkPromptSuite extends munit.FunSuite:
+  import NemoChonkPromptSuite.*
+
+  test("NemoChonk puts its default effort before the first instruction"):
+    assertEquals(template.render(Seq(Message(Role.User, "Hi")), thinking = true),
+      """[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]Hi[/INST]""")
+
+  for (name, entry) <- examples do test(s"$name matches the publisher's template and Tekken IDs") {
+    for (thinking, encoded) <- prompts(encoder, template, name, entry) do
       assertEquals(tokenizer.decode(encoded), entry("text").str, thinking)
       assertEquals(encoded.map(ids), entry("ids").arr.toVector.map(_.num.toInt), thinking)
   }

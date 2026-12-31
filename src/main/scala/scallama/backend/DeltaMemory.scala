@@ -5,7 +5,11 @@ package scallama.backend
   * still needs. For the whole sequence, the rows an n-gram convolution still needs and the
   * open index blocks.
   */
-final case class DeltaMemory(maps: IArray[Array[Float]], inputs: IArray[Array[Float]], history: Array[Float] = Array.emptyFloatArray):
+final case class DeltaMemory(maps: IArray[Array[Float]], inputs: IArray[Array[Float]], history: Array[Float] = Array.emptyFloatArray,
+    @scala.annotation.unroll private[backend] val after: Vector[KeptAfter[DeltaMemory]] = Vector.empty):
+  private[backend] def copyTo(to: DeltaMemory): Unit =
+    for (source, target) <- planes.zip(to.planes) do System.arraycopy(source, 0, target, 0, source.length)
+
   def planes: Seq[Array[Float]] = (maps ++ inputs).toSeq :+ history
 
   /** Makes `to` start, in every layer, with the first `part` of this memory. */

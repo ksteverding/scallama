@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.{Fixtures, loop, sumOf}
-import scallama.backend.{Backend, CpuBackend, DeltaShape, KeptAfter, Span}
+import scallama.backend.{Backend, CpuBackend, DeltaShape, FlashMath, KeptAfter, Span}
 import scala.concurrent.duration.Duration
 import scala.util.Using
 
@@ -17,7 +17,7 @@ class NemoDeltaSuite extends munit.FunSuite:
 
   private def random(shape: Shape, rows: Int, seed: Long, fresh: Boolean = false): Inputs =
     import Fixtures.randomVector
-    val Shape(heads, keys, values) = shape
+    import shape.{heads, keys, values}
     val width = heads * (4 * keys + 3 * values)
     val channels = heads * values
     Inputs(shape,
@@ -35,7 +35,7 @@ class NemoDeltaSuite extends munit.FunSuite:
     * directly, so its window never depends on where the caller split the sequence.
     */
   private final class Reference(in: Inputs):
-    private val Shape(heads, keys, values) = in.shape
+    import in.shape.{heads, keys, values, decayMin}
     private val width = heads * (4 * keys + 3 * values)
     private val raw = in.history ++ in.p
     private val state = in.state.map(_.toDouble)
@@ -59,7 +59,9 @@ class NemoDeltaSuite extends munit.FunSuite:
           val q = normalized(h * keys)
           val lift = in.alpha(t * heads + h).toDouble + in.bias(h)
           val softplus = if lift > 20 then lift else math.log1p(math.exp(lift))
-          val decay = math.exp(in.a(h) * softplus)
+          val rawLogDecay = in.a(h) * softplus
+          val logDecay = if decayMin < 0f then math.max(rawLogDecay, decayMin.toDouble) else rawLogDecay
+          val decay = math.exp(logDecay)
           val base = h * values * keys
           loop(values * keys)(i => state(base + i) *= decay)
           for step <- 0 until 3 do
@@ -90,7 +92,7 @@ class NemoDeltaSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val op = NemoDelta(kernels, memory)
         def upload(data: Array[Float]): DevPtr =
@@ -163,6 +165,55 @@ class NemoDeltaSuite extends munit.FunSuite:
     val rms = math.sqrt((left * left + right * right) / 2 + 1e-5)
     assertEqualsFloat(result.out(0), (2 * left / rms).toFloat, 1e-6f)
     assertEqualsFloat(result.out(1), (3 * right / rms).toFloat, 1e-6f)
+  }
+
+  test("dimensions accept Flash's log-decay floor and reject positive or non-finite bounds") {
+    val shape = DeltaShape(40, 40, 128, 4, updates = 3, valueWidth = Some(64), decayMin = -20f)
+    val dims = NemoDelta.dimensions(shape, 1e-5f)
+    assertEquals(dims, Shape(40, 128, 64, -20f))
+    for bad <- Seq(1f, Float.NaN, Float.NegativeInfinity) do
+      intercept[IllegalArgumentException](Shape(40, 128, 64, bad))
+  }
+
+  test("Flash's log-decay floor matches the processor where it clips and where it does not") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    import FlashMath.{decay as d, floats}
+    val heads = d("heads").num.toInt
+    val keys = d("key_dim").num.toInt
+    val values = d("value_dim").num.toInt
+    val rows = d("rows").num.toInt
+    val decayMin = d("decay_min").num.toFloat
+    val in = Inputs(Shape(heads, keys, values, decayMin), floats(d("history")), floats(d("state0")),
+      floats(d("mixed")), floats(d("conv")), floats(d("alpha")), floats(d("beta")),
+      floats(d("ssm_a")), floats(d("dt_bias")), floats(d("gate")), floats(d("gain")))
+    // Check both the operator directly and through CudaBackend.deltaNet against CpuBackend.
+    checkOnCard(Seq(1, 2, 1), in)
+    Using.resources(CudaBackend(exact = true), CpuBackend()) { (card, cpu) =>
+      val shape = DeltaShape(heads, heads, keys, 4, updates = 3, valueWidth = Some(values), decayMin = decayMin)
+      def weights(b: Backend): b.DeltaWeights =
+        def tensor(name: String, data: Array[Float], columns: Int) = b.weight(Fixtures.f32Tensor(name, data.length / columns, columns, data))
+        b.DeltaWeights(tensor("conv", in.conv, 4), tensor("bias", in.bias, heads), tensor("a", in.a, heads), tensor("gain", in.gain, shape.valueDim))
+
+      val cardState = card.memory(1, shape.memory)
+      card.setup.driver.upload(cardState.inputs, in.history, in.history.length)
+      card.setup.driver.upload(cardState.maps, in.state, in.state.length)
+      val out = card.alloc(in.gate.length)
+      card.deltaNet(Fixtures.upload(card, in.p), Fixtures.upload(card, in.gate), Fixtures.upload(card, in.beta),
+        Fixtures.upload(card, in.alpha), Seq(card.Continued(cardState, Span(0, rows, 0))), 0, weights(card), shape, 1e-5f, out)
+
+      val cpuState = cpu.memory(1, shape.memory)
+      Array.copy(in.history, 0, cpuState.inputs(0), 0, in.history.length)
+      Array.copy(in.state, 0, cpuState.maps(0), 0, in.state.length)
+      val expected = new Array[Float](in.gate.length)
+      cpu.deltaNet(in.p, in.gate, in.beta, in.alpha, Seq(cpu.Continued(cpuState, Span(0, rows, 0))), 0, weights(cpu), shape, 1e-5f, expected)
+
+      val actual = new Array[Float](expected.length)
+      card.read(out, 0, actual)
+      assert(Fixtures.relativeError(actual, expected) < 5e-5, clues(Fixtures.relativeError(actual, expected)))
+      val matrix = new Array[Float](in.state.length)
+      card.setup.driver.download(cardState.maps, matrix)
+      assert(Fixtures.relativeError(matrix, cpuState.maps(0)) < 1e-5, clues(Fixtures.relativeError(matrix, cpuState.maps(0))))
+    }
   }
 
   test("decode decays once, reads after all three updates and gates before RMS") {

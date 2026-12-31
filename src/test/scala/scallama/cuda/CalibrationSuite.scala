@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures.upload
-import scallama.backend.{Heads, TrialReading}
+import scallama.backend.{Heads, TrialConditions}
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.Calibration.{Measured, Plan, Route}
 
@@ -227,7 +227,7 @@ class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
   test("a disturbed cache probe gets one retry across all product shapes") {
     var reads = 0
     val cache = Trials.CacheProbe {
-      TrialReading.checked(() => TrialReading(other = true)) {
+      TrialConditions.checked(() => TrialConditions(other = true)) {
         reads += 1
         8L << 20
       }(_ => false)
@@ -241,7 +241,7 @@ class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
     val blocks = Blocks()
     val memory = DeviceMemory(blocks)
     val scores = memory.scratch()
-    val store = Remembered(Kept(None), "card")
+    val store = MeasureStore(FileStore(None), "card")
     val heads = Heads(8, 4, 256, 1024)
     val calibration = new AttentionCalibration(false, Some(store), Trials.Timer(() => ())):
       override protected def settle(): Unit = memory.settle()
@@ -249,7 +249,7 @@ class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
         blocks.temporary { alloc =>
           val _ = alloc(mib)
           val _ = scores(mib)
-          throw TrialReading.Disturbed("clock")
+          throw TrialConditions.Disturbed("clock")
         }
     Trials.optional("attention", memory.settle)(calibration.calibrate(Seq(heads), 256, 1))
     assertEquals(calibration.plan(heads), None)

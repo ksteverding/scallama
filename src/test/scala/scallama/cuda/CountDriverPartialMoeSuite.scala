@@ -5,7 +5,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scallama.{Qwen35MoeFixture, argMax}
-import scallama.model.{Input, Transformer}
+import scallama.model.{DenseRequest, Input, ModelConfig, Transformer}
 
 /** Driver call counts for mixtures of experts with part of their experts in host memory:
   * the upload pool (`SCALLAMA_EXPERTS=upload`) covering async router readbacks, pool admission,
@@ -43,11 +43,11 @@ class CountDriverPartialMoeSuite extends munit.FunSuite:
     val slots = 2 * rows
     val admitCalls = Option.when(firstAdmit)(s"alloc-host $SlotBytes").toList ++ List.fill(admits)(s"upload $SlotBytes")
     val stageCalls = if staged > 0 then stageUploads(staged, firstStage) else Nil
-    val tables = List(s"upload ${slots * 16}", s"upload ${slots * 4}", s"upload ${slots * 4}", s"upload ${slots * 4}")
+    val tables = List(s"upload ${slots * 28}")
     val ffn = List(
-      s"launch expert_gather 1x${slots}x1", s"launch expert_pairs_q4_k 32x${slots}x1",
-      s"launch expert_pairs_q4_k 32x${slots}x1", s"launch gated ${slots}x1x1",
-      s"launch expert_pairs_q6_k 32x${slots}x1", s"launch expert_mix 1x${rows}x1", s"launch residual 1x${rows}x1",
+      s"launch expert_gather 1x${slots}x1", s"launch expert_pairs 32x${slots}x1",
+      s"launch expert_pairs 32x${slots}x1", s"launch gated ${slots}x1x1",
+      s"launch expert_pairs 32x${slots}x1", s"launch expert_mix 1x${rows}x1", s"launch residual 1x${rows}x1",
     )
     attention(rows, rotaryUpload) ++ List(s"launch rms_norm ${rows}x1x1", s"launch matmul_f32 1x${rows}x1") ++
       readBeside(rows * 8 * 4, firstRead) ++ admitCalls ++ stageCalls ++ tables ++ ffn
@@ -66,8 +66,8 @@ class CountDriverPartialMoeSuite extends munit.FunSuite:
     }
     attention(rows, rotaryUpload) ++ List(
       s"launch rms_norm ${rows}x1x1", s"launch matmul_f32 1x${rows}x1", s"launch expert_route_exact 1x${rows}x1",
-    ) ++ readBeside(slots * 4, firstRead) ++ List(s"download ${slots * 4}") ++
-      List.fill(3)(s"upload ${slots * 4}") ++ experts ++
+    ) ++ readBeside(slots * 8, firstRead) ++
+      List(s"upload ${slots * 12}") ++ experts ++
       List(s"launch expert_mix 1x${rows}x1", s"launch residual 1x${rows}x1")
 
   private val outputTail = List(
@@ -179,7 +179,8 @@ object CountDriverPartialMoeProbe:
     val extra = args.contains("extra")
     val expertsBy = Option.when(mode == "upload")("upload")
     CountDriverMoeProbe.pureAttentionMoe { file =>
-      Using.resource(CudaBackend(exact = true, expertCacheBytes = Some(PoolCapBytes), expertsBy = expertsBy)) { gpu =>
+      val request = DenseRequest(file, ModelConfig.fromGguf(file), batch = 8, positions = 64, slots = 1)
+      Using.resource(CudaBackend(exact = true, expertCacheBytes = Some(PoolCapBytes), expertsBy = expertsBy, dense = Some(request))) { gpu =>
         val model = Transformer(gpu, file, maxBatch = 8)
         Using.resource(model.newSession(64)) { session =>
           gpu.prefetch(0L)

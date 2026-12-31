@@ -4,7 +4,7 @@ import scallama.backend.CpuBackend.Kv
 import java.lang.foreign.{MemorySegment, ValueLayout}
 
 /** Rows of a layer of the CPU backend's KV cache as they are stored, for a device that
-  * attends to them (`HeldRows`): float32, or the 8-bit blocks of a Q8 cache. The device turns
+  * attends to them (`ForeignRows`): float32, or the 8-bit blocks of a Q8 cache. The device turns
   * them into what it attends to, just as it does with its own rows, so nothing is computed here.
   */
 private[scallama] object CpuKvRows:

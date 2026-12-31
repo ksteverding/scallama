@@ -6,7 +6,7 @@ import java.nio.file.Files
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.backend.{CpuBackend, EncoderLayout, KvLayout, MemoryUse, Preparing, Span}
+import scallama.backend.{CpuBackend, EncoderLayout, KvLayout, MemoryUse, StartProgress, Span}
 import scallama.gguf.GgufFile
 import scallama.model.{Architecture, ModelConfig, ModelStore, Pooling, TextEncoder}
 import scallama.server.EmbeddingEndpoint
@@ -154,7 +154,7 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
       reply
     val (first, second, third) = (send(1, 2), send(3), send(4))
     val seen = scala.collection.mutable.ArrayBuffer.empty[Seq[Int]]
-    queue.add(Command.Aside(() => seen += Nil, CompletableFuture()))
+    queue.add(Command.BetweenPasses(() => seen += Nil, CompletableFuture()))
     val fourth = send(5, 6)
     queue.add(Command.Shutdown)
     EncoderWorker.run(queue, 2, texts => {
@@ -204,13 +204,13 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
     fixture() { path =>
       val trials = new java.util.concurrent.atomic.AtomicBoolean()
       val submitted = new java.util.concurrent.atomic.AtomicLong()
-      val report = new Preparing:
-        def started(step: Preparing.Step, total: Option[Long]): Unit =
-          if step == Preparing.Step.Trials then
+      val report = new StartProgress:
+        def started(step: StartProgress.Step, total: Option[Long]): Unit =
+          if step == StartProgress.Step.Trials then
             trials.set(true)
             throw cuda.CudaError("trial allocation failed", outOfMemory = true)
-        def advanced(step: Preparing.Step, by: Long): Unit = if step == Preparing.Step.EncoderWarmup then submitted.addAndGet(by): Unit
-        def finished(step: Preparing.Step): Unit = ()
+        def advanced(step: StartProgress.Step, by: Long): Unit = if step == StartProgress.Step.EncoderWarmup then submitted.addAndGet(by): Unit
+        def finished(step: StartProgress.Step): Unit = ()
       Using.resource(Engine.load(path.toString, EngineOptions(device = Device.Cpu, preparing = report))) { engine =>
         assert(trials.get())
         assert(engine.embed("bolt").isRight)
@@ -392,7 +392,7 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
       queue.add(Command.Shutdown)
       EncoderWorker.run(queue, 2, service.embed)
       for reply <- replies do
-        val error = reply.join().left.toOption.map(scallama.server.Refusal.of).get
+        val error = reply.join().left.toOption.map(scallama.server.HttpError.of).get
         assertEquals((error.status, error.code), (503, "device_unavailable"))
         assertEquals(error.message, rejection.message)
     }}
@@ -473,7 +473,7 @@ class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncode
     val queue = LinkedBlockingQueue[Command]()
     val reply = CompletableFuture[Either[Rejection, Unit]]()
     val failure = OutOfMemoryError("synthetic encoder allocation")
-    queue.add(Command.Aside(() => throw failure, reply))
+    queue.add(Command.BetweenPasses(() => throw failure, reply))
     queue.add(Command.Shutdown)
     try
       EncoderWorker.run(queue, 1, _ => fail("unexpected embedding request"))

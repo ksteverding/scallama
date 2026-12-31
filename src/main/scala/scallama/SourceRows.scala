@@ -7,7 +7,7 @@ import scallama.vision.ImageEncoder
 import java.util.concurrent.CancellationException
 
 /** The rows of the images and sounds in prompts. They are encoded when a pass first needs
-  * them and kept for the passes after it: the last `SourceRows.Kept` sources. Belongs to the
+  * them and kept for the passes after it: the last `SourceRows.FileStore` sources. Belongs to the
   * engine's thread.
   *
   * @param eyes the image encoder, for models that take images

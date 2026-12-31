@@ -18,7 +18,7 @@ class RequestParserSuite extends munit.FunSuite:
     for (name, value) <- values do body(name) = value
     body.render().getBytes(UTF_8)
 
-  private def ask(chat: Boolean, values: (String, ujson.Value)*): Either[Refusal, Parsed] =
+  private def ask(chat: Boolean, values: (String, ujson.Value)*): Either[HttpError, Parsed] =
     parser.parse(request(chat, values), chat)
 
   test("a token limit is a positive whole number, and the refusal names the field"):
@@ -28,7 +28,7 @@ class RequestParserSuite extends munit.FunSuite:
       chat  <- Seq(true, false)
     do
       ask(chat, field -> value) match
-        case Left(Refusal(400, "invalid_request", message)) =>
+        case Left(HttpError(400, "invalid_request", message)) =>
           assert(message.contains(s"'$field'"), message)
           assert(message.contains("1 to 2147483647"), message)
         case other => fail(s"$field=$value chat=$chat: expected a 400 invalid_request, got $other")
@@ -103,7 +103,7 @@ class RequestParserSuite extends munit.FunSuite:
     assertEquals(reasoning(false, "reasoning" -> ujson.Obj("effort" -> "high"), "reasoning_effort" -> "low"), (true, Some(ReasoningEffort.Low)))
 
   test("the history takes reasoning under both names, and an assistant turn with neither content nor calls"):
-    def turns(messages: String): Either[Refusal, Seq[Message]] =
+    def turns(messages: String): Either[HttpError, Seq[Message]] =
       parser.parse(s"""{"messages":[$messages,{"role":"user","content":"Go on"}]}""".getBytes(UTF_8), chat = true).map(_.request.prompt).map {
         case chat: Prompt.Chat => chat.messages
         case other             => fail(s"expected a chat prompt, got $other")
@@ -126,7 +126,7 @@ class RequestParserSuite extends munit.FunSuite:
     for (name, harmless, changing) <- fields; chat <- Seq(true, false) do
       for value <- harmless :+ ujson.Null do assert(ask(chat, name -> value).isRight, s"$name=$value")
       for value <- changing do ask(chat, name -> value) match
-        case Left(Refusal(400, "unsupported", message)) => assert(message.contains(s"'$name'"), message)
+        case Left(HttpError(400, "unsupported", message)) => assert(message.contains(s"'$name'"), message)
         case other => fail(s"$name=$value: expected a refusal, got $other")
 
   test("with one model loaded, both completion routes ignore the model name"):
@@ -144,7 +144,7 @@ class RequestParserSuite extends munit.FunSuite:
   /** Whether `generated` repeats a call the history made twice back to back with `historical`
     * arguments, which is when a guard stands: `None` where the history gives no guard.
     */
-  private def repeats(parameters: String, historical: String, generated: String): Either[Refusal, Option[Boolean]] =
+  private def repeats(parameters: String, historical: String, generated: String): Either[HttpError, Option[Boolean]] =
     val body = s"""{
       "messages":[
         {"role":"user","content":"Look it up"},
@@ -172,7 +172,7 @@ class RequestParserSuite extends munit.FunSuite:
       val encoded = s"""{"messages":[{"role":"user","content":"hi"},
         {"role":"assistant","tool_calls":[{"id":"a","function":{"name":"lookup","arguments":${ujson.Str(args).render()}}}]}]}"""
       parser.parse(encoded.getBytes(UTF_8), chat = true) match
-        case Left(Refusal(400, "invalid_request", message)) =>
+        case Left(HttpError(400, "invalid_request", message)) =>
           assert(message.contains("messages[1].tool_calls[0].function.arguments") && message.contains("object"), message)
         case other => fail(s"expected a 400 for encoded arguments=$args, got $other")
     val absent = """{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"lookup","arguments":null}}]}]}"""
@@ -180,7 +180,7 @@ class RequestParserSuite extends munit.FunSuite:
     for args <- Seq("""["Paris"]""", "123", "true") do
       val direct = s"""{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"lookup","arguments":$args}}]}]}"""
       parser.parse(direct.getBytes(UTF_8), chat = true) match
-        case Left(Refusal(400, "invalid_request", message)) =>
+        case Left(HttpError(400, "invalid_request", message)) =>
           assert(message.contains("messages[0].tool_calls[0].function.arguments") && message.contains("object"), message)
         case other => fail(s"expected a 400 for direct arguments=$args, got $other")
     val valid = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "assistant", "tool_calls" -> ujson.Arr(
@@ -230,11 +230,11 @@ class RequestParserSuite extends munit.FunSuite:
     assertEquals(repeats(parameters, """{"x":1e999}""", """{"x":1}""").toOption, Some(None))
     assertEquals(repeats(parameters, """{"x":1}""", """{"x":1}""").toOption, Some(Some(true)))
 
-  private def askRaw(fields: String): Either[Refusal, Parsed] =
+  private def askRaw(fields: String): Either[HttpError, Parsed] =
     parser.parse(s"""{"messages":[{"role":"user","content":"hi"}],$fields}""".getBytes(UTF_8), chat = true)
 
   private def refusedRaw(fields: String, said: String): Unit = askRaw(fields) match
-    case Left(Refusal(400, "invalid_request", message)) => assert(message.contains(said), message)
+    case Left(HttpError(400, "invalid_request", message)) => assert(message.contains(said), message)
     case other                                          => fail(s"expected a 400 invalid_request, got $other")
 
   test("cache_salt is read, and a request without it has the empty salt") {
@@ -247,7 +247,7 @@ class RequestParserSuite extends munit.FunSuite:
   test("a cache_salt that is not a string is refused with 400") {
     for value <- Seq(ujson.Num(7), ujson.Arr(1), ujson.Obj("a" -> 1), ujson.True) do
       ask(chat = false, "cache_salt" -> value) match
-        case Left(Refusal(400, "invalid_request", message)) if message.contains("cache_salt") => ()
+        case Left(HttpError(400, "invalid_request", message)) if message.contains("cache_salt") => ()
         case other => fail(s"expected a 400 naming cache_salt for $value, got $other")
   }
 
@@ -286,7 +286,7 @@ class RequestParserSuite extends munit.FunSuite:
       assertEquals(ask(chat, "min_p" -> ujson.Num(0.25)).map(_.request.sampling.minP), Right(0.25f))
       assertEquals(ask(chat).map(_.request.sampling.minP), Right(0f))
       ask(chat, "min_p" -> ujson.Num(1.5)) match
-        case Left(Refusal(400, "invalid_request", message)) => assert(message.contains("'min_p'"), message)
+        case Left(HttpError(400, "invalid_request", message)) => assert(message.contains("'min_p'"), message)
         case other                                          => fail(s"expected a 400 naming min_p, got $other")
 
   test("zero temperature, zero top-k, zero top-p and zero min-p keep their meanings"):
@@ -324,8 +324,8 @@ class RequestParserSuite extends munit.FunSuite:
     assertEquals(bytes("image_url", url), "image" -> List[Byte](1, 2, 3))
     assertEquals(bytes("image_url", both), "image" -> List[Byte](4))
     assertEquals(bytes("input_audio", both), "audio" -> List[Byte](4))
-    assertEquals(read("input_audio", ujson.Obj("url" -> url)), Left(Refusal.invalid("messages[0].content[0]: input_audio needs base64 data")))
+    assertEquals(read("input_audio", ujson.Obj("url" -> url)), Left(HttpError.invalid("messages[0].content[0]: input_audio needs base64 data")))
     for kind <- Seq("input_video", "video_url") do
       assertEquals(bytes(kind, both), "video" -> List[Byte](4))
       assertEquals(bytes(kind, ujson.Obj("url" -> url)), "video" -> List[Byte](1, 2, 3))
-      assertEquals(read(kind, url), Left(Refusal.invalid(s"messages[0].content[0]: $kind needs base64 data")))
+      assertEquals(read(kind, url), Left(HttpError.invalid(s"messages[0].content[0]: $kind needs base64 data")))

@@ -4,10 +4,10 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 class SeedPrecisionSuite extends munit.FunSuite:
   private val parser = RequestParser("fixture", false, false, false)
-  private val invalidSeed = Refusal(400, "invalid_request", "'seed' must be a whole number that a 64-bit integer holds")
+  private val invalidSeed = HttpError(400, "invalid_request", "'seed' must be a whole number that a 64-bit integer holds")
 
   // Write the token directly so the test client cannot round it before the server reads it.
-  private def seed(token: String, chat: Boolean): Either[Refusal, Option[Long]] =
+  private def seed(token: String, chat: Boolean): Either[HttpError, Option[Long]] =
     val input = if chat then """"messages":[{"role":"user","content":"hi"}]""" else """"prompt":"hi""""
     val body = s"""{$input,"seed":$token}"""
     parser.parse(body.getBytes(UTF_8), chat).map(_.request.sampling.seed)
@@ -45,5 +45,5 @@ class SeedPrecisionSuite extends munit.FunSuite:
 
   test("an integral exponent is a seed, a string is the wrong type and null leaves it unset"):
     assertEquals(seed("7e1", false), Right(Some(70L)))
-    assertEquals(seed(""""9007199254740993"""", false), Left(Refusal(400, "invalid_request", "'seed' has the wrong type")))
+    assertEquals(seed(""""9007199254740993"""", false), Left(HttpError(400, "invalid_request", "'seed' has the wrong type")))
     assertEquals(seed("null", false), Right(None))

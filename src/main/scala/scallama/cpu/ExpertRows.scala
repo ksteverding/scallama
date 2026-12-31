@@ -34,6 +34,7 @@ private[cpu] final class ExpertRows(width: Int, vectorized: Boolean, fixedReduct
       case GgmlType.MXFP4 => MxBlock.floats(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
       case tpe if NibbleBlocks.reads(tpe) => NibbleBlocks.read(t, row, cols, weights)
       case tpe if CodebookBlocks.reads(tpe) => codebook.read(t, row, cols, weights)
+      case tpe if LowBlocks.reads(tpe) => LowBlocks.read(t, row, cols, weights)
       case GgmlType.Q8_0 => q8(t.data, offset, cols)((i, v) => v.intoArray(weights, i))
       case GgmlType.F16  => f16(t.data, offset, cols)
       case _ => Dequant.range(t, start, cols, weights, 0, levels)

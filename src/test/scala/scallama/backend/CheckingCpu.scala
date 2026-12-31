@@ -1,0 +1,72 @@
+package scallama.backend
+
+/** The processor with what a check of proposals needs. As on a card, a pass leaves the states of linear
+  * attention, Mamba and Qwen4's history after the rows it is asked for.
+  *
+  * @param pause how long each pass of a layer of Mamba waits. A pass of the target is then long beside one
+  *              of the prediction layer, as in a real model.
+  */
+private[scallama] open class CheckingCpu(pause: Int = 0) extends CpuBackend:
+  private val wanted = java.util.IdentityHashMap[Memory, Vector[KeptAfter[Memory]]]()
+
+  override def deviceMemory: Option[MemoryUse] = Some(MemoryUse(1L << 30, 1L << 30))
+  override private[scallama] def keepsAfter: Boolean = true
+
+  /** The same arrays in an object of its own, which stands for this one pass. */
+  override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory =
+    wanted.clear()
+    val checked = live.copy()
+    for mark <- after do live.history.copyToArray(mark.state.history): Unit
+    wanted.put(checked, after): Unit
+    checked
+
+  /** Works through the rows of each run in parts that end where a state is wanted. */
+  private def inParts(runs: Seq[Continued], slot: Int)(advance: Continued => Unit): Unit =
+    for run <- runs do
+      val span = run.span
+      def part(from: Int, until: Int): Unit = advance(run.copy(span = span.copy(span.row0 + from, until - from, span.pos0 + from)))
+      val last = wanted.getOrDefault(run.memory, Vector.empty).foldLeft(0) { (from, mark) =>
+        part(from, mark.rows)
+        for (live, kept) <- Seq(run.memory.maps -> mark.state.maps, run.memory.inputs -> mark.state.inputs) do live(slot).copyToArray(kept(slot)): Unit
+        mark.rows
+      }
+      part(last, span.n)
+
+  override private[scallama] def mamba(projected: Buf, runs: Seq[Continued], slot: Int, weights: MambaWeights[Weight],
+      shape: MambaShape, eps: Float, out: Buf): Unit =
+    if pause > 0 then Thread.sleep(pause)
+    inParts(runs, slot)(run => super.mamba(projected, Seq(run), slot, weights, shape, eps, out))
+
+  override def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights,
+      shape: DeltaShape, eps: Float, out: Buf): Unit =
+    inParts(runs, slot)(run => super.deltaNet(mixed, gate, beta, alpha, Seq(run), slot, weights, shape, eps, out))
+
+  /** Each mark starts with the old history. Let the ordinary operations update its n-gram rows
+    * and open blocks through the prefix it keeps, then run the whole pass with the live history.
+    */
+  private def prefixes(run: Continued): Vector[Continued] =
+    wanted.getOrDefault(run.memory, Vector.empty).map { mark =>
+      Continued(run.memory.copy(history = mark.state.history), run.span.copy(n = mark.rows))
+    }
+
+  override def ngramInput(state: Buf, rows: Buf, n: Int, runs: Seq[Continued], size: StreamSize, eps: Float,
+      weights: NgramWeights[Weight], kernel: Int, dilation: Int): Unit =
+    for run <- runs; prefix <- prefixes(run) do
+      super.ngramInput(state.clone(), rows, n, Seq(prefix), size, eps, weights, kernel, dilation)
+    super.ngramInput(state, rows, n, runs, size, eps, weights, kernel, dilation)
+
+  override private[scallama] def blockIndex(index: Memory, state: Memory): Memory =
+    val joined = super.blockIndex(index, state)
+    val after = wanted.getOrDefault(state, Vector.empty)
+    if after.nonEmpty then wanted.put(joined, after): Unit
+    joined
+
+  override def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockRotation,
+      places: Option[BlockPlaces]): Unit =
+    for prefix <- prefixes(run) do super.keepBlockKeys(keys, prefix, slot, choice, keyGain, eps, turn, places)
+    super.keepBlockKeys(keys, run, slot, choice, keyGain, eps, turn, places)
+
+  override def chooseBlocks(keys: Buf, queries: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, queryGain: Weight,
+      eps: Float, turn: BlockRotation, chosen: Buf, places: Option[BlockPlaces]): Unit =
+    for prefix <- prefixes(run) do super.keepBlockKeys(keys, prefix, slot, choice, keyGain, eps, turn, places)
+    super.chooseBlocks(keys, queries, run, slot, choice, keyGain, queryGain, eps, turn, chosen, places)

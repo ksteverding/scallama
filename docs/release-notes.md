@@ -1,5 +1,51 @@
 # Release notes
 
+## 0.5.0
+
+In this release our objective was to make answers faster without making them worse, and to let you see more of what a
+model does on the way to its answer.
+
+**Faster answers.** A language model writes one token at a time. Speculative decoding lets a small draft model guess
+the next few, and the large model checks them in one pass. We had this for some models already. Now it reaches
+further, and where we can, it works without being asked.
+
+Muse Glimmer 1.5 shows it best. Its package comes with a draft model that guesses up to 15 tokens at once, and
+scallama now uses it by itself if the card has room. On an RTX 3090 with one request, Muse writes code at 91 instead
+of 48 tokens/s, reasons at 128 instead of 56 and tells a story at 68 instead of 48. We did not want to pay for that
+with context, so your conversations come first: when they need the memory, the engine gives the draft model up and
+carries on without it.
+
+You can also bring a draft model of your own, and it now serves several requests at once. With `--draft qwen3:0.6b`,
+`qwen3:14b` reasons at 157 instead of 78 tokens/s for one request, and at 229 instead of 132 for two together. This
+one does cost context: with four slots, 12,000 tokens instead of 21,500.
+
+Some models have a layer built in that predicts the next token. Qwen4 and Nemotron 3.5 Lightning now use theirs by
+themselves, and the context stays as long as before. On an RTX A5000 with 24 GB, Qwen4 writes code at 157 to 167
+instead of 123 to 129 tokens/s and reasons at 161 instead of 128. Lightning needs a card of 40 GB or more for it. On a
+Quadro RTX 8000 with 48 GB it writes code at 144 to 153 instead of 120 and reasons at 159 to 167 instead of 127.
+These layers draft while one request runs and rest while several do. Stories gain little or nothing, and neither do
+answers that mostly repeat a text you gave, such as an edited file. Those were already fast, because the engine copies
+from the text. It now does that beside the layers too.
+
+All of this now sits behind one option, `--draft on|off|MODEL|FILE`. Leave it out and the engine decides. The old name
+`--assistant` still works.
+
+**A look inside.** The logit lens shows which words each layer of a model leans towards before the answer is written.
+Until now it was a table in the terminal. Now `--html` draws it as a page for the browser, and the server can return
+it with an answer. It also reads with the Jacobian lens, a recent research method that brings out words a model has in
+mind but may not say. The matrices for it are published by others, and we thank them in the NOTICE.
+
+**More models, less handiwork.** Large models often come in several files. `scallama pull hf.co/OWNER/REPO:Q4_K_M` now
+fetches all of them, checks each one and picks up where it left off after an interruption. More files of NemoChonk
+Nano load, including mixed formats, and if the engine cannot read a format, it says so before loading.
+
+**Good to know**
+- With a draft, an answer can differ slightly where two words are almost equally likely.
+- In the terminal (`run`, `chat`), a conversation with Muse now ends when its context is full, where it used to go on
+  without its oldest part. `--draft off` brings that back.
+- The files of Qwen3.8 Flash Next, Nemotron 3 Super and Mistral 5 Flash are accepted, but we have not been able to run
+  these models yet.
+
 ## 0.4.1
 
 A release for maintenance, mostly about memory and prompts.
@@ -118,10 +164,10 @@ The ten models that every release is checked with answered correctly on an RTX 3
 **New**
 
 - **Inkling 2 Mini.** The looped mixture of experts runs on CUDA and on the processor: text, reasoning with an effort you
-  choose, tool calls, and PNG and JPEG images. A 24 GB card holds it whole. On an RTX PRO 4000, started without options, it
-  reads a prompt of 18,000 tokens at about 2,900 tokens/s and writes 61 to 77 tokens/s. A 16 GB card runs it with some of
-  its experts in the host's memory: about 50 tokens/s on an RTX A4000. It takes no video and no sound
-  ([models.md](models.md#inkling-2-mini)).
+  choose, tool calls, and PNG and JPEG images (tried on the card only). A 24 GB card holds it whole. On an RTX PRO 4000,
+  started without options, it reads a prompt of 18,000 tokens at about 2,900 tokens/s and writes 61 to 77 tokens/s. A
+  16 GB card runs it with some of its experts in the host's memory: about 50 tokens/s on an RTX A4000. It takes no video
+  and no sound ([models.md](models.md#inkling-2-mini)).
 
 ## 0.3.0
 

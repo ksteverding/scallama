@@ -1,7 +1,7 @@
 package scallama
 
-import scallama.backend.{CpuBackend, GrownKv, KvLayout, LendingWorth, MemorySize}
-import scallama.model.{Input, LensReading, LensTap, SlidingWindowFixture, TinyRecurrentFiles, Transformer}
+import scallama.backend.{CpuBackend, GrownKv, KvLayout, LendingBenefit, MemorySize}
+import scallama.model.{Input, LensPlan, LensReading, LensTap, SlidingWindowFixture, TinyRecurrentFiles, Transformer}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import java.io.ByteArrayOutputStream
@@ -86,7 +86,7 @@ class CacheRefusalSuite extends munit.FunSuite with TinyRecurrentFiles:
     Using.resource(scallama.gguf.GgufFile.open(tiny)) { file =>
       val short = new java.util.concurrent.atomic.AtomicBoolean()
       val backend = new CpuBackend:
-        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1e9, 1.0))
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1e9, 1.0))
         override def memory(layers: Int, size: MemorySize): Memory =
           if part == "index" && short.compareAndSet(true, false) then throw scallama.cuda.CudaError(part, outOfMemory = true)
           super.memory(layers, size)
@@ -133,7 +133,7 @@ class CacheRefusalSuite extends munit.FunSuite with TinyRecurrentFiles:
         val inputs = Input.tokens(Array.fill(first + 1)(1))
         val reading = CompletableFuture[Either[Rejection, LensReading]]()
         val scores = CompletableFuture[Either[Rejection, Seq[(Int, Double)]]]()
-        inbox.put(if lens then Command.Lens(inputs, IndexedSeq(LensTap(0, 0)), 1, reading) else Command.Probe(Encoded(inputs, Nil), 1, scores))
+        inbox.put(if lens then Command.Lens(LensPlan(inputs, IndexedSeq(LensTap(0, 0)), 1), reading, salt = "") else Command.Probe(Encoded(inputs, Nil), 1, scores))
         val reply = if lens then reading else scores
         reply.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
         Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 2 * first, parallel = 2),

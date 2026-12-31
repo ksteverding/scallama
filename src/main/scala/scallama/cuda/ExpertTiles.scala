@@ -15,22 +15,6 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
   import ExpertBatchTrials.Method
   import ExpertTiles.{SliceSlots, KInputs}
 
-  /** Exact products use the same arithmetic as the plain kernels. The table
-    * takes rows in pairs, or a single row where an expert has an odd count.
-    */
-  def pairs(set: DevExperts): Boolean =
-    val ways = kernels.expertPairs
-    set.dim >= Kernels.PairOutputs && set.hidden >= Kernels.PairOutputs &&
-      ways.contains(set.gate.tpe) && ways.contains(set.up.tpe) && ways.contains(set.down.tpe)
-
-  def paired(tpe: GgmlType, groups: DevPtr, count: Int, offset: Long, x: DevPtr, y: DevPtr, rows: Int, cols: Int): Unit =
-    val kernel = kernels.expertPairs(tpe)
-    val outputs = if tpe == GgmlType.MXFP4 then 1 else Kernels.PairOutputs
-    val grid = blocks(rows, Kernels.PairWarps * outputs)
-    for first <- 0 until count by MaxGridY do
-      val n = Math.min(MaxGridY, count - first)
-      kernel.launch(grid, n, Kernels.PairWarps * Warp)(groups + first * GroupedSlots.Group.Bytes, offset, x, y, rows, cols)
-
   /** The bias addresses are in the same order as the activation rows. Small
     * batches routed on the device may instead pass one group descriptor per expert slot.
     */
@@ -105,7 +89,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
   /** Products in float16. A few experts have most rows of a prompt and many have some, so there
     * may be a tile for the small groups in addition to the tile for the others.
     */
-  final class Halves(tiles: Seq[Int], gate: HalfExperts[Kernel], up: HalfExperts[Kernel], down: HalfExperts[Kernel]) extends Grouped:
+  final class Float16Tiles(tiles: Seq[Int], gate: HalfExperts[Kernel], up: HalfExperts[Kernel], down: HalfExperts[Kernel]) extends Grouped:
     val rows: Int = tiles.last
     // The scratch of a pass does not grow beyond the scratch for that many expert slots.
     override def slice(slots: Int): Int = slots.min(SliceSlots)
@@ -150,7 +134,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
 
   /** Only a fully resident pool can route and group without a host read. */
   def resident(set: DevExperts, slots: Long): Option[Layout] =
-    if kernels.exact then Option.when(pairs(set))(Pairs)
+    if kernels.exact then Option.when(ExpertTiles.pairs(set))(Pairs)
     else if set.gate.tpe != GgmlType.MXFP4 then
       if !eligible(set) then None
       else choice(set, slots.toDouble / set.count).flatMap(plan(set, _))
@@ -173,7 +157,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
     (if set.gate.tpe == GgmlType.MXFP4 then resident(set, slots).isDefined else set.bias.isEmpty && eligible(set))
 
   private def few(set: DevExperts, average: Double): Method =
-    if average > 8 && kernels.halves(set) then Method.Half(Seq(KernelRows.DefaultHalfTile))
+    if average > 8 && kernels.usesFloat16(set) then Method.Half(Seq(KernelRows.DefaultHalfTile))
     else Method.Group(if average <= 8 then 8 else if average <= 16 then 16 else MaxTileRows)
 
   // Wide inputs have no 64-slot kernel. If the card did not have room for trials, they still
@@ -197,7 +181,7 @@ private final class ExpertTiles(val kernels: Kernels, products: Products):
       case Method.Blas => None
       case Method.Half(tiles) =>
         val of = kernels.halfExperts
-        Option.when(kernels.halves(set))(Halves(tiles, of(set.gate.tpe), of(set.up.tpe), of(set.down.tpe)))
+        Option.when(kernels.usesFloat16(set))(Float16Tiles(tiles, of(set.gate.tpe), of(set.up.tpe), of(set.down.tpe)))
       case Method.Group(KInputs) =>
         require(!kernels.wideExperts, "64-slot expert tiles require 8-bit inputs")
         val grid = kernels.groupedK
@@ -215,3 +199,20 @@ private object ExpertTiles:
   inline val MxInputs = 128
   /** The expert slots that a pass multiplies at a time in float16: those of 1,024 rows with eight experts each. */
   val SliceSlots = 8192
+
+  /** Whether all matrices of `set` have FP32 products for groups of one or two rows. */
+  def pairs(set: DevExperts): Boolean =
+    set.dim >= Kernels.PairOutputs && set.hidden >= Kernels.PairOutputs &&
+      Seq(set.gate, set.up, set.down).forall(t => KernelRows.PairFormats.contains(t.tpe))
+
+  /** The FP32 products of `count` groups with the matrices at `offset` from their addresses, by the
+    * same arithmetic as the plain kernels. The table takes rows in pairs, or a single row where
+    * an expert has an odd count.
+    */
+  def paired(kernels: Kernels, tpe: GgmlType, groups: DevPtr, count: Int, offset: Long, x: DevPtr, y: DevPtr, rows: Int, cols: Int): Unit =
+    val kernel = kernels.expertPairs(tpe)
+    val outputs = if tpe == GgmlType.MXFP4 then 1 else Kernels.PairOutputs
+    val grid = blocks(rows, Kernels.PairWarps * outputs)
+    for first <- 0 until count by MaxGridY do
+      val n = Math.min(MaxGridY, count - first)
+      kernel.launch(grid, n, Kernels.PairWarps * Warp)(groups + first * GroupedSlots.Group.Bytes, offset, x, y, rows, cols)

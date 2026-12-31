@@ -22,6 +22,29 @@ class SplitFilesSuite extends MadeUpStore:
     assertEquals(intercept[GgufError](GgufFile.summary(path)).message, message)
     for clue <- path.toString +: clues do assert(message.contains(clue), message)
 
+  store.test("a vector in the last part identifies four-dimensional padding on the experts in the first") { folder =>
+    val experts = Tensor("blk.3.ffn_up_exps.weight", Seq(1, 2, 3, 4))
+    val path = Files.write(folder.resolve("model-00001-of-00002.gguf"), bytes(model ++ splitNumbers(0, 2, 2), Seq(experts)))
+    def shape(dims: Seq[Int]) =
+      Files.write(second(folder), bytes(splitNumbers(1, 2, 2), Seq(norm.copy(dims = dims))))
+      Using.resource(GgufFile.open(path))(_.tensor(experts.name).shape.toSeq)
+    assertEquals(shape(Seq(1)), experts.dims)
+    assertEquals(shape(Seq(1, 1, 1, 1)), Seq(2, 3, 4))
+    val kernel = experts.copy(dims = Seq(1, 1, 1, 4))
+    Files.write(path, bytes(model ++ splitNumbers(0, 2, 2), Seq(kernel)))
+    assertEquals(shape(Seq(1)), kernel.dims)
+  }
+
+  store.test("a first part in four dimensions is read as such beside a part with ordinary matrices") { folder =>
+    val embedding = Tensor("token_embd.weight", Seq(1, 1, 3, 4))
+    val matrix = Tensor("blk.0.attn_q.weight", Seq(4, 4))
+    val path = Files.write(folder.resolve("model-00001-of-00002.gguf"), bytes(model ++ splitNumbers(0, 2, 3), Seq(embedding, norm.copy(dims = Seq(1, 1, 1, 1)))))
+    Files.write(second(folder), bytes(splitNumbers(1, 2, 3), Seq(matrix)))
+    Using.resource(GgufFile.open(path)) { file =>
+      assertEquals(Seq(embedding, norm, matrix).map(t => file.tensor(t.name).shape.toSeq), Seq(Seq(3, 4), Seq(1), Seq(4, 4)))
+    }
+  }
+
   store.test("the last tensor reads alike with and without padding at the end of its part") { folder =>
     val path = first(folder)
     for extra <- Seq(Nil, model, Seq(name -> Value.Str("  ")), Seq(name -> Value.Str("oak")), Seq(name -> Value.Str("Source"))) do

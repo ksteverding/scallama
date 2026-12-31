@@ -1,16 +1,16 @@
 package scallama
 
 import scallama.backend.{KvLost, MemoryFault}
-import scallama.model.{Input, Proposer, SpeculativeGenerator, Transformer}
+import scallama.model.{DraftRound, Input, Proposer, SpeculativeGenerator, Transformer}
 import scallama.sampling.{Distribution, Sampler, SamplingParams}
-import scala.annotation.tailrec
 import scala.collection.mutable
 
-/** Speculative decoding in the passes of the scheduler, with what the model comes with (`Proposer`): the
-  * assistant of a Gemma 4 for the requests of several slots, or the prediction layer of a dense Qwen
-  * for a request that is alone. After a pass the proposer drafts a few tokens for every request that
-  * continues with text, all of them in step. The next pass reads each request's token and the
-  * drafted tokens after it, and says after every one of them what the model would write there.
+/** Speculative decoding in the passes of the scheduler, with a `Proposer`: the assistant of a Gemma 4 or
+  * a small model for the requests of several slots, the prediction layer of a dense Qwen for a request
+  * that is alone, or the DFlash2 draft of a Muse Glimmer for any number of them. After a pass
+  * the proposer drafts a few tokens for every request that continues with text, all of them in step.
+  * The next pass reads each request's token and the drafted tokens after it, and says after every one
+  * of them what the model would write there.
   * A draft is kept by speculative sampling, as `SpeculativeGenerator` has it: a token `x` is
   * kept with probability `min(1, p(x) / q(x))`, and the first token that is not kept is drawn
   * anew from the excess of `p` over `q`. This gives the target's answer under the arithmetic
@@ -22,15 +22,19 @@ import scala.collection.mutable
   * (`DraftLength`), up to the length the options give. Drafting belongs to the scheduler and
   * runs on its thread.
   */
-private final class Drafting[M <: Transformer & Singleton](val assisting: Proposer[M], options: EngineOptions, stopTokens: Set[Int], length: DraftLength = DraftLength()):
+private final class Drafting[M <: Transformer & Singleton](val assisting: Proposer[M], options: EngineOptions, stopTokens: Set[Int], length: DraftLength = DraftLength(),
+    copying: Option[Copying] = None):
   import Drafting.*
 
   /** What was drafted for a job and waits for the pass that checks it. */
-  private val bursts = mutable.Map.empty[Job, Vector[Drafted]]
+  private val bursts = mutable.Map.empty[Job, Draft]
   /** The jobs that continue from the pass just made. */
   private val seeds = mutable.ArrayBuffer.empty[Seed]
   private val attemptedJobs = mutable.ArrayBuffer.empty[Job]
-  export length.{checked, invalidate}
+  export length.invalidate
+
+  /** The model kept the token at `place` of a draft or not (`Steps`). */
+  def checked(place: Int, wasKept: Boolean): Unit = if !copying.exists(_.settles) then length.checked(place, wasKept)
 
   /** The jobs the last proposal attempt touched; a failed draft belongs to them alone. */
   def attempted: Seq[Job] = attemptedJobs.toSeq
@@ -40,13 +44,21 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   // greedy request, or any greedy one under stable batching, keeps the pass from widening. A
   // pass whose rows are for one sequence alone produces the same numbers as plain steps.
   private def canWiden(jobs: Seq[Job]): Boolean =
-    assisting.alone || assisting.model.backend.widthIndependent || !jobs.exists(job => options.keepsWidth(job.request.sampling))
+    assisting.alone || assisting.model.backend.widthIndependent || assisting.model.placement.fold(
+      !jobs.exists(job => options.keepsWidth(job.request.sampling))) { split =>
+      // A shared prefill and a wider verification can choose different CUDA reductions.
+      // When plain steps run separately we can use the same decode kernels for every row.
+      split.singleSteps(jobs.size) || jobs.forall(job => !repeats(job) && job.request.sampling.temperature > 0)
+    }
 
   /** Whether the answer must be the one of plain steps: a seed fixes the draws, one for each token. Then only
     * the model draws, and a proposal is kept if it is the token drawn.
     */
-  private def repeats(job: Job): Boolean = assisting.alone && job.request.sampling.seed.isDefined
+  private def repeats(job: Job): Boolean = job.request.sampling.seed.isDefined
   private val likeliest = Sampler(SamplingParams.Greedy)
+
+  /** The least share of its likeliest token with which a draft goes on. */
+  private val sure = assisting.minConfidence.getOrElse(options.assistantMinConfidence)
 
   /** Whether the passes of `jobs` may check proposals: a proposer that works on one request
     * alone rests while there is more than one.
@@ -61,32 +73,35 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     catch case error if MemoryFault.allocationFailed(error) && assisting.giveBack() => ()
 
   /** Whether `job` is drafted for now. Its answer is text that nothing constrains and for
-    * which no probabilities are asked. Its prompt had words alone: an image has positions
-    * of its own, which the assistant does not know. Its sequence has all its rows and ends
+    * which no probabilities are asked. Its prompt has words alone, unless the proposer can go on
+    * behind an image (`Proposer.takesMedia`). Its sequence has all its rows and ends
     * where its cache does: one that continues takes rows out to make room, and the assistant
     * reads the cache by position.
     */
   private def eligible(job: Job, session: assisting.model.Session): Boolean =
-    job.constrained.isEmpty && job.aloud.isEmpty && job.prompt.sources.isEmpty && job.request.logProbs.isEmpty && !session.goesOn && session.cutAway == 0
+    job.constrained.isEmpty && job.aloud.isEmpty && (assisting.takesMedia || job.prompt.sources.isEmpty) && job.request.logProbs.isEmpty &&
+      !session.slides && session.cutAway == 0
 
   /** The inputs that follow `job`'s pending token in the next pass: what was drafted for it. */
-  def proposed(job: Job): Array[Input] = bursts.get(job).fold(Array.empty[Input])(burst => Input.tokens(burst.map(_.token).toArray))
+  def proposed(job: Job): Array[Input] = bursts.get(job).fold(Array.empty[Input])(draft => Input.tokens(draft.tokens.map(_.token).toArray))
 
   /** The rows that the drafts add to the next pass. `jobs` take part in that pass, and it
     * returns logits for `room` rows in addition to one row for each of them. Requests that
     * arrived after the drafts were made take rows too, so a draft can be too long for what is
     * left. Then its first tokens are checked, as many as fit. To drop all of it would favour
     * short drafts, and with them the tokens that end a draft: how long it became depends on
-    * what was drawn for it.
+    * what was drawn for it. A draft that was made can be checked even after the proposer gave its
+    * memory back, unless the check needs states that went with it (`Proposer.alone`).
     */
   def fit(jobs: Seq[Job], room: Int): Int =
-    val available = if checks(jobs) then room else 0
+    val prompt = assisting.model.placement.nonEmpty && jobs.exists(!_.hasDecodeRow)
+    val available = if !prompt && canWiden(jobs) && (!assisting.alone || checks(jobs)) then room else 0
     available - jobs.foldLeft(available) { (left, job) =>
-      bursts.get(job).fold(left) { burst =>
-        val kept = burst.take(left)
+      bursts.get(job).fold(left) { draft =>
+        val kept = draft.tokens.take(left)
         if kept.isEmpty then forget(job)
-        else if kept.length < burst.length then
-          bursts(job) = kept
+        else if kept.length < draft.tokens.length then
+          bursts(job) = draft.copy(tokens = kept, unsure = false)
           invalidate()
         left - kept.length
       }
@@ -99,36 +114,40 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     bursts.remove(job): Unit
     seeds.filterInPlace(_.job ne job): Unit
     attemptedJobs.filterInPlace(_ ne job): Unit
+    copying.foreach(_.forget(job))
     invalidate()
 
   /** What the model keeps of the tokens drafted for `job`, if the pass just made checked
     * any of them. `rows(i)` is what follows the `i`-th input of the pass, and `nanos` is the
     * job's share of the time the pass took.
     */
-  def verdict(job: Job, rows: IndexedSeq[Array[Float] | Top], nanos: Long): Option[Verdict] =
-    bursts.remove(job).map { proposals =>
+  def checkDraft(job: Job, rows: IndexedSeq[Array[Float] | Top], nanos: Long): Option[CheckResult] =
+    bursts.remove(job).map { draft =>
+      val proposals = draft.tokens
       require(rows.length == proposals.length + 1, s"${proposals.length} drafted tokens were checked by a pass with ${rows.length} rows")
-      @tailrec def check(i: Int): Verdict =
-        if i == proposals.length then Verdict(proposals.map(_.token), None)
-        else
-          val Drafted(token, q) = proposals(i)
-          val p = distribution(job.sampler, rows(i))
-          def kept = proposals.take(i).map(_.token)
-          if repeats(job) then
-            val own = job.sampler.draw(p)
-            if own == token then check(i + 1) else Verdict(kept, Some(own))
-          else if job.sampler.uniform() * q.prob(token) < p.prob(token) then check(i + 1)
-          else Verdict(kept, Some(job.sampler.drawExcess(p, q)))
       job.drafts.verifyNanos += nanos
-      check(0)
+      val result = check(job.sampler, rows, proposals.length, known = 0)(i => proposals(i).token,
+        i => proposals(i).from.filter(_ => !repeats(job)))
+      copying.foreach(_.checked(draft.copied, result.kept.length))
+      if draft.unsure && result.kept.length == proposals.length then unsureAt(proposals.length)
+      result
     }
 
-  /** Shows the proposer a pass that read `job` alone, a part of its prompt or a step. The first
-    * `kept` rows of that pass stay.
+  /** The draft got as far as `place` and ended there, not sure enough of the token. */
+  private def unsureAt(place: Int): Unit = length.checked(place, wasKept = false)
+
+  /** Shows the proposer what a pass read of `job`: a part of its prompt, a step or a check. These
+    * rows begin at row `first` of the pass, and the first `kept` of them stay. The rows of the
+    * last pass count too, as the next request of a conversation goes on behind them. A proposer
+    * that was not shown some pass begins a new history behind it.
+    *
+    * @param alone whether the pass had this sequence alone
     */
-  def follow(job: Job, session: assisting.model.Session, kept: Int): Unit =
-    if !job.ended && eligible(job, session) && checks(Seq(job)) && job.request.maxTokens - job.completionTokens > 1 then
-      job.nextPending.flatMap(_.fold(Option(_))((_, _) => None)).foreach(next => spared(assisting.follow(session, kept, next)))
+  def follow(job: Job, session: assisting.model.Session, kept: Int, first: Int, alone: Boolean): Unit =
+    if (alone || !assisting.alone) && eligible(job, session) && checks(Seq(job)) then
+      val writes = !job.ended && job.request.maxTokens - job.completionTokens > 1
+      val next   = if writes then job.nextPending.flatMap(_.fold(Option(_))((_, _) => None)) else None
+      spared(assisting.follow(session, kept, next, first))
 
   /** Notes that `job` continues from the pass just made. The state behind its last kept
     * input is row `row` among the rows the pass returned logits for.
@@ -147,6 +166,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   def propose(active: Seq[Job], rows: Int, steps: Boolean, dense: Boolean): Unit =
     val boundary = System.nanoTime()
     if steps then length.finish(rows, dense, boundary) else invalidate()
+    copying.foreach(_.finish(boundary, whole = steps))
     val noted = if checks(active) then seeds.iterator.filter(seed => !seed.job.ended && assisting.follows(seed.session)).toVector else Vector.empty
     seeds.clear()
     attemptedJobs.clear()
@@ -154,33 +174,39 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     val decoding = active.filter(_.pendingCount == 1)
     val work = DraftLength.Work(noted.length, decoding.length - noted.length, decoding.exists(_.few.isEmpty))
     val spare = Transformer.MaxLogitRows.min(assisting.model.maxPass) - active.length
-    val room = if noted.isEmpty then 0 else options.draftLength.min(assisting.most).min(spare / noted.length)
-    val most = length.choose(work, room)
+    val asked = if assisting.whole then options.splitDraftWidth else options.draftLength
+    def unwritten(seed: Seed): Int = seed.job.request.maxTokens - seed.job.completionTokens
+    // A length that no answer has room for would never be timed, and then be asked for again and again.
+    val room = if noted.isEmpty then 0 else asked.min(assisting.most).min(spare / noted.length).min(noted.map(unwritten).max)
+    val copied = noted.headOption.filter(_ => noted.sizeIs == 1).exists(copies(_, work, spare, unwritten, boundary))
+    val most = if copied then 0 else length.choose(work, room, assisting.whole)
     val lanes = noted.flatMap { seed =>
-      val left = Math.min(most, seed.job.request.maxTokens - seed.job.completionTokens)
+      val left = most.min(unwritten(seed))
       val room = seed.session.capacity.draftRoom
-      fitting(left, seed.job.fail)(k => room(1 + k) && seed.session.history.takesBack(1 + k)).map(Lane(seed, _))
+      fitting(left, seed.job.fail)(k => room(1 + k) && seed.session.history.takesBack(1 + k)).map(DraftJob(seed, _))
     }
     if lanes.nonEmpty then
-      val few   = Option.when(options.assistantMinConfidence <= 0 && lanes.forall(_.job.sampler.few.isDefined))(lanes.flatMap(_.job.sampler.few).max)
-      val began = System.nanoTime()
+      val least  = if sure > 0 then Weighed else 1
+      val few    = Option.when(lanes.forall(_.job.sampler.few.isDefined))(lanes.flatMap(_.job.sampler.few).max.max(least))
+      val unsure = mutable.Set.empty[DraftJob]
+      val began  = System.nanoTime()
       spared {
-        assisting.burst(lanes.map(lane => assisting.Start(lane.session, lane.seed.row, lane.first)), lanes.map(_.most).max, few) { (i, row) =>
+        assisting.draftBatch(lanes.map(lane => assisting.Start(lane.session, lane.seed.row, lane.first)), lanes.map(_.most).max, few) { (i, row) =>
           val lane = lanes(i)
           val sampler = if repeats(lane.job) then likeliest else lane.job.sampler
           Option.when(!lane.job.ended && lane.drafted.length < lane.most)(row).flatMap { scores =>
-            try scores match
-              case top: Top =>
-                val q = sampler.distribution(top)
-                Some(Drafted(sampler.draw(q), q))
-              case all: Array[Float] => SpeculativeGenerator.proposal(all, sampler, options.assistantMinConfidence).map(Drafted(_, _))
+            try
+              val proposal = SpeculativeGenerator.proposal(scores, sampler, sure).map((token, from) => Drafted(token, Some(from)))
+              if proposal.isEmpty then unsure += lane
+              proposal
             catch case e: IllegalArgumentException =>
               lane.job.fail(e)
               None
           }.flatMap { proposal =>
             lane.drafted += proposal
-            // A token that ends the answer is the last one in its draft.
-            Option.unless(stopTokens(proposal.token) && !lane.job.request.pastEnd)(proposal.token)
+            // A token that ends the answer is the last one in its draft, and nobody asks what follows the last one that fits.
+            val ends = stopTokens(proposal.token) && !lane.job.request.pastEnd
+            Option.unless(ends || lane.drafted.length == lane.most)(proposal.token)
           }
         }
       }
@@ -188,12 +214,24 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
       for lane <- lanes do
         lane.job.drafts.draftNanos += nanos
         lane.job.drafts.drafted += lane.drafted.length
-        if lane.drafted.nonEmpty && !lane.job.ended then bursts(lane.job) = lane.drafted.toVector
-    val round = DraftLength.Round(work, most)
-    val full = most == 0 || lanes.size == noted.size && lanes.forall(_.drafted.size == most)
-    if lanes.nonEmpty && lanes.size == noted.size && lanes.forall(_.most == most) then length.attempted(round, full)
+        if lane.drafted.isEmpty then { if unsure(lane) then unsureAt(0) }
+        else if !lane.job.ended then bursts(lane.job) = Draft(lane.drafted.toVector, unsure(lane))
     // Only compare complete decode rounds for the workload whose next pass we sized.
-    if steps && full && noted.nonEmpty && decoding.length == active.length then length.await(round, boundary)
+    val sized = most == 0 || lanes.size == noted.size && lanes.forall(_.most == most)
+    if steps && sized && !copied && noted.nonEmpty && decoding.length == active.length then
+      length.await(DraftLength.Round(work, most), rows = active.length + lanes.map(_.drafted.length).sum, boundary)
+
+  /** Whether the round of `seed`, which no other request takes part in, checks a copy from its own text. */
+  private def copies(seed: Seed, work: DraftLength.Work, spare: Int, unwritten: Seed => Int, start: Long): Boolean =
+    val copy = for
+      own  <- copying if work.lanes == 1 && work.others == 0
+      fits  = seed.session.capacity.draftRoom
+      room <- fitting(Copying.MostCopied.min(spare).min(unwritten(seed)), seed.job.fail)(k => fits(1 + k) && seed.session.history.takesBack(1 + k))
+      copy <- own.choose(seed.job, seed.session, room, start, length.best(work))
+    yield
+      seed.job.drafts.drafted += copy.tokens.length
+      bursts(seed.job) = Draft(copy.tokens.map(Drafted(_, None)), unsure = false, copied = Some(copy))
+    copy.isDefined
 
   /** A job that continues from a pass: its session, and the row of the pass (among those
     * the pass returned logits for) whose state the assistant starts from.
@@ -201,7 +239,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   private final case class Seed(job: Job, session: assisting.model.Session, row: Int)
 
   /** A job in a draft, with the most tokens that may be drafted for it and those drafted so far. */
-  private final case class Lane(seed: Seed, most: Int):
+  private final case class DraftJob(seed: Seed, most: Int):
     export seed.{job, session}
     val drafted = mutable.ArrayBuffer.empty[Drafted]
     def first: Int = job.pending.head.fold(identity)((_, _) => throw IllegalStateException("a draft follows a token"))
@@ -214,15 +252,25 @@ private object Drafting:
       lost(e)
       None
 
-  /** A drafted token and the distribution the assistant drew it from. */
-  final case class Drafted(token: Int, from: Distribution)
+  /** A drafted token and the distribution the assistant drew it from. A copied one has none. */
+  final case class Drafted(token: Int, from: Option[Distribution])
 
-  /** What a pass said of a draft: the drafted tokens the model keeps, and its own token in
-    * place of the first token it does not keep (none if it keeps them all). The pass began
-    * with `known` tokens of the answer, before the pending one.
+  /** What was drafted for a job. `unsure` says that the draft ended early, where the proposer was
+    * not sure enough of a token. `copied` is what `Copying` proposed, if it was not the assistant.
     */
-  final case class Verdict(kept: Vector[Int], correction: Option[Int], known: Int = 0)
+  private final case class Draft(tokens: Vector[Drafted], unsure: Boolean, copied: Option[Copying.Copy] = None)
 
-  private def distribution(sampler: Sampler, row: Array[Float] | Top): Distribution = row match
-    case top: Top          => sampler.distribution(top)
-    case all: Array[Float] => sampler.distribution(all)
+  /** How many of the likeliest tokens tell how sure a draft is. Where the first of them is likely
+    * enough to go on, the rest of the vocabulary has next to nothing. A card finds as many
+    * without giving out every logit (`TopRows`).
+    */
+  private val Weighed = 64
+
+  export DraftRound.{Decision, CheckResult}
+
+  def check(sampler: Sampler, rows: IndexedSeq[Array[Float] | Top], count: Int, known: Int)
+      (token: Int => Int, from: Int => Option[Distribution]): CheckResult =
+    def at(i: Int) = rows(known + i) match
+      case top: Top          => sampler.distribution(top)
+      case all: Array[Float] => sampler.distribution(all)
+    DraftRound.check(sampler, count, at, known)(token, from)

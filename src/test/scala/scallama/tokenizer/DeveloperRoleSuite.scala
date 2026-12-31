@@ -13,6 +13,7 @@ class DeveloperRoleSuite extends munit.FunSuite:
     "gemma3" -> Gemma3,
     "gemma4" -> Gemma4,
     "gemma4-bare" -> Gemma4Bare,
+    "glm4" -> Glm4,
     "granite3" -> new Granite3Format(() => day),
     "granite4" -> Granite4,
     "harmony-ollama" -> Harmony.fromTemplate(None, () => day),

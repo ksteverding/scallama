@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.KvWanted
+import scallama.backend.KvFormatNeeds
 import scallama.model.{LensAsk, SourceId, Transformer}
 import scallama.sampling.SamplingParams
 
@@ -78,13 +78,13 @@ object Help:
       |                 use that memory until conversations need it.
       |                 Bench defaults to $DefaultContext.
       |  --kv-cache auto|native|q8  keys and values in 8 bits where the --context given, or
-      |                       without one ${KvWanted.NativeFloor} positions a request, does not fit in native
+      |                       without one ${KvFormatNeeds.NativeFloor} positions a request, does not fit in native
       |                       precision (auto, the default), or always in one of the two
       |  --stable-batching   use stable shapes for supported CUDA text generation
       |  --prefix-sharing [on|off]   share complete KV pages (bare means on). By default the engine shares
       |                       for several eligible text slots unless stable batching or context continuation is requested.
       |  --parallel N   decode up to N requests together (at most ${Transformer.MaxLogitRows}). Default $DefaultParallel, or $DefaultServerSlots for serve and bench.
-      |                 Serve defaults to $DefaultParallel with --draft or --assistant auto|FILE.
+      |                 Serve defaults to $DefaultParallel with --draft on|MODEL|FILE.
       |  --system TEXT  system prompt
       |  --max-tokens N most tokens of an answer (default: no limit; an answer ends with the
       |                 model's text or when the context is full, and the command says which)
@@ -116,8 +116,13 @@ object Help:
       |further commands:
       |  tokenize   print the token ids of --prompt TEXT
       |  inspect    print the metadata and tensors of the model file
-      |  lens       the logit lens: what the state after each layer would have the model say next
-      |             (--top K, default ${LensAsk().top}, at least 1; --layers A-B|all; --positions last|all|N, at or after 0)
+      |  lens       the logit lens (or a Jacobian lens with --lens FILE): what the state after each
+      |             layer would have the model say next
+      |             (--top K, default ${LensAsk().top}, at least 1; --layers A-B|every:N|all;
+      |             --positions last|last:N|all|N, at or after 0; --mask-punctuation lists only tokens
+      |             with a letter, a digit or an emoji; --html FILE writes one self-contained
+      |             page, defaulting to --positions last:${LensPicture.MostPositions} --top ${LensPicture.Listed}; --from FILE draws
+      |             from saved JSON)
       |             In the table a space shows as · and a line break as \n.
       |  bench      report on the model on this device: what was chosen for it, the timings behind
       |             that, and how fast it is; changes nothing
@@ -138,15 +143,16 @@ object Help:
       |  --exact     use FP32 reductions on CUDA for batch-independent logits (slower)
       |  --stable-history [on|off]   keep earlier answers as generated, so a conversation reuses the cache in
       |              full (default off: on Qwen3 and Gemma 4 it changes the answers, on other formats nothing)
-      |  --draft D   speculative decoding with small model D of the same vocabulary
-      |              In generate, --draft conflicts with media input, --speak, --read-out and --logprobs.
-      |  --assistant auto|off|FILE   draft ahead for plain text in chat, generate and serve.
-      |              auto requires a bundled decoder or a prediction layer in the file. off disables it.
-      |              FILE names an assistant. Qwen4 prediction is off unless you request auto on one CUDA slot.
-      |              With --logprobs, omit --assistant or set it to off. See --parallel for slot defaults.
+      |  --draft on|off|MODEL|FILE   draft ahead for plain text in chat, generate and serve. Without it the engine
+      |              uses what the model comes with where it fits. on requires a bundled drafter or a prediction
+      |              layer in the file. off drafts nothing. MODEL is a small model of the same vocabulary, FILE
+      |              a draft model, a Gemma 4 assistant or the DFlash2 file of a Muse Glimmer. serve then has one
+      |              slot unless --parallel says more; each slot also takes memory for the draft.
+      |              In generate, a draft model conflicts with media input, --speak and --read-out,
+      |              and any drafter with --logprobs.
       |  --draft-length N   most proposals per round (default $DefaultDraftLength; with several slots the engine takes
       |              fewer where fewer are faster)
-      |  --draft-min-confidence P   minimum proposal confidence (assistant $DefaultAssistantConfidence, standalone draft $DefaultDraftConfidence)
+      |  --draft-min-confidence P   minimum proposal confidence (bundled drafter $DefaultAssistantConfidence, draft model $DefaultDraftConfidence)
       |              For a model split between card and processor the defaults are up to ${Transformer.MaxLogitRows - 1} proposals and confidence 0.
       |  --projector F   the image encoder file (default: the one the Ollama model comes with)
       |  --ngram-table F the file or model with the n-gram table, for a Qwen4 file without one

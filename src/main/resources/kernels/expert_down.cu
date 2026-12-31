@@ -1,16 +1,17 @@
 // The down matrix of an expert, as the file stores it, written anew as the Q8_0 blocks that the
-// card's products read, with the expert's factor in them (`cuda.RewrittenDown`). Compiled when a
+// card's products read, with the expert's factor in them (`cuda.DownRewrite`). Compiled when a
 // model first has such experts. A thread writes a block of 32 weights.
 //
 // The bytes are those of `gguf.Dequant` followed by `gguf.Recode.eightBit`: the same operations in
-// the same order, each rounded by itself, none fused with the next. A Q8_0 block keeps its levels
-// where float16 holds its scale times the factor.
+// the same order, each rounded by itself, none fused with the next. A block of whole levels times
+// one scale (Q8_0, Q5_0, Q4_0, IQ4_NL, Q1_0, Q2_0) keeps its levels where float16 holds its scale
+// times the factor. Without a factor it stands for the same numbers as before.
 
 #include "mxfp4.cuh"
 #include "i8_rows.cuh"
 #include "quant_decode.cuh"
 
-// Numbered as `RewrittenDown.Stored` lists them.
+// Numbered as `DownRewrite.Stored` lists them.
 enum { FROM_Q8_0, FROM_Q5_1, FROM_Q5_0, FROM_Q4_1, FROM_Q4_0, FROM_IQ4_NL, FROM_MXFP4, FROM_NVFP4, FROM_BF16, FROM_F16, FROM_F32,
        FROM_Q2_K, FROM_Q3_K, FROM_Q4_K, FROM_Q5_K, FROM_Q6_K, FROM_IQ4_XS, FROM_Q1_0, FROM_Q2_0 };
 
@@ -19,6 +20,26 @@ __device__ __forceinline__ int down_nibble(const u8* codes, int i) { return (cod
 __device__ __forceinline__ int down_fifth(const u8* bits, int i) { return ((bits[i >> 3] >> (i & 7)) & 1) << 4; }
 
 __constant__ const s8 down_uneven[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+template <int FROM> __device__ __forceinline__ constexpr bool down_leveled() {
+    return FROM == FROM_Q8_0 || FROM == FROM_Q5_0 || FROM == FROM_Q4_0 || FROM == FROM_IQ4_NL || FROM == FROM_Q1_0 || FROM == FROM_Q2_0;
+}
+
+// How many times 32 weights share a scale, and the bytes of the block that has it.
+template <int FROM> __device__ __forceinline__ constexpr int down_runs() { return FROM == FROM_Q1_0 ? 4 : FROM == FROM_Q2_0 ? 2 : 1; }
+template <int FROM> __device__ __forceinline__ constexpr int down_bytes() {
+    return FROM == FROM_Q8_0 ? 34 : FROM == FROM_Q5_1 ? 24 : FROM == FROM_Q5_0 ? 22 : FROM == FROM_Q4_1 ? 20 : 18;
+}
+
+// Level i of a leveled block. Weight i is this times the block's scale.
+template <int FROM> __device__ __forceinline__ int down_level(const u8* block, int i) {
+    if (FROM == FROM_Q8_0) return (s8)block[2 + i];
+    if (FROM == FROM_Q5_0) return (down_nibble(block + 6, i) | down_fifth(block + 2, i)) - 16;
+    if (FROM == FROM_Q1_0) return (block[2 + i / 8] >> (i % 8)) & 1 ? 1 : -1;
+    if (FROM == FROM_Q2_0) return ((block[2 + i / 4] >> (2 * (i % 4))) & 3) - 1;
+    const int code = down_nibble(block + 2, i);
+    return FROM == FROM_IQ4_NL ? down_uneven[code] : code - 8;
+}
 
 // Weight i of the 32 that block `at` of a matrix stands for. `own` is the factor of an NVFP4 matrix.
 template <int FROM> __device__ __forceinline__ float down_weight(const u8* in, size_t at, int i, float own) {
@@ -32,14 +53,11 @@ template <int FROM> __device__ __forceinline__ float down_weight(const u8* in, s
         const float v = __fmul_rn(__fmul_rn(own, nvfp4_scale(block[2 * half + i / 16])), (float)mx_magnitude(code));
         return (code & 8) ? -v : v;
     }
-    const u8* block = in + at * (FROM == FROM_Q8_0 ? 34 : FROM == FROM_Q5_1 ? 24 : FROM == FROM_Q5_0 ? 22 : FROM == FROM_Q4_1 ? 20 : 18);
+    const u8* block = in + at / down_runs<FROM>() * down_bytes<FROM>();
     const float d = down_half(block);
-    if (FROM == FROM_Q8_0) return __fmul_rn(d, (float)(s8)block[2 + i]);
     if (FROM == FROM_Q5_1) return __fadd_rn(__fmul_rn(d, (float)(down_nibble(block + 8, i) | down_fifth(block + 4, i))), down_half(block + 2));
-    if (FROM == FROM_Q5_0) return __fmul_rn(d, (float)((down_nibble(block + 6, i) | down_fifth(block + 2, i)) - 16));
     if (FROM == FROM_Q4_1) return __fadd_rn(__fmul_rn(d, (float)down_nibble(block + 4, i)), down_half(block + 2));
-    const int code = down_nibble(block + 2, i);
-    return __fmul_rn(d, (float)(FROM == FROM_IQ4_NL ? down_uneven[code] : code - 8));
+    return __fmul_rn(d, (float)down_level<FROM>(block, (int)(at % down_runs<FROM>()) * 32 + i));
 }
 
 // The 32 weights of block `at` of a matrix, decoded as `gguf.Dequant` decodes them.
@@ -75,26 +93,6 @@ template <int FROM> __device__ __forceinline__ void down_values(const u8* in, si
     } else if constexpr (FROM == FROM_IQ4_XS) {
         #pragma unroll
         for (int j = 0; j < 32; j++) v[j] = nib_value<23>(in, at, j);
-    } else if constexpr (FROM == FROM_Q1_0) {
-        const u8* b = in + at / 4 * 18;
-        const int sub = (int)(at % 4);
-        #pragma unroll
-        for (int t = 0; t < 4; t++) {
-            float part[8];
-            q1_0_eight(b, 4 * sub + t, part);
-            #pragma unroll
-            for (int j = 0; j < 8; j++) v[8 * t + j] = part[j];
-        }
-    } else if constexpr (FROM == FROM_Q2_0) {
-        const u8* b = in + at / 2 * 18;
-        const int sub = (int)(at % 2);
-        #pragma unroll
-        for (int t = 0; t < 4; t++) {
-            float part[8];
-            q2_0_eight(b, 4 * sub + t, part);
-            #pragma unroll
-            for (int j = 0; j < 8; j++) v[8 * t + j] = part[j];
-        }
     } else {
         #pragma unroll
         for (int i = 0; i < 32; i++) v[i] = down_weight<FROM>(in, at, i, own);
@@ -103,12 +101,15 @@ template <int FROM> __device__ __forceinline__ void down_values(const u8* in, si
 
 template <int FROM> __device__ __forceinline__ void down_block(const u8* in, u8* out, size_t at, float factor, float own) {
     unsigned short* to = reinterpret_cast<unsigned short*>(out + 34 * at);
-    if (FROM == FROM_Q8_0) {
-        const unsigned short* from = reinterpret_cast<const unsigned short*>(in + 34 * at);
-        const float scale = __fmul_rn(down_half(in + 34 * at), factor);
+    if constexpr (down_leveled<FROM>()) {
+        const u8* block = in + at / down_runs<FROM>() * down_bytes<FROM>();
+        const int first = (int)(at % down_runs<FROM>()) * 32;
+        const float scale = __fmul_rn(down_half(block), factor);
         if (fabsf(scale) <= 65504.0f) {
             to[0] = __half_as_ushort(__float2half_rn(scale));
-            for (int i = 1; i < 17; i++) to[i] = from[i];
+#pragma unroll
+            for (int i = 0; i < 16; i++)
+                to[1 + i] = (unsigned short)((down_level<FROM>(block, first + 2 * i) & 255) | (down_level<FROM>(block, first + 2 * i + 1) & 255) << 8);
             return;
         }
     }

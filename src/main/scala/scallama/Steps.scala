@@ -101,42 +101,35 @@ private final class Steps(stopTokens: Set[Int], speaking: mutable.Map[Job, Talk]
               job.pending = Array(Input.row(Talk.Fed, 0))
               false
 
-  /** Takes the steps of `job` after a pass that checked its drafted tokens. `rows(i)` is what
-    * follows the `i`-th input of the pass: the job's pending token first, then the drafted
-    * tokens. The tokens the model keeps become part of the answer as if the model had
-    * written them one by one, up to where the answer ends. The session is taken back to the
-    * last kept token, because a drafted token that was not kept, and what followed it, was
-    * read for nothing. The step after the kept tokens is the model's own: its token in place
-    * of the one it did not keep, or one sampled after the last kept token where it kept them
-    * all. A session that remembers may go back further, to a state that the pass kept. Then
-    * the tokens from there on are pending again, before the new token. Returns true when the
-    * job has ended.
+  /** Consume the accepted prefix, rewind the session, then take the correction or a bonus
+    * unless the answer ended. Replay any consumed tokens after the last retained state
+    * before the next pending token, without sampling or emitting them again.
     */
-  def checked(job: Job, session: Transformer#Session, rows: IndexedSeq[Array[Float] | Top], verdict: Drafting.Verdict): Boolean =
-    import verdict.{kept, known}
+  def checked(job: Job, session: Transformer#Session, rows: IndexedSeq[Array[Float] | Top], result: Drafting.CheckResult): Drafting.Decision =
+    import result.{kept, known}
     val pending = session.position - rows.length + 1 + known
     def rewind(went: Int): Int =
       val left = session.truncate(pending + went)
       require(left >= pending && left <= pending + went, s"the cache went back to $left where ${pending + went} positions were to be kept")
       left - pending
-    @tailrec def write(i: Int): Int =
-      if job.ended || i == kept.length then i
+    def decide(consumed: Int, keep: Int): Drafting.Decision =
+      val retained = rewind(keep)
+      val ended = job.ended || {
+        result.correction.foreach(_ => noteDraft(consumed, false))
+        advance(job, session, rows(known + consumed), own = result.correction)
+      }
+      val decision = Drafting.Decision(result, consumed, retained, ended)
+      if !ended && retained < consumed then job.pending = decision.replay ++ job.pending
+      decision
+    @tailrec def write(i: Int): Drafting.Decision =
+      if job.ended || i == kept.length then decide(i, keep = i)
       else
         // A terminal token counts as accepted, even when `finish`, called inside `said`,
         // publishes the counters.
         job.drafts.accepted += 1
         noteDraft(i, true)
-        if said(job, session, kept(i), rows(known + i)) then i else write(i + 1)
-    try
-      val went = write(0)
-      val stayed = rewind(went)
-      job.ended || {
-        verdict.correction.foreach(_ => noteDraft(went, false))
-        advance(job, session, rows(known + went), own = verdict.correction) || {
-          if stayed < went then job.pending = Input.tokens(kept.slice(stayed, went).toArray) ++ job.pending
-          false
-        }
-      }
+        if said(job, session, kept(i), rows(known + i)) then decide(i + 1, keep = i) else write(i + 1)
+    try write(0)
     catch
       case terminal if fatal(terminal) => throw terminal
       case NonFatal(e) =>

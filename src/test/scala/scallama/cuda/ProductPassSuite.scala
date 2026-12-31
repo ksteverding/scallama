@@ -1,10 +1,12 @@
 package scallama.cuda
 
+import java.lang.foreign.Arena
+import java.lang.foreign.ValueLayout.JAVA_SHORT
 import scallama.Fixtures
 import scallama.backend.{Closing, Footprint, StablePass}
 import scallama.cuda.Calibration.{Measured, Route, Sample}
 import scallama.cuda.CudaBackend.DevWeight
-import scallama.gguf.GgmlType
+import scallama.gguf.{GgmlType, TensorInfo}
 import scala.util.{Try, Using}
 
 class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
@@ -16,7 +18,7 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try run(driver, memory, kernels)
       finally Closing.inOrder(() => kernels.unload(), () => memory.release())
     }
@@ -31,7 +33,7 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
     Using.resource(Driver()) { driver =>
       val blocks = new Blocks()
       val memory = DeviceMemory(blocks)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val cache = DecodedWeights(memory, () => false)
         val products = Products(driver, memory, kernels, None, 9, None, None, cache)
@@ -69,11 +71,11 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
           val multiply = products.preparedHalf(inputs, w, y).get
           val ahead = driver.foreseenPasses.launched
           for position <- 0 until 4 do
-            driver.foreseen(pinned, Seq(position), () => ()) {
+            driver.withForesight(pinned, Seq(position), () => ()) {
               kernels.copyFloats.launch(1, 1, 32)(x, dummy, 1L)
             }
           assume(driver.foreseenPasses.launched > ahead, "needs a working CUDA graph")
-          driver.foreseen(pinned, Seq(4), () => ())(multiply(xHalf))
+          driver.withForesight(pinned, Seq(4), () => ())(multiply(xHalf))
           val out = new Array[Float](inputs)
           driver.download(y, out)
           assert(cache.giveBack())
@@ -87,7 +89,7 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
   test("G14-021 an OOM after the eviction-space check leaves trials usable") {
     card { (driver, memory, kernels) =>
       assume(memory.free > 64 * mib, "needs free memory for the optional buffer to be attempted")
-      val store = Remembered(Kept(None), "known cache bound")
+      val store = MeasureStore(FileStore(None), "known cache bound")
       store("more than the cache holds") = (8 * mib).toString
       val trials = Trials(driver, kernels, Some(store))
       var attempted = false
@@ -128,6 +130,36 @@ class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
         assertEquals(products.pass.during(StablePass.Alike)(routes(floats)), routes(floats))
         assertEquals(routes(packed), before)
       }
+    }
+  }
+
+  test("inputs without a bound stay out of half precision, whatever way is asked for") {
+    card { (driver, memory, kernels) =>
+      library(driver) { blas =>
+        for only <- None +: Route.values.toSeq.map(Some(_)) do
+          val products = Products(driver, memory, kernels, Some(blas), 9, None, None, DecodedWeights(memory, () => false), only)
+          for tpe <- Seq(GgmlType.Q8_0, GgmlType.Q4_K, GgmlType.Q4_0, GgmlType.BF16, GgmlType.F16); n <- Seq(1, 5, 57, 160, 1000) do
+            val route = products.route(DevWeight(DevPtr.Null, tpe, 2048, 10752, uncapped = true), n)
+            assert(!route.usesHalfInput, clues(only, tpe, n, route))
+      }
+    }
+  }
+
+  test("a float16 matrix that changes nothing gives inputs beyond half precision back to the bit") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    val width = 64
+    val ones  = Arena.ofAuto().allocate(width * width * 2L, 64)
+    for i <- 0 until width do ones.setAtIndex(JAVA_SHORT, i * (width + 1L), java.lang.Float.floatToFloat16(1f))
+    Using.resource(CudaBackend()) { gpu =>
+      val same = gpu.uncapped(gpu.weight(TensorInfo("same", IArray(width, width), GgmlType.F16, ones)))
+      for n <- Seq(1, 2, 3, 4, 7, 8, 16, 32, 33, 64, 200) do
+        val states     = Array.tabulate(n * width)(i => if i % 5 == 0 then 100000f + i else 1.0001f * i)
+        val (from, to) = (gpu.alloc(states.length), gpu.alloc(states.length))
+        gpu.write(from, states, states.length)
+        gpu.matmul(from, n)(same -> to)
+        val seen = new Array[Float](states.length)
+        gpu.read(to, 0, seen)
+        assertEquals(seen.toSeq, states.toSeq, s"$n rows")
     }
   }
 

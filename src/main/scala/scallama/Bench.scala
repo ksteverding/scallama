@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{Foreseen, Measuring}
+import scallama.backend.{EarlyLaunches, MeasureMode}
 import scallama.sampling.SamplingParams
 import java.util.concurrent.Executors
 import scala.util.{Random, Using}
@@ -44,10 +44,10 @@ object Bench:
 
   /** Loads `model` and prints the report. The backend times every choice it could make,
     * but nothing that was kept changes: what it chooses is what any start would choose
-    * (`Measuring.ForReport`).
+    * (`MeasureMode.ForReport`).
     */
   def run(model: String, options: EngineOptions, say: String => Unit = println, workload: Workload = Workload()): Unit =
-    Using.resource(Engine.load(model, options.copy(measuring = Measuring.ForReport))) { engine =>
+    Using.resource(Engine.load(model, options.copy(measuring = MeasureMode.ForReport))) { engine =>
       def complete(request: CompletionRequest): CompletionResult =
         engine.complete(request)().fold(r => throw IllegalStateException(r.message), identity)
 
@@ -58,7 +58,7 @@ object Bench:
       def fits(r: CompletionRequest): Boolean =
         val tokens = engine.promptLength(r.prompt).fold(e => throw IllegalStateException(e.message), identity)
         if tokens.toLong + r.maxTokens <= engine.slotContext then true
-        else if engine.goesOn then
+        else if engine.beyondContext then
           extensionNotice
           true
         else false
@@ -127,7 +127,7 @@ object Bench:
       engine.metrics.occupancy.expertCache.filter(_.splitUses > 0).foreach { u =>
         say(f"Expert routing served ${u.residentUses} resident uses (${100 * u.hitRatio}%.1f%%), ${u.cpuUses} CPU and ${u.streamedUses} by foreground upload (${u.admitted} experts admitted). Decode served ${u.decodeResident}/${u.decodeUses} on the card. Background uploads completed ${u.promotedBytes} bytes.")
       }
-      foreseenPassesLine(engine.backendForeseenPasses).foreach(say)
+      earlyPassesLine(engine.backendEarlyPasses).foreach(say)
       // The answer last of all and in one line, so that it is not lost above the tables.
       say("")
       draftsSaid(engine).foreach(say)
@@ -156,5 +156,5 @@ object Bench:
   /** One line on the passes that were launched early, before the host reached them, and how many
     * of those had to be run again. None where the backend does not count them.
     */
-  private[scallama] def foreseenPassesLine(passes: Option[Foreseen]): Option[String] =
+  private[scallama] def earlyPassesLine(passes: Option[EarlyLaunches]): Option[String] =
     passes.map(seen => s"Passes launched ahead of the host: ${seen.launched} launched ahead, ${seen.repeated} had to be run again")

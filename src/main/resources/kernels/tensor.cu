@@ -1072,7 +1072,7 @@ TILED_AS(j1, 1, false) TILED_AS(j2, 2, false) TILED_AS(j3, 3, false) TILED_AS(j4
 // tile. Each block processes an even number of column steps to start on a quantization
 // block boundary. The first block writes to the usual output and the rest write 128 x 128
 // sums each to `partial`. Finally, `tiles_parts_sum` adds the partial sums in column order.
-// Summing `parts` sums changes the rounding points. TileDeal chooses the same weight rows
+// Summing `parts` sums changes the rounding points. TileSplit chooses the same weight rows
 // to split for every input in a batch, based only on the shape and the GPU.
 // grid = (tiles in parts) * parts, one grid row with weight rows varying fastest, block = 256 threads
 struct PartTile { unsigned x, y; };

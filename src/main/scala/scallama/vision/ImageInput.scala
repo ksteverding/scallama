@@ -52,7 +52,7 @@ trait ImageInput:
   /** Whether the encoder's matrices can stay in host memory, each one brought over for its
     * product, when the model's experts need that room on the device (`Backend.imageStage`).
     */
-  def givesWay: Boolean = false
+  def stagesWeights: Boolean = false
 
   /** Whether a model whose package includes the encoder is loaded without the encoder when the
     * device has no room for both, rather than not loaded at all.

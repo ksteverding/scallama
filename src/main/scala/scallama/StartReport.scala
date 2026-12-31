@@ -1,7 +1,7 @@
 package scallama
 
-import scallama.backend.Preparing
-import scallama.backend.Preparing.Step
+import scallama.backend.StartProgress
+import scallama.backend.StartProgress.Step
 import java.util.Locale
 import java.util.concurrent.{Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicReference
@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference
   * go through one lock, in order.
   */
 final class StartReport private[scallama] (initial: StartReport.Board, write: String => Unit, clock: () => Long, tickMillis: Long)
-    extends Preparing, AutoCloseable:
+    extends StartProgress, AutoCloseable:
   import StartReport.*
 
   // What is shown and what is in progress, replaced under the lock at every event.
@@ -80,7 +80,7 @@ object StartReport:
   /** The step in progress: when it started (in clock nanoseconds), the total number of units
     * where that is known, how many are done, and whether it is shown.
     */
-  final case class Going(step: Step, total: Option[Long], done: Long, since: Long, shown: Boolean):
+  final case class StepProgress(step: Step, total: Option[Long], done: Long, since: Long, shown: Boolean):
     def seconds(now: Long): Long = (now - since) / 1_000_000_000L
 
     /** What is done, in the step's units. */
@@ -109,14 +109,14 @@ object StartReport:
     * @param headed whether the header was written
     * @param line   the line a terminal shows in place, empty where there is none
     */
-  final case class Board(terminal: Boolean, threshold: Long = Threshold, going: Option[Going] = None, headed: Boolean = false, line: String = "", closed: Boolean = false):
+  final case class Board(terminal: Boolean, threshold: Long = Threshold, going: Option[StepProgress] = None, headed: Boolean = false, line: String = "", closed: Boolean = false):
     def on(event: Event, now: Long): (Board, String) =
       if closed then (this, "")
       else
         event match
           case Event.Started(step, total) =>
             val (ended, text) = end(now)
-            (ended.copy(going = Some(Going(step, total, 0L, now, shown = false))), text)
+            (ended.copy(going = Some(StepProgress(step, total, 0L, now, shown = false))), text)
           case Event.Advanced(step, by) => going.filter(_.step == step).fold((this, ""))(g => show(g.copy(done = g.done + by), now))
           case Event.Finished(step)     => if going.exists(_.step == step) then end(now) else (this, "")
           case Event.Tick               => going.fold((this, ""))(show(_, now))
@@ -127,11 +127,11 @@ object StartReport:
     /** The header, if a step shown for the first time prepares what is kept and the header
       * was not written yet.
       */
-    private def header(g: Going): (Boolean, String) =
+    private def header(g: StepProgress): (Boolean, String) =
       if g.step.prepares && !headed then (true, Header + "\n") else (headed, "")
 
     /** `g` in its current state: shown once it passes the threshold, redrawn on a terminal. */
-    private def show(g: Going, now: Long): (Board, String) =
+    private def show(g: StepProgress, now: Long): (Board, String) =
       if g.shown then
         if !terminal then (copy(going = Some(g)), "")
         else

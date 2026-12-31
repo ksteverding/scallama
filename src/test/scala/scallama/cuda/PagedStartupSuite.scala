@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.{CompletionRequest, Device, Engine, EngineOptions, Fixtures, Prompt}
 import scallama.Fixtures.ok
-import scallama.backend.{KvCacheType, Preparing}
+import scallama.backend.{KvCacheType, StartProgress}
 import scallama.model.ModelStore
 import scallama.sampling.SamplingParams
 import java.util.concurrent.atomic.AtomicLong
@@ -17,11 +17,11 @@ class PagedStartupSuite extends munit.FunSuite:
       val model = "qwen3:0.6b"
       assume(Fixtures.hasCuda && ModelStore.resolve(model).isRight, "needs CUDA and qwen3:0.6b")
       val modules = AtomicLong()
-      val progress = new Preparing:
-        def started(step: Preparing.Step, total: Option[Long]): Unit = ()
-        def finished(step: Preparing.Step): Unit = ()
-        def advanced(step: Preparing.Step, by: Long): Unit =
-          if step == Preparing.Step.Kernels then modules.addAndGet(by): Unit
+      val progress = new StartProgress:
+        def started(step: StartProgress.Step, total: Option[Long]): Unit = ()
+        def finished(step: StartProgress.Step): Unit = ()
+        def advanced(step: StartProgress.Step, by: Long): Unit =
+          if step == StartProgress.Step.Kernels then modules.addAndGet(by): Unit
       val options = EngineOptions(device = Device.Cuda, parallel = 2, contextSize = 512, kvCacheType = format,
         prefixSharing = Some(true), preparing = progress)
       Using.resource(Engine.load(model, options)) { engine =>

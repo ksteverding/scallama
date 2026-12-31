@@ -11,12 +11,12 @@ class HarmonyTranscriptSuite extends GptOssFixture:
   /** Combine adjacent deltas of the same text field. Keep their order relative to calls
     * and invalid-call events, which cannot be combined or moved across callback splits.
     */
-  private def events(pieces: Seq[Piece]): Seq[Piece] =
-    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+  private def events(pieces: Seq[ResponseEvent]): Seq[ResponseEvent] =
+    pieces.foldLeft(Vector.empty[ResponseEvent]) { (out, piece) =>
       (out.lastOption, piece) match
-        case (Some(Piece.Content(a)), Piece.Content(b)) => out.init :+ Piece.Content(a + b)
-        case (Some(Piece.Commentary(a)), Piece.Commentary(b)) => out.init :+ Piece.Commentary(a + b)
-        case (Some(Piece.Reasoning(a)), Piece.Reasoning(b)) => out.init :+ Piece.Reasoning(a + b)
+        case (Some(ResponseEvent.Content(a)), ResponseEvent.Content(b)) => out.init :+ ResponseEvent.Content(a + b)
+        case (Some(ResponseEvent.Commentary(a)), ResponseEvent.Commentary(b)) => out.init :+ ResponseEvent.Commentary(a + b)
+        case (Some(ResponseEvent.Reasoning(a)), ResponseEvent.Reasoning(b)) => out.init :+ ResponseEvent.Reasoning(a + b)
         case _ => out :+ piece
     }
 
@@ -52,10 +52,10 @@ class HarmonyTranscriptSuite extends GptOssFixture:
             mark(Start) ++ words("assistant") ++ header ++ format ++ words(call.argumentsJson) ++ mark(Call) ++
             mark(Start) ++ words("assistant") ++ mark(Channel) ++ words("analysis to=python code") ++ mark(Body) ++ words(python) ++ mark(Call) ++
             frame("final") ++ words(markers) ++ mark(Return)
-          val expected = Seq(Piece.Reasoning(markers), Piece.Commentary(markers), Piece.Calls(Seq(call)), Piece.Calls(Seq(code)), Piece.Content(markers))
+          val expected = Seq(ResponseEvent.Reasoning(markers), ResponseEvent.Commentary(markers), ResponseEvent.Calls(Seq(call)), ResponseEvent.Calls(Seq(code)), ResponseEvent.Content(markers))
 
           val live = encoder.reader(chat)
-          val early = Vector.newBuilder[Piece]
+          val early = Vector.newBuilder[ResponseEvent]
           val job = Job(CompletionRequest(chat, pastEnd = true), Encoded(Array.empty, Nil), live.sink(p => { early += p; () }), Metrics(), tok)
           ids.foreach { id =>
             assert(!job.accept(id))

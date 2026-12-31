@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.Measuring
+import scallama.backend.MeasureMode
 
 /** The fastest way to multiply a weight matrix by a batch, for each number of rows.
   *
@@ -105,7 +105,7 @@ private object Calibration:
     *               row route would mean nothing, but a saved result still holds.
     * @param time   times the shape; its argument says whether a saved result exists
     */
-  def find(what: String, known: Option[Remembered], priced: Boolean, measuring: Measuring)(time: Boolean => Measured): Option[Measured] =
+  def find(what: String, known: Option[MeasureStore], priced: Boolean, measuring: MeasureMode)(time: Boolean => Measured): Option[Measured] =
     val saved = known.flatMap(_(what)).flatMap(Measured.read)
     def timed = if priced then Trials.accepted(what)(time(saved.isDefined)) else None
     if saved.isEmpty then
@@ -113,7 +113,7 @@ private object Calibration:
       for m <- made; store <- known do store(what) = m.written
       made
     else
-      if measuring == Measuring.ForReport then timed: Unit
+      if measuring == MeasureMode.ForReport then timed: Unit
       saved
 
   object Measured:

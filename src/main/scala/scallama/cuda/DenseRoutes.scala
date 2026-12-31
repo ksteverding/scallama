@@ -1,11 +1,11 @@
 package scallama.cuda
 
-import scallama.backend.TrialReading
+import scallama.backend.TrialConditions
 
 /** Saves two decisions about which device multiplies a layer: the one for a pass of a single row,
   * and the measured one for batches. They are kept together in one record.
   */
-private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows: Int):
+private[cuda] final class DenseRoutes(kept: FileStore, key: String, layers: Int, rows: Int):
   final case class Plan(prefetch: Vector[Int], stream: Set[Int])
   private val record = ExpertHistory.Record(kept, "dense-routes", key, layers + rows)
 
@@ -16,7 +16,7 @@ private[cuda] final class DenseRoutes(kept: Kept, key: String, layers: Int, rows
     }
   }
 
-  def save(prefetch: TrialReading.Result[Vector[Int]], stream: Int => Boolean): Unit = if prefetch.keep then record.write { out =>
+  def save(prefetch: TrialConditions.Result[Vector[Int]], stream: Int => Boolean): Unit = if prefetch.keep then record.write { out =>
     val on = prefetch.value.toSet
     (0 until layers).foreach(i => out.put(if on(i) then 1.toByte else 0.toByte): Unit)
     (1 to rows).foreach(i => out.put(if stream(i) then 1.toByte else 0.toByte): Unit)

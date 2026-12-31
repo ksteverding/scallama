@@ -60,9 +60,9 @@ class NemotronPromptSuite extends munit.FunSuite:
 
   test("the reader starts in the channel opened by the prompt"):
     val on = encoder.reader(Prompt.Chat(question, thinking = true))
-    assertEquals(on.feed("why</thi") ++ on.feed("nk>OK") ++ on.finish(), Seq(Piece.Reasoning("why"), Piece.Content("OK")))
+    assertEquals(on.feed("why</thi") ++ on.feed("nk>OK") ++ on.finish(), Seq(ResponseEvent.Reasoning("why"), ResponseEvent.Content("OK")))
     val off = encoder.reader(Prompt.Chat(question, thinking = false))
-    assertEquals(off.feed("OK") ++ off.finish(), Seq(Piece.Content("OK")))
+    assertEquals(off.feed("OK") ++ off.finish(), Seq(ResponseEvent.Content("OK")))
 
   // prompts.json was written by Jinja from the chat template in the published file.
   test("tool lists, calls and results are written as the file's own template writes them"):
@@ -87,13 +87,13 @@ class NemotronPromptSuite extends munit.FunSuite:
     assert(encoder.supportsTools)
     val whole = encoder.reader(Prompt.Chat(question, thinking = true, tools = Seq(tool)))
     val pieces = whole.feed(answer) ++ whole.finish()
-    assertEquals(pieces.collect { case Piece.Reasoning(t) => t }.mkString.trim, "why")
-    assertEquals(pieces.collect { case Piece.Calls(calls) => calls }.flatten, Seq(ToolCall("find", ujson.Obj("most" -> 2))))
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(t) => t }.mkString.trim, "why")
+    assertEquals(pieces.collect { case ResponseEvent.Calls(calls) => calls }.flatten, Seq(ToolCall("find", ujson.Obj("most" -> 2))))
     val streamed = encoder.reader(Prompt.Chat(question, thinking = true, tools = Seq(tool))).streaming
     val parts = answer.flatMap(c => streamed.feed(c.toString)) ++ streamed.finish()
-    assertEquals(parts.collect { case Piece.CallStart(name) => name }, Seq("find"))
-    assertEquals(parts.collect { case Piece.Arguments(t) => t }.mkString, """{"most":2}""")
-    assertEquals(parts.last, Piece.CallEnd(true))
+    assertEquals(parts.collect { case ResponseEvent.CallStart(name) => name }, Seq("find"))
+    assertEquals(parts.collect { case ResponseEvent.Arguments(t) => t }.mkString, """{"most":2}""")
+    assertEquals(parts.last, ResponseEvent.CallEnd(true))
 
   test("missing Lightning delimiters do not select another family's chat or tool format"):
     val marks = Set("</s>", "<|im_start|>", "<|im_end|>", "<think>", "</think>")

@@ -56,6 +56,18 @@ class ArgsSuite extends munit.FunSuite:
   test("a range of layers that ends in a dash is refused"):
     intercept[UsageError](LensCommand.ask(Args.parse(List("--layers", "8-"))))
     assertEquals(LensCommand.ask(Args.parse(List("--layers", "8-12"))).layers, Some(model.LensLayers(8, 12)))
+    assertEquals(LensCommand.ask(Args.parse(List("--layers", "8"))).layers, Some(model.LensLayers(8, 8)))
+    assertEquals(LensCommand.ask(Args.parse(List("--layers", "every:4"))).layers, Some(model.LensLayers.Every(4)))
+    for wrong <- Seq("every:0", "every:", "12-8", "-1") do intercept[UsageError](LensCommand.ask(Args.parse(List("--layers", wrong))))
+    assertEquals(LensCommand.ask(Args.parse(List("--positions", "last:7"))).positions, model.LensPositions.Latest(7))
+    for wrong <- Seq("last:0", "last:", "-1", "generated") do intercept[UsageError](LensCommand.ask(Args.parse(List("--positions", wrong))))
+    assertEquals(Seq(List("--mask-punctuation"), Nil).map(args => LensCommand.ask(Args.parse(args)).maskPunctuation), Seq(true, false))
+
+  test("a single lens position parses as itself and a negative one is refused"):
+    assertEquals(model.LensPositions.parse("3"), Some(model.LensPositions.Selected(Seq(3))))
+    assertEquals(model.LensPositions.parse("-1"), None)
+    assertEquals(LensCommand.ask(Args.parse(List("--positions", "3"))).positions, model.LensPositions.Selected(Seq(3)))
+    intercept[UsageError](LensCommand.ask(Args.parse(List("--positions", "-1"))))
 
   test("a number outside what an option takes is refused with what it takes"):
     val opts = Args.parse(List("--parallel", "33", "--context", "0"))
@@ -73,7 +85,7 @@ class ArgsSuite extends munit.FunSuite:
 
   test("an option that never takes a value does not take -h as its value"):
     assertEquals(CommandLine.options.filter(_.value == CliValue.Flag).map(_.name).toSet,
-      Set("exact", "json", "logprobs", "raw", "stable-batching", "think", "video-parts"))
+      Set("exact", "json", "logprobs", "mask-punctuation", "raw", "stable-batching", "think", "video-parts"))
     // -h after a no-value option is not swallowed, so it is not that option's value.
     val opts = Args.parse(List("--json"))
     assert(opts.flag(CliOption.Json))
@@ -125,7 +137,7 @@ class ArgsSuite extends munit.FunSuite:
       "bench" -> (engine ++ draft ++ Set("tokens", "requests", "runs")),
       "pull" -> Set.empty[String], "list" -> Set("json"), "embed" -> (engine + "prompt"),
       "decide" -> (engine + "request"), "tokenize" -> Set("model", "prompt"), "inspect" -> Set("model"),
-      "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions")),
+      "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions", "mask-punctuation", "lens", "html", "from")),
       "stats" -> Set("host", "port", "watch", "json"), "help" -> Set.empty[String], "version" -> Set.empty[String],
     )
     assertEquals(CommandLine.Commands.toSet, uses.keySet)
@@ -147,6 +159,7 @@ class ArgsSuite extends munit.FunSuite:
         case CliOption.VideoParts => List("--video=clip.mp4")
         case CliOption.DraftLength | CliOption.DraftMinConfidence if command == "bench" =>
           List("--assistant=auto")
+        case CliOption.From => List("--html=out.html")
         case _ => Nil
       argument :: withMode
 
@@ -256,10 +269,18 @@ class ArgsSuite extends munit.FunSuite:
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--top", "0"),
       "--top must be 1 or more, and 0 was given")
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--positions", "-1"),
-      "--positions: '-1' is not last, all or a position at or after 0")
+      "--positions: '-1' is not last, last:200, all or a position at or after 0")
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--layers", "8-3"),
-      "--layers: '8-3' is not all, a layer or a range such as 10-20")
+      "--layers: '8-3' is not all, a layer, a range such as 10-20 or every:4")
     assertEquals(refusal("lens", "--model", "absent", "--top", "3"), "missing option --prompt")
+    assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--html", "/no-such-folder/out.html"),
+      "--html: there is no folder /no-such-folder to write /no-such-folder/out.html into")
+    assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--html", "out.html", "--json"),
+      "--html cannot be combined with --json; choose one output format.")
+    assertEquals(refusal("lens", "--from", "resp.json"),
+      "--from requires --html FILE.")
+    assertEquals(refusal("lens", "--from", "resp.json", "--html", "out.html", "--model", "absent"),
+      "--model does not apply with --from, which draws a saved reading and loads no model.")
 
   test("the lens command keeps the entry that takes an engine and its options"):
     val method = LensCommand.getClass.getMethod("run", classOf[Engine], classOf[Args])
@@ -481,12 +502,34 @@ class ArgsSuite extends munit.FunSuite:
     for (command, input) <- Seq("embed" -> "--prompt=p", "decide" -> "--request=request.json", "lens" -> "--prompt=p") do
       val arguments = List("--model=target.gguf", input)
       Args.parseFor(command, arguments): Unit
-      for decoder <- Seq("--draft=draft.gguf", "--assistant=auto") do
+      for decoder <- Seq("--draft=draft.gguf", "--draft=on", "--assistant=auto") do
         intercept[UsageError](Args.parseFor(command, arguments :+ decoder)): Unit
+
+  test("one option says what drafts, and its earlier name means the same"):
+    def options(words: String*) = EngineArgs(Args.parseFor("serve", "--model=target.gguf" :: words.toList), EngineOptions.DefaultServerSlots, speculating = true)
+    def asked(words: String*) =
+      val o = options(words*)
+      (o.draftModel, o.assistantModel, o.assistantAsComes, o.parallel)
+    assertEquals(asked(), (None, None, true, EngineOptions.DefaultServerSlots))
+    assertEquals(asked("--draft=off"), (None, None, false, EngineOptions.DefaultServerSlots))
+    assertEquals(asked("--draft=on"), (None, Some("auto"), false, 1))
+    assertEquals(asked("--draft=nosuch-model:1b"), (Some("nosuch-model:1b"), None, false, 1))
+    assertEquals(asked("--assistant=off"), asked("--draft=off"))
+    assertEquals(asked("--assistant=auto"), asked("--draft=on"))
+    assertEquals(asked("--assistant=helper.gguf"), (None, Some("helper.gguf"), false, 1))
+    assert(intercept[UsageError](asked("--assistant=off", "--draft=on")).message.contains("earlier name"))
+
+  test("--draft sees that a file is a Gemma 4 assistant"):
+    MadeUpGguf.withFile(Seq("general.architecture" -> MadeUpGguf.Meta.Str("gemma4-assistant")), Nil) { gguf =>
+      val file = gguf.path
+      assertEquals(DraftChoice.of(Args.parseFor("serve", List("--model=target.gguf", s"--draft=$file"))), DraftChoice.Assistant(file.toString))
+    }
 
   test("generate rejects explicit speculative decoders in incompatible modes before loading"):
     val arguments = List("--model=target.gguf", "--prompt=p")
     for mode <- Seq("--image=photo.png", "--audio=clip.wav", "--video=clip.mp4", "--speak=out.wav", "--read-out=out.wav", "--logprobs") do
       Args.parseFor("generate", arguments :+ mode): Unit
       intercept[UsageError](Args.parseFor("generate", arguments ++ List(mode, "--draft=draft.gguf"))): Unit
-    intercept[UsageError](Args.parseFor("generate", arguments ++ List("--logprobs", "--assistant=auto"))): Unit
+    for on <- Seq("--draft=on", "--assistant=auto") do
+      intercept[UsageError](Args.parseFor("generate", arguments ++ List("--logprobs", on))): Unit
+    for mode <- Seq("--image=photo.png", "--logprobs") do Args.parseFor("generate", arguments ++ List(mode, "--draft=off")): Unit

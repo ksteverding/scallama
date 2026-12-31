@@ -7,13 +7,13 @@ import scala.util.Using
 import scallama.{ExpertFixture, Fixtures, MadeUpGguf, dot}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Activation, Backend, CpuBackend}
-import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, GgufFile, Recode, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, ModelConfig}
 
 /** Gemma 4 26B's experts on the card: gate and up in one Q4_K tensor, the down matrices in
   * Q5_1, which the card's kernels do not read, each with a factor of what it puts out. The card
   * writes every expert's down matrix anew as Q8_0 with its factor in it
-  * (`RewrittenDown`) and is held to the processor, which reads them as stored.
+  * (`DownRewrite`) and is held to the processor, which reads them as stored.
   */
 class FusedExpertsCudaSuite extends munit.FunSuite:
   // The first backend on a card compiles its kernels.
@@ -32,9 +32,11 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       t.data.set(half, at + 2, java.lang.Float.floatToFloat16(-15.5f * java.lang.Float.float16ToFloat(t.data.get(half, at))))
     t
 
+  private def scaled(factors: Option[IArray[Float]])(b: Backend): b.Experts = b.fusedExperts(gateUp, down, used, factors)
+
   /** What `b` puts out, and the bytes of its expert pool and of one slot where it has a pool. */
-  private def run(b: Backend, rows: Int, scales: Option[IArray[Float]]): (Array[Float], Option[(Long, Long)]) =
-    val set = b.fusedExperts(gateUp, down, used, scales)
+  private def run(b: Backend, rows: Int)(experts: (b: Backend) => b.Experts): (Array[Float], Option[(Long, Long)]) =
+    val set = experts(b)
     b.prefetch(0L)
     val (x, out) = (b.alloc(rows * dim), b.alloc(rows * dim))
     b.write(x, Fixtures.randomVector(rows * dim, 34 + rows), rows * dim)
@@ -51,13 +53,28 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       assume(Fixtures.hasCuda, "no CUDA device")
       // An expert's slot is its gate and up rows, one part of the fused tensor, and its down matrix as Q8_0.
       val bytes = slots.map(_ * (gateUp.data.byteSize() + GgmlType.Q8_0.byteSize(down.elems)) / count)
-      val (expected, _) = Using.resource(CpuBackend())(run(_, rows, Some(factors)))
-      val (got, pool) = Using.resource(CudaBackend(expertCacheBytes = bytes))(run(_, rows, Some(factors)))
-      val (unscaled, _) = Using.resource(CpuBackend())(run(_, rows, None))
+      val (expected, _) = Using.resource(CpuBackend())(run(_, rows)(scaled(Some(factors))))
+      val (got, pool) = Using.resource(CudaBackend(expertCacheBytes = bytes))(run(_, rows)(scaled(Some(factors))))
+      val (unscaled, _) = Using.resource(CpuBackend())(run(_, rows)(scaled(None)))
       for n <- slots; (cached, slot) <- pool do assertEquals(cached, n * slot, s"a pool of $n slots of $slot bytes")
       assert(slots.isEmpty || pool.isDefined, "the card made no pool")
       assert(Fixtures.relativeError(got, expected) < 2e-2, clues(Fixtures.relativeError(got, expected)))
       assert(Fixtures.relativeError(unscaled, expected) > 0.1, "the factors make no difference here: the test tells nothing")
+    }
+
+  // Q8_0 holds the numbers of a Q5_0 block as they are, so exact products differ by the order of their sums alone.
+  for (exact, most) <- Seq(true -> 1e-5, false -> 2e-2); slots <- Seq(None, Some(6)) do
+    test(s"separate experts with Q5_0 down matrices give the processor's mix (exact=$exact, ${slots.fold("all experts")(s => s"$s slots")})") {
+      assume(Fixtures.hasCuda, "no CUDA device")
+      val Seq(gate, up) = Seq("gate", "up").zipWithIndex.map((name, i) => ExpertFixture.quantized(name, IArray(count, hidden, dim), GgmlType.Q4_K, 51 + i)).runtimeChecked
+      val out           = ExpertFixture.quantized("down", IArray(count, dim, hidden), GgmlType.Q5_0, 53)
+      val bytes         = slots.map(_ * (gate.data.byteSize() + up.data.byteSize() + GgmlType.Q8_0.byteSize(out.elems)) / count)
+      def separate(b: Backend): b.Experts = b.experts(gate, up, out, used)
+      for rows <- Seq(1, 5, 64) do
+        val (expected, _) = Using.resource(CpuBackend())(run(_, rows)(separate))
+        val (got, pool)   = Using.resource(CudaBackend(exact = exact, expertCacheBytes = bytes))(run(_, rows)(separate))
+        for n <- slots; (cached, slot) <- pool do assertEquals(cached, n * slot, s"a pool of $n slots of $slot bytes")
+        assert(Fixtures.relativeError(got, expected) < most, clues(rows, Fixtures.relativeError(got, expected)))
     }
 
   for slots <- Seq(0, 2) do
@@ -240,7 +257,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       for j <- 0 until 32 do guSeg.set(ValueLayout.JAVA_BYTE, at + 16 + j, 0.toByte)
       for j <- 0 until 128 do guSeg.set(ValueLayout.JAVA_BYTE, at + 48 + j, 0xaa.toByte)
     // Build Q5_1 down with d = 1/16, m = -1 and q[0] = 16 -> exact weight 0 on the spike column,
-    // nonzero weights on columns 1..31. RewrittenDown preserves the exact zero in column 0.
+    // nonzero weights on columns 1..31. DownRewrite preserves the exact zero in column 0.
     val dnSpike = ExpertFixture.quantized("dn_spike", IArray(count, dim, hidden), GgmlType.Q5_1, 92)
     val dnSeg = dnSpike.data
     val q51Bytes = GgmlType.Q5_1.blockBytes.toLong
@@ -440,13 +457,27 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
     MemorySegment.ofArray(native.toArray(ValueLayout.JAVA_BYTE))
   }
 
-  /** Expert `e`'s matrix as the processor's reference writes it anew. */
+  /** Expert `e`'s matrix as the processor writes it anew. */
   private def reference(stored: TensorInfo, e: Int, factor: Float): MemorySegment =
+    // Formats of whole levels times one scale for 32 weights keep their levels.
+    if stored.tpe == GgmlType.Q8_0 || Dequant.Leveled(stored.tpe) then leveled(stored, e, factor) else rounded(stored, e, factor)
+
+  private def rounded(stored: TensorInfo, e: Int, factor: Float): MemorySegment =
     val values = new Array[Float](Math.toIntExact(stored.elems / stored.shape(0)))
     Dequant.range(stored, e.toLong * values.length, values.length, values, 0)
     val bytes = MemorySegment.ofArray(new Array[Byte](GgmlType.Q8_0.byteSize(values.length).toInt))
-    scallama.gguf.Recode.eightBit(values, factor, bytes)
+    Recode.eightBit(values, factor, bytes)
     bytes
+
+  private def leveled(stored: TensorInfo, e: Int, factor: Float): MemorySegment = Using.resource(Arena.ofConfined()) { arena =>
+    val half  = ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN)
+    val all   = Recode(stored, _ == GgmlType.Q8_0, arena).data
+    val each  = all.byteSize() / stored.shape(0)
+    val bytes = MemorySegment.ofArray(all.asSlice(e * each, each).toArray(ValueLayout.JAVA_BYTE))
+    for block <- 0L until each by GgmlType.Q8_0.blockBytes do
+      bytes.set(half, block, java.lang.Float.floatToFloat16(java.lang.Float.float16ToFloat(bytes.get(half, block)) * factor))
+    bytes
+  }
 
   // 288 x 288 weights are 2,592 blocks of 32, a thread each: ten blocks of 256 threads and a short one.
   private val wide = 288
@@ -458,7 +489,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "no CUDA device")
     val scales = IArray(1f, -2f, 0.8f, 1e-3f)
     Using.resource(CudaBackend()) { gpu =>
-      for tpe <- RewrittenDown.Stored ++ RewrittenDown.Hosted if tpe != GgmlType.Q8_0 do // which keeps its levels, below
+      for tpe <- DownRewrite.Stored ++ DownRewrite.Hosted do
         val stored = ExpertFixture.quantized("down", IArray(scales.length, wide, wide), tpe, 30 + tpe.id)
         val matrix = if Set(GgmlType.Q4_1, GgmlType.Q5_1)(tpe) then centred(stored) else stored
         if tpe == GgmlType.F32 then
@@ -513,7 +544,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       block.set(ValueLayout.JAVA_BYTE, 3, 12.toByte)
     Using.resource(CudaBackend()) { gpu =>
       for (got, e) <- written(gpu, fused(gpu, t, IArray.fill(scales.size)(2f)), scales.indices)(gpu.setup.expertStore.deliver).zipWithIndex do
-        assertEquals(got.asSlice(at, at).mismatch(reference(t, e, 2f).asSlice(at, at)), -1L, clues(scales(e)))
+        assertEquals(got.asSlice(at, at).mismatch(rounded(t, e, 2f).asSlice(at, at)), -1L, clues(scales(e)))
     }
   }
 
@@ -584,7 +615,7 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
       val set    = fused(gpu, stored, scales)
       val seen   = mutable.Map.empty[Int, Long]
       val trials = ExpertBatchTrials(setup.driver, setup.arena, Trials(setup.driver, setup.kernels, None), None, throttled = false)
-      trials.calibrate(Seq(set), scallama.backend.Measuring.AsKept, _ => false, setup.expertStore.deliver) { (sample, _) =>
+      trials.calibrate(Seq(set), scallama.backend.MeasureMode.AsKept, _ => false, setup.expertStore.deliver) { (sample, _) =>
         for (e, at) <- sample.places if !seen.contains(e) do
           seen(e) = read(gpu, at + set.downAt, set.downBytes).mismatch(reference(stored, e, scales(e)))
       }
@@ -648,9 +679,10 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
   }
 
   test("a layer of every format that 0.2.0 wrote anew is still taken") {
-    for tpe <- GgmlType.values do
+    // F8_E4M3 is newer, and the reader takes it for the n-gram table alone.
+    for tpe <- GgmlType.values if tpe != GgmlType.F8_E4M3 do
       val down = ExpertFixture.quantized("down", IArray(2, 256, 256), tpe, 300 + tpe.id)
-      val rewritten = RewrittenDown(down, Some(IArray(1f, 1f)))
+      val rewritten = DownRewrite(down, Some(IArray(1f, 1f)))
       assertEquals(rewritten.tensor.tpe, GgmlType.Q8_0, clues(tpe))
-      assertEquals(rewritten.onCard, RewrittenDown.Stored.contains(tpe), clues(tpe))
+      assertEquals(rewritten.onCard, DownRewrite.Stored.contains(tpe), clues(tpe))
   }

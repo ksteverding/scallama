@@ -69,6 +69,16 @@ class PromptLookupSuite extends munit.FunSuite:
     assertEquals(made.draft(8).map(_.tokens.toSeq), Some(Seq(9)))
   }
 
+  test("rows of an image are never proposed, and a draft ends before them") {
+    val image = Seq(-1, -2, -3)
+    // `1` stands before the image and behind it. The later place wins, and the earlier one ends where the image begins.
+    assertEquals(index(Seq(1, 2, 3) ++ image ++ Seq(1, 5, 6), Seq(1)).draft(8).map(_.tokens.toSeq), Some(Seq(5, 6, 1)))
+    assertEquals(index(Seq(1, 2, 3) ++ image ++ Seq(5, 6), Seq(1)).draft(8).map(_.tokens.toSeq), Some(Seq(2, 3)))
+    // Behind the later `1` there is nothing but the image, so the earlier one is taken, or none.
+    assertEquals(index(Seq(1, 7, 1) ++ image ++ Seq(5), Seq(1)).draft(8).map(_.tokens.toSeq), Some(Seq(7, 1)))
+    assertEquals(index(Seq(4, 1) ++ image ++ Seq(5), Seq(1)).draft(8), None)
+  }
+
   test("the index grows with what the request writes, and finds what it has not yet") {
     // Nothing in the prompt `1, 2, 3, 4` has occurred before; writing `1, 2` again makes
     // the second a match whose draft is the prompt's own continuation.
@@ -76,6 +86,18 @@ class PromptLookupSuite extends munit.FunSuite:
     assertEquals(made.draft(8), None)
     made.add(Seq(1, 2))
     assertEquals(made.draft(8).map(_.tokens.toSeq), Some(Seq(3, 4, 1, 2)))
+  }
+
+  test("an answer copies its text once enough tokens stand in the order of an earlier place") {
+    val text  = (1 to 100).toArray
+    val index = PromptLookup.Index(text)
+    assert(!index.copies)
+    index.add(200 +: (40 until 40 + PromptLookup.Copied - 1))
+    assert(!index.copies)
+    index.add(Seq(40 + PromptLookup.Copied - 1))
+    assert(index.copies)
+    index.add(Seq(200))
+    assert(!index.copies)
   }
 
   test("the whole text is searched, prompt and written together") {

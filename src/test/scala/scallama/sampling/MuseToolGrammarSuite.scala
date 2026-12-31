@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{Piece, ResponseReader, SampledText, SpecialToken, ToolCall}
+import scallama.tokenizer.{ResponseEvent, ResponseReader, SampledText, SpecialToken, ToolCall}
 import scallama.tokenizer.templates.MuseGlimmer
 import MuseGlimmer.{Eom, Eot, Message, Start}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -45,7 +45,7 @@ class MuseToolGrammarSuite extends munit.FunSuite:
     val fed = pieces(text + Eot).flatMap { piece =>
       reader.feed(SampledText(piece, controls.get(piece).map(id => SpecialToken(id, 0, piece.length)).toVector))
     }
-    (fed ++ reader.finish()).collect { case Piece.Calls(calls) => calls }.flatten
+    (fed ++ reader.finish()).collect { case ResponseEvent.Calls(calls) => calls }.flatten
 
   private val city = call("find", parameter("city", " Zürich \"a\" < b "))
 

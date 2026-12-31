@@ -25,7 +25,7 @@ private[model] object MarkedPrompt:
   /** The projected state of the model at each input of `question`. */
   def states(model: Transformer)(session: model.Session, text: Array[Input], question: Array[Input]): Array[Float] =
     marking(model)(session, text, question)(session.states(_, projected = true)) { (inputs, marked) =>
-      model.alikePass(session, inputs, marked)(model.backend.stablePass(StablePass.Alike)(model.walk.whole.read(model.walk.x, inputs.length, projected = true, first = marked)))
+      model.alikePass(session, inputs, marked)(model.backend.stablePass(StablePass.Alike)(model.layerPass.whole.read(model.layerPass.x, inputs.length, projected = true, first = marked)))
     }
 
   /** Does the reading for both `logits` and `states`. The question goes by `together`, with what

@@ -19,16 +19,16 @@ class LookupGateSuite extends munit.FunSuite:
     val cost = (_: Int) => None
     // The first pass trials one row — a cold gate cannot judge, so it tries. No burst
     // was made, so nothing is checked; the next pass trials again.
-    assertEquals(made.burst(8, 1, cost), Some(1))
-    assertEquals(made.burst(8, 1, cost), Some(1))
+    assertEquals(made.draftRows(8, 1, cost), Some(1))
+    assertEquals(made.draftRows(8, 1, cost), Some(1))
     // One the text fills and a pass checks: the pass after it stays plain, so its
     // width is timed as well — the comparison the trials are for.
     made.note(1, 1)
-    assertEquals(made.burst(8, 1, cost), None)
+    assertEquals(made.draftRows(8, 1, cost), None)
     made.note(1, 0)
     // The first place is kept at the prior rate now (one of two), worth no more than
     // a drafted token was before any was checked, so the trials wait for the probe.
-    assert(made.burst(8, 1, cost).isEmpty)
+    assert(made.draftRows(8, 1, cost).isEmpty)
   }
 
   test("perfect cold trials alternate with plain turns at one, two and eight lanes") {
@@ -36,9 +36,9 @@ class LookupGateSuite extends munit.FunSuite:
       val made = LookupGate()
       val cost = (_: Int) => None
       (0 until 5).foreach { _ =>
-        assertEquals(made.burst(8, lanes, cost), Some(1))
+        assertEquals(made.draftRows(8, lanes, cost), Some(1))
         made.note(1, 1)
-        assertEquals(made.burst(8, lanes, cost), None)
+        assertEquals(made.draftRows(8, lanes, cost), None)
       }
   }
 
@@ -46,7 +46,7 @@ class LookupGateSuite extends munit.FunSuite:
     val made = gate(4, 4, 20)
     val cost = Map(1 -> 0.05, 2 -> 0.1, 3 -> 0.9)
     assert(made.expected(3) > cost(3))
-    assertEquals(made.burst(8, 1, cost.get), Some(2))
+    assertEquals(made.draftRows(8, 1, cost.get), Some(2))
   }
 
   test("a request whose drafts are mostly rejected stops proposing after a few passes") {
@@ -54,15 +54,15 @@ class LookupGateSuite extends munit.FunSuite:
     // passes leave acceptance far under the cost of even one extra row.
     val made = gate(3, 0, 5)
     val cost = (k: Int) => Some(0.5 * k)
-    assertEquals(made.burst(8, 1, cost), None)
-    assertEquals(made.burst(8, 1, cost), None)
+    assertEquals(made.draftRows(8, 1, cost), None)
+    assertEquals(made.draftRows(8, 1, cost), None)
   }
 
   test("a request that stopped drafting probes again every Probe passes, and keeps probing") {
     val made = gate(3, 0, 5)
     val cost = (k: Int) => Some(0.5 * k)
     val probes = mutable.ArrayBuffer.empty[Option[Int]]
-    (0 until LookupGate.Probe * 2 + 3).foreach(_ => probes += made.burst(8, 1, cost))
+    (0 until LookupGate.Probe * 2 + 3).foreach(_ => probes += made.draftRows(8, 1, cost))
     // No burst before the probe is due; from the `Probe`-th quiet pass on the probe comes
     // every pass, whatever the quiet count is — a probe the text does not fill waits no
     // longer than a probe a pass checked, for only a checked burst spends the quiet.
@@ -75,7 +75,7 @@ class LookupGateSuite extends munit.FunSuite:
     val cost = (k: Int) => Some(0.5 * k)
     /** The passes up to the next probe, of which the model keeps `held` tokens. */
     def probe(held: Int): Int =
-      val waited = Iterator.continually(made.burst(8, 1, cost)).indexWhere(_.isDefined) + 1
+      val waited = Iterator.continually(made.draftRows(8, 1, cost)).indexWhere(_.isDefined) + 1
       made.note(1, held)
       waited
     assertEquals(Seq.fill(5)(probe(held = 0)), Seq(16, 32, 64, 128, 128))
@@ -88,11 +88,11 @@ class LookupGateSuite extends munit.FunSuite:
   test("two requests whose probes fail in one pass wait as long for the next as after one that failed") {
     val made = gate(3, 0, 5)
     val cost = (k: Int) => Some(0.5 * k)
-    (1 until LookupGate.Probe).foreach(_ => assertEquals(made.burst(8, 1, cost), None))
-    assertEquals(Seq.fill(2)(made.burst(8, 1, cost)), Seq(Some(1), Some(1)))
+    (1 until LookupGate.Probe).foreach(_ => assertEquals(made.draftRows(8, 1, cost), None))
+    assertEquals(Seq.fill(2)(made.draftRows(8, 1, cost)), Seq(Some(1), Some(1)))
     made.note(1, 0)
     made.note(1, 0)
-    assertEquals(Iterator.continually(made.burst(8, 1, cost)).indexWhere(_.isDefined) + 1, 2 * LookupGate.Probe)
+    assertEquals(Iterator.continually(made.draftRows(8, 1, cost)).indexWhere(_.isDefined) + 1, 2 * LookupGate.Probe)
   }
 
   test("a probe that is kept reopens the gate") {
@@ -103,14 +103,14 @@ class LookupGateSuite extends munit.FunSuite:
     // whole. A probe the pass checked resets the quiet count, so the next waits for
     // it to build again; what reopens the gate is the first place rising with each
     // kept probe, until one row pays and drafting no longer waits for a probe.
-    (0 until LookupGate.Probe - 1).foreach(pass => assertEquals(made.burst(8, 1, cost), None, s"a probe came before its time on pass $pass"))
+    (0 until LookupGate.Probe - 1).foreach(pass => assertEquals(made.draftRows(8, 1, cost), None, s"a probe came before its time on pass $pass"))
     (0 until 5).foreach { probe =>
-      assert(made.burst(8, 1, cost).isDefined, s"no probe came before probe $probe")
+      assert(made.draftRows(8, 1, cost).isDefined, s"no probe came before probe $probe")
       made.note(1, 1)
       // The probe that pays comes without waiting once enough are kept.
-      if probe < 4 then (0 until LookupGate.Probe - 1).foreach(quiet => assertEquals(made.burst(8, 1, cost), None, s"a probe came before its time after probe $probe"))
+      if probe < 4 then (0 until LookupGate.Probe - 1).foreach(quiet => assertEquals(made.draftRows(8, 1, cost), None, s"a probe came before its time after probe $probe"))
     }
-    assert(made.burst(8, 1, cost).isDefined, "a kept probe did not reopen the gate")
+    assert(made.draftRows(8, 1, cost).isDefined, "a kept probe did not reopen the gate")
   }
 
   test("the cost decides: a cheaper pass lets lower acceptance draft") {
@@ -120,8 +120,8 @@ class LookupGateSuite extends munit.FunSuite:
     // one far cheaper does.
     val dear    = (k: Int) => Some(1.0 * k)
     val cheaper = (k: Int) => Some(0.02 * k)
-    assertEquals(made.burst(8, 1, dear), None, "a dear pass was drafted for on thin acceptance")
-    assert(made.burst(8, 1, cheaper).isDefined, "a cheap pass was not drafted for")
+    assertEquals(made.draftRows(8, 1, dear), None, "a dear pass was drafted for on thin acceptance")
+    assert(made.draftRows(8, 1, cheaper).isDefined, "a cheap pass was not drafted for")
   }
 
   test("a width never measured is tried one row beyond the widest that pays, never leapt past") {
@@ -129,7 +129,7 @@ class LookupGateSuite extends munit.FunSuite:
     // Only the first three widths have been timed; the third pays best.
     val timed = mutable.Map(1 -> 0.4, 2 -> 0.6, 3 -> 0.5)
     val cost = (k: Int) => timed.get(k)
-    assertEquals(made.burst(8, 1, cost), Some(4))
+    assertEquals(made.draftRows(8, 1, cost), Some(4))
   }
 
   test("a longer burst that lost while its passes were slow is tried again, and taken once they are not") {
@@ -137,7 +137,7 @@ class LookupGateSuite extends munit.FunSuite:
     val made = gate(3, 3, 60)
     val timings = mutable.Map.from((0 to 3).map(k => k -> DraftLength.Timing(9, 100 + 20.0 * k)) :+ (4 -> DraftLength.Timing(2, 300)))
     val chosen = (1L to 5L * LookupGate.Refresh).map { pass =>
-      val k = made.burst(4, 1, k => timings(k).measured.map(_ / 100 - 1)).get
+      val k = made.draftRows(4, 1, k => timings(k).measured.map(_ / 100 - 1)).get
       made.note(k, k)
       timings(k) = timings(k).observe(100 + 20 * k, now = pass)
       k
@@ -155,8 +155,8 @@ class LookupGateSuite extends munit.FunSuite:
     // one row costs it 1.2 of its tokens, not 0.3, and this request's bursts keep
     // about one token, so none pays however many requests share the pass.
     val cost = (k: Int) => Some(0.3 * k)
-    assertEquals(made.burst(8, tokens = 4, cost), None, "a quarter of a pass's price was read as one request's share")
-    assert(made.burst(8, tokens = 1, cost).isDefined, "the same burst was not drafted for a single request")
+    assertEquals(made.draftRows(8, tokens = 4, cost), None, "a quarter of a pass's price was read as one request's share")
+    assert(made.draftRows(8, tokens = 1, cost).isDefined, "the same burst was not drafted for a single request")
   }
 
   test("a narrow width that lost by less than its neighbour may pay at the next width") {
@@ -166,7 +166,7 @@ class LookupGateSuite extends munit.FunSuite:
     val made = LookupGate()
     (0 until 20).foreach(pass => made.note(2, if pass % 2 == 0 then 2 else 0))
     val cost = (k: Int) => if k == 1 then Some(0.6) else None
-    assertEquals(made.burst(8, 1, cost), Some(2))
+    assertEquals(made.draftRows(8, 1, cost), Some(2))
   }
 
   test("a next width that cannot pay is not tried") {
@@ -174,7 +174,7 @@ class LookupGateSuite extends munit.FunSuite:
     val made = LookupGate()
     (0 until 20).foreach(pass => made.note(2, if pass % 2 == 0 then 2 else 0))
     val cost = (k: Int) => if k == 1 then Some(1.2) else None
-    assertEquals(made.burst(8, 1, cost), None)
+    assertEquals(made.draftRows(8, 1, cost), None)
   }
 
   test("a burst stopped at its first rejection does not record rejections behind it") {
@@ -195,9 +195,9 @@ class LookupGateSuite extends munit.FunSuite:
     val cost = (k: Int) => Some(0.05 * k)
     // A burst allowed but never made (the text did not repeat): the gate hears nothing,
     // and its next decision is the same as before.
-    val first = made.burst(4, 1, cost)
+    val first = made.draftRows(4, 1, cost)
     made.note(0, 0)
-    assertEquals(made.burst(4, 1, cost), first)
+    assertEquals(made.draftRows(4, 1, cost), first)
   }
 
   test("a burst a pass never checked leaves the probe due") {
@@ -208,11 +208,11 @@ class LookupGateSuite extends munit.FunSuite:
     // does not repeat: no pass checks one, so the quiet passes keep counting and the
     // probe stays due. That the gate drafted is said before the note below, so what the
     // note reopens is a request the gate had in fact drafted for.
-    assert(made.burst(8, 1, cost).isDefined, "the gate offered no burst for a width that pays")
+    assert(made.draftRows(8, 1, cost).isDefined, "the gate offered no burst for a width that pays")
     made.note(1, 1) // an answer that starts repeating, checked at the first place.
     // The first width is measured now; one kept token in two pays 0.4, so the gate
     // drafts again without waiting a probe.
-    assert(made.burst(8, 1, cost).isDefined, "the gate waited a probe for a width that pays")
+    assert(made.draftRows(8, 1, cost).isDefined, "the gate waited a probe for a width that pays")
   }
 
   test("a request that keeps under 30 % of its drafted tokens only probes, whatever the pass times say") {
@@ -220,12 +220,12 @@ class LookupGateSuite extends munit.FunSuite:
     // Prose kept about one token of seven: after enough evidence, bursts wait for the probe.
     val little = gate(drafted = 7, keptCount = 1, passes = 4)
     assert(little.keepsLittle)
-    assert((1 until LookupGate.Probe).forall(_ => little.burst(8, 1, free).isEmpty))
-    assertEquals(little.burst(8, 1, free), Some(1))
+    assert((1 until LookupGate.Probe).forall(_ => little.draftRows(8, 1, free).isEmpty))
+    assertEquals(little.draftRows(8, 1, free), Some(1))
     // Edits kept two of five and go on drafting at a free pass.
     val kept = gate(drafted = 5, keptCount = 2, passes = 4)
     assert(!kept.keepsLittle)
-    assert(kept.burst(8, 1, free).nonEmpty)
+    assert(kept.draftRows(8, 1, free).nonEmpty)
     // Too few drafted tokens are no evidence yet.
     assert(!gate(drafted = 1, keptCount = 0, passes = 3).keepsLittle)
   }

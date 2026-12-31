@@ -3,7 +3,7 @@ package scallama.cuda
 import java.nio.file.Path
 import java.util.concurrent.{ExecutionException, ExecutorCompletionService, Executors}
 import java.util.regex.Matcher
-import scallama.backend.{Activation, Preparing}
+import scallama.backend.{Activation, StartProgress}
 import scala.io.Source
 import scala.util.Using
 
@@ -18,9 +18,9 @@ private[cuda] object KernelCache:
   private val Compilers = Thread.ofPlatform().daemon().name("scallama-nvrtc-", 0).factory()
 
   /** Compile independent inputs together. Only the calling thread owns the CUDA context. */
-  def start[M](inputs: Seq[Input], progress: Preparing)(compile: Input => Prepared)(install: Prepared => M): Map[Input, M] =
+  def start[M](inputs: Seq[Input], progress: StartProgress)(compile: Input => Prepared)(install: Prepared => M): Map[Input, M] =
     val files = inputs.distinct
-    progress.during(Preparing.Step.Kernels, Some(files.size.toLong)) {
+    progress.during(StartProgress.Step.Kernels, Some(files.size.toLong)) {
       val workers = files.size.min(Runtime.getRuntime.availableProcessors())
       Using.resource(Executors.newFixedThreadPool(workers, Compilers)) { threads =>
         val ready = ExecutorCompletionService[(Input, Prepared)](threads)
@@ -46,7 +46,7 @@ private[cuda] object KernelCache:
     * and whether device code was asked for. (PTX has the name it had before device code was
     * kept: the text is the same.) A file compiled with `defines` is kept under them as well.
     */
-  def prepare(file: String, defines: Map[String, String], target: CompileTarget, device: Boolean, kept: Kept): Prepared =
+  def prepare(file: String, defines: Map[String, String], target: CompileTarget, device: Boolean, kept: FileStore): Prepared =
     val source  = sourceOf(file)
     val name    = keptName(source, target, Nvrtc.version, device, defines, Nvrtc.includeDir)
     def compile() = Nvrtc.compile(source, file, target, defines, device = device)
@@ -59,7 +59,7 @@ private[cuda] object KernelCache:
   def keptName(source: String, target: CompileTarget, version: String, device: Boolean,
                defines: Map[String, String], headers: Option[Path]): String =
     val named = defines.toSeq.sorted.map((k, v) => s"-D$k=$v")
-    Kept.key(Seq(source, target.capability.toString, version) ++ Option.when(device)("device code") ++ headers.map(_.toString) ++ named ++
+    FileStore.key(Seq(source, target.capability.toString, version) ++ Option.when(device)("device code") ++ headers.map(_.toString) ++ named ++
       Nvrtc.Options*)
 
   /** The files whose kernels turn queries and keys into attention scores. This includes the
@@ -88,7 +88,7 @@ private[cuda] object KernelCache:
   /** Use the same defines for compilation and measurement. Where the driver
     * refused device code, record the form it took instead.
     */
-  final class Compilation(target: CompileTarget, device: Boolean, kept: Kept, cap: Option[Float], bounds: Option[Activation.Situ]):
+  final class Compilation(target: CompileTarget, device: Boolean, kept: FileStore, cap: Option[Float], bounds: Option[Activation.Situ]):
     private def defines(in: Input) = in.defines ++ softCap(in.file, cap) ++ situ(in.file, bounds)
     def prepare(in: Input): Prepared = KernelCache.prepare(in.file, defines(in), target, device, kept)
 
@@ -119,7 +119,7 @@ private[cuda] object KernelCache:
       }
       file +: builds.distinct.sorted
     }
-    Kept.key(names*)
+    FileStore.key(names*)
 
   def decoderKey(key: String, cap: Option[Float]): String = key + cap.fold("")(x => s"|cap=$x")
 

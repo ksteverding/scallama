@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{CpuBackend, CpuStateParking, KvLayout, LendingWorth, MemorySize, StateParking, Stowed}
+import scallama.backend.{CpuBackend, CpuStateParking, KvLayout, LendingBenefit, MemorySize, StateParking, Spilled}
 import scallama.backend.StateParking.Rows as Held
 import scallama.cuda.CudaError
 import scallama.model.{Input, ParkedStates, RecurrentFixture, Transformer}
@@ -163,7 +163,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
         val slot = model.newSession(4096)
         slot.eval(Input.tokens(said(1, 5 * block))): Unit
         // Wanted, taken, and wanted again, now that its price is known.
-        for _ <- 1 to 3 do parking.expects(Seq(slot), Parking.AheadShare)
+        for _ <- 1 to 3 do parking.expects(Seq(slot), Parking.ReservedShare)
         val taken = parking.use.bytes
         parking.park(slot)
         slot.close()
@@ -203,12 +203,12 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
   }
 
   /** A backend whose experts want the memory of idle sequences, and what is copied beside slots. */
-  private class Wanted(worth: LendingWorth) extends Parks():
+  private class Wanted(worth: LendingBenefit) extends Parks():
     val stowed = mutable.ArrayBuffer.empty[Int]
     override private[scallama] def lendingWorth(bytes: Long) = Some(worth)
-    override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+    override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
       stowed += rows
-      Some(new Stowed[KvLayout, KvCache]:
+      Some(new Spilled[KvLayout, KvCache]:
         def bytes = 1L
         def back(size: KvLayout) = kvCache(size)
         def close() = ())
@@ -218,7 +218,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     */
   private def idle(read: Double, passes: Int): (Seq[(Long, Int)], Seq[Int]) =
     RecurrentFixture.modelFile(4096) { file =>
-      Using.resource(Wanted(LendingWorth(1e9, 1000.0))) { cpu =>
+      Using.resource(Wanted(LendingBenefit(1e9, 1000.0))) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 256)
         val times = Parking.Times()
         for (step, ms) <- Seq(times.read -> read, times.out -> 1.0, times.back -> 1.0) do step.took(1, ms)
@@ -248,7 +248,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
 
   test("an idle slot that holds an image keeps its memory beside it where only the text before the image was parked") {
     RecurrentFixture.modelFile(4096) { file =>
-      Using.resource(Wanted(LendingWorth(1e9, 1000.0))) { cpu =>
+      Using.resource(Wanted(LendingBenefit(1e9, 1000.0))) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 256)
         val times = Parking.Times()
         for (step, ms) <- Seq(times.read -> 100.0, times.out -> 1.0, times.back -> 1.0) do step.took(1, ms)
@@ -271,7 +271,7 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
   }
 
   test("a sequence whose memory experts want goes to the store, not beside its slot, and comes back into any") {
-    val backend = Wanted(LendingWorth(1e9, 1e-9))
+    val backend = Wanted(LendingBenefit(1e9, 1e-9))
     val first = agent(1)
     // The other goes on for some passes, in which nobody continues the first.
     val asked = Seq(first, other(61).copy(tokens = 6), goesOn(first, 41))
@@ -310,8 +310,8 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
       var seen = Option.empty[Long]
       var pagesNow = () => 0L
       val backend = new Parks():
-        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
-          Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
+          Some(new Spilled[KvLayout, KvCache]:
             def back(size: KvLayout): KvCache =
               seen = Some(pagesNow())
               kvCache(size)
@@ -342,8 +342,8 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     RecurrentFixture.modelFile(4096) { file =>
       var back = 0
       val backend = new Parks():
-        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
-          Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
+          Some(new Spilled[KvLayout, KvCache]:
             def back(size: KvLayout): KvCache =
               back_()
               kvCache(size)
@@ -370,14 +370,12 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
     }
   }
 
-  test("a parked conversation that comes back tells the proposer that its slot begins anew") {
+  test("a parked conversation that comes back leaves nothing of what its slot held to a proposer") {
     RecurrentFixture.modelFile(4096) { file =>
       Using.resource(Parks()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 256)
         val via = Queued(model.backend.stateParking(ParkedStates.shape(model, 4096), 0L, None).fold(fail(_), identity))
-        val begun = mutable.ArrayBuffer.empty[Transformer#Session]
-        val parking = StatefulParking[model.type](ParkedStates[model.type](model)(via), "model", Parking.Times(), None,
-          slot => { begun += slot; () })
+        val parking = StatefulParking[model.type](ParkedStates[model.type](model)(via), "model", Parking.Times(), None)
         val text = said(1, 5 * block)
         val slot = model.newSession(4096)
         slot.eval(Input.tokens(text)): Unit
@@ -389,11 +387,13 @@ class StatefulParkingSuite extends munit.FunSuite with RecurrentServing:
         assertEquals(slot.truncate(0), 0)
         slot.eval(Input.tokens(said(3, text.length))): Unit
         val target = model.newSession(4096)
+        target.eval(Input.tokens(said(4, 20))): Unit
+        target.history.noted()
         val request = CompletionRequest(Prompt.Raw(""), SamplingParams.Greedy, maxTokens = 1, pastEnd = true)
         val job = Job(request, Encoded(Input.tokens(text) ++ tail, Nil), _ => (), Metrics(), Tokenizer.fromGguf(file))
-        val back = parking.bringBack(target, Command.Generate(job), "", 0, Parking.Take.All)
+        val back = parking.bringBack(target, Command.Generate(job), "", 0, Parking.RestoreLimit.All)
         assertEquals(back, Some(text.length))
-        assertEquals(begun.toSeq, Seq(target))
+        assertEquals(target.history.stayed, 0)
         assertEquals((via.asked.get, via.underWay), (12, 0))
         assertEquals(target.eval(tail).toList, expected)
         slot.close()

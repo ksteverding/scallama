@@ -37,7 +37,7 @@ class SlotPressureSuite extends munit.FunSuite:
       val beside   = job("The largest ocean is", 8)
       val again    = job(question, 8)
       val checked  = new CompletableFuture[Either[Rejection, Unit]]
-      val pressure = Command.Aside(() => {
+      val pressure = Command.BetweenPasses(() => {
         assertEquals(metrics.occupancy.active, 0)
         assertEquals(metrics.occupancy.slotsCreated, 2)
         val used = budget.used
@@ -346,7 +346,7 @@ class SlotPressureSuite extends munit.FunSuite:
 
       // Both slots are active. Neither is available for the scheduler to reclaim.
       val filled = new CompletableFuture[Either[Rejection, Unit]]
-      val pressure = Command.Aside(() => {
+      val pressure = Command.BetweenPasses(() => {
         assertEquals(metrics.occupancy.active, 2)
         assert(budget.used > 0L, "the model must be in the bounded arena")
         press(gpu, budget)

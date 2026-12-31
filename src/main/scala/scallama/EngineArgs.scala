@@ -14,16 +14,15 @@ private object EngineArgs:
     *               measures has a fixed one
     */
   def apply(opts: Args, defaultParallel: Int, chosen: Boolean = true, speculating: Boolean = false, decoderParallel: Int = DefaultParallel): EngineOptions =
-    // `--assistant off` leaves the assistant a model comes with unused.
-    val assistant = Option.when(opts.flag(CliOption.Assistant))(opts.required(CliOption.Assistant)).filter(_ != "off")
-    val atContextEnd = opts.get(CliOption.AtContextEnd).map(Messages.goesOn(_).fold(msg => throw UsageError(msg), identity))
+    val drafting = DraftChoice.of(opts)
+    val atContextEnd = opts.get(CliOption.AtContextEnd).map(Messages.beyondContext(_).fold(msg => throw UsageError(msg), identity))
     EngineOptions(
       device = opts.get(CliOption.Backend).fold(Device.default)(id => Device.parse(id).fold(msg => throw UsageError(msg), identity)),
       gpu = opts.int(CliOption.Gpu, DefaultGpu, least = 0),
       contextSize = opts.int(CliOption.Context, EngineOptions.DefaultContext, least = 1),
       contextAsFits = !opts.flag(CliOption.Context) && chosen,
       // One request at a time continues past its context; a server ends an answer there unless asked.
-      pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_.goesOn),
+      pastContext = atContextEnd.fold(chosen && defaultParallel == 1)(_.beyondContext),
       pagesOut = atContextEnd.flatMap(_.pagesOut),
       exact = opts.flag(CliOption.Exact),
       kvCacheType = if opts.flag(CliOption.KvCache) then KvCacheType.parse(opts.required(CliOption.KvCache)).fold(msg => throw UsageError(msg), identity) else KvCacheType.Auto,
@@ -31,10 +30,10 @@ private object EngineArgs:
       stableHistory = opts.switch(CliOption.StableHistory).getOrElse(false),
       prefixSharing = opts.switch(CliOption.PrefixSharing),
       stableBatching = opts.flag(CliOption.StableBatching),
-      parallel = opts.int(CliOption.Parallel, if opts.flag(CliOption.Draft) || assistant.isDefined then decoderParallel else defaultParallel, least = 1, most = model.Transformer.MaxLogitRows),
-      draftModel = Option.when(opts.flag(CliOption.Draft))(opts.required(CliOption.Draft)),
-      assistantModel = assistant,
-      assistantAsComes = speculating && !opts.flag(CliOption.Assistant) && !opts.flag(CliOption.Draft),
+      parallel = opts.int(CliOption.Parallel, if drafting.insists then decoderParallel else defaultParallel, least = 1, most = model.Transformer.MaxLogitRows),
+      draftModel = drafting.model,
+      assistantModel = drafting.assistant,
+      assistantAsComes = speculating && drafting == DraftChoice.AsFits,
       chooseSplitDraftWidth = !opts.flag(CliOption.DraftLength),
       chooseSplitDraftConfidence = !opts.flag(CliOption.DraftMinConfidence),
       draftLength = opts.int(CliOption.DraftLength, EngineOptions.DefaultDraftLength),

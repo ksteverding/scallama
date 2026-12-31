@@ -40,11 +40,11 @@ class EncoderRouteSuite extends munit.FunSuite:
     import Calibration.{Measured, Route, Sample}
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val format = GgmlType.Q8_0
         assume(kernels.tiled.contains(format), "needs quantized product tiles")
-        val kept = Remembered(Kept(None), "encoder route comparison")
+        val kept = MeasureStore(FileStore(None), "encoder route comparison")
         val rows = 64
         def matrix(h: Int, w: Int, gain: Double) =
           val bytes = format.byteSize(h.toLong * w)

@@ -42,7 +42,10 @@ object PullCommand:
     * was written to are read first.
     */
   def shadowed(name: PullName, choice: StoreChoice): Option[String] =
-    choice.passedOver.find(other => Files.isRegularFile(other.resolve(name.place))).map(other =>
+    choice.passedOver.find { other =>
+      Files.isRegularFile(other.resolve(name.place)) ||
+        (name.origin == Origin.HuggingFace && Files.isRegularFile(ModelStore.splitRoot(other).resolve(name.place)))
+    }.map(other =>
       s"Note: scallama run ${name.ref} reads the copy in $other first, and this pull did not replace it. Remove that copy, or set OLLAMA_MODELS to the folder ${choice.store} so that it is read first.")
 
   /** The first line: the source, and where the model goes. */
@@ -62,11 +65,17 @@ object PullCommand:
         s"${files(pulled.linked.length)} found in ${pulled.linked.map(_._2.getParent).distinct.mkString(", ")}, held against ${if pulled.linked.length == 1 then "its digest" else "their digests"} and linked, not fetched again"),
     ).flatten.mkString("; ")
     val name = pulled.name
+    val choices =
+      if pulled.choices.isEmpty then ""
+      else
+        val selected = if pulled.manifest.weights.size == 1 then "one file" else s"${pulled.manifest.weights.size} parts"
+        s"\nSelected ${Hub.quantization(name)} as $selected. Available quantizations include ${pulled.choices.mkString(", ")}."
     val licence = pulled.licences match
       case Nil => s"this one's is not named in what was fetched, and is on its page: ${name.page}"
       case named if name.origin == Origin.HuggingFace && pulled.licenceFiles.isEmpty => s"Hugging Face names this one's as ${named.mkString(", ")} (${name.page})"
       case named if name.origin == Origin.HuggingFace => s"Hugging Face names this one's as ${named.mkString(", ")}, and its text is in ${pulled.licenceFiles.mkString(", ")}"
       case named => s"this one's begins ${named.map(line => s"\"$line\"").mkString(" and ")}, and its text is in ${pulled.licenceFiles.mkString(", ")}"
-    s"""${name.ref} is whole in ${pulled.store}: ${StartReport.bytes(pulled.manifest.bytes)}, $how.
+    val state = if pulled.manifest.weights.size > 1 then "complete" else "whole"
+    s"""${name.ref} is $state in ${pulled.store}: ${StartReport.bytes(pulled.manifest.bytes)}, $how.$choices
        |Each model has a licence of its own: $licence.
        |Run it with: scallama run ${name.ref}""".stripMargin

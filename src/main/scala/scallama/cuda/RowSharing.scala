@@ -66,7 +66,7 @@ private object RowSharing:
     * rows. Heat takes tens of seconds to respond to a single-row layout, which is longer
     * than the comparison blocks last under load.
     */
-  val AtWork: IArray[Int] = Measured.filter(_ > 1)
+  val ServingRows: IArray[Int] = Measured.filter(_ > 1)
 
   /** The most warps on a weight row in the rules for a throttled card. */
   val MostWhenThrottled = 2

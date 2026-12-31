@@ -3,7 +3,7 @@ package scallama.tokenizer
 import templates.Mistral
 
 class MistralRecoverySuite extends munit.FunSuite:
-  import Piece.*
+  import ResponseEvent.*
 
   private val template = Mistral(Mistral.Generation.V7)
   private val tools = Seq(ujson.Obj("name" -> "f"), ujson.Obj("name" -> "g"))
@@ -17,21 +17,21 @@ class MistralRecoverySuite extends munit.FunSuite:
     SampledText(text, starts.iterator.map(at => SpecialToken(7, at, at + marker.length)).toVector)
 
   // Delivery can split adjacent text or argument deltas without changing any call boundary.
-  private def combined(pieces: Seq[Piece]): Seq[Piece] =
-    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+  private def combined(pieces: Seq[ResponseEvent]): Seq[ResponseEvent] =
+    pieces.foldLeft(Vector.empty[ResponseEvent]) { (out, piece) =>
       (out.lastOption, piece) match
         case (Some(Content(a)), Content(b))     => out.init :+ Content(a + b)
         case (Some(Arguments(a)), Arguments(b)) => out.init :+ Arguments(a + b)
         case _ => out :+ piece
     }
 
-  private def everySplit(input: SampledText, fresh: => ResponseReader, expected: Seq[Piece]): Unit =
+  private def everySplit(input: SampledText, fresh: => ResponseReader, expected: Seq[ResponseEvent]): Unit =
     for at <- 0 to input.text.length do
       val r = fresh
       val pieces = r.feed(input.slice(0, at)) ++ r.feed(input.slice(at, input.text.length)) ++ r.finish()
       assertEquals(combined(pieces), expected, clues(input, at))
 
-  private def recovers(prefix: String, rejected: Seq[Piece]): Unit =
+  private def recovers(prefix: String, rejected: Seq[ResponseEvent]): Unit =
     val input = sampled(prefix + call, 0, prefix.length)
     everySplit(input, reader, rejected ++ whole)
     everySplit(input, reader.streaming, rejected ++ streamed)

@@ -55,7 +55,7 @@ commands that do. `scallama help all` lists the options of each command.
 | Option | Meaning |
 |---|---|
 | `--context N` | Most positions per request: prompt, history and answer together. Default: what the model takes, as memory allows. `bench` defaults to 4,096 |
-| `--parallel N` | Requests decoded together, at most 32. Defaults to 1, or 4 for `serve` and `bench`. With `--draft` or `--assistant auto\|FILE`, `serve` defaults to 1 |
+| `--parallel N` | Requests decoded together, at most 32. Defaults to 1, or 4 for `serve` and `bench`. With `--draft on\|MODEL\|FILE`, `serve` defaults to 1 |
 | `--kv-cache auto\|native\|q8` | Key/value format; auto takes 8 bits only where native does not fit ([details](server-reference.md#keyvalue-cache)) |
 | `--prefix-sharing [on\|off]` | Share complete KV pages between requests, or copy them for a model with recurrent state (default: on where eligible) |
 | `--at-context-end go-on\|page\|forget\|stop` | What a text does past the context (default `stop` for `serve` and `bench`, `go-on` otherwise) |
@@ -70,7 +70,7 @@ commands that do. `scallama help all` lists the options of each command.
 | `--system TEXT` | System prompt |
 | `--max-tokens N` | Most tokens of an answer (default: no limit) |
 | `--think` | Let the model reason first |
-| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen3.8, Qwen4, Muse Glimmer, Inkling 2 and NemoChonk (default medium for GPT-OSS, high for Qwen4, Inkling 2 and NemoChonk, xhigh for Qwen3.8 and Muse Glimmer; minimal is low, max the model's highest; GPT-OSS and NemoChonk refuse xhigh) |
+| `--reasoning-effort minimal\|low\|medium\|high\|xhigh\|max` | GPT-OSS, Qwen3.8 with Flash Next, Qwen4, Muse Glimmer, Inkling 2 and NemoChonk (default medium for GPT-OSS, high for Qwen4, Inkling 2 and NemoChonk, xhigh for Qwen3.8 and Muse Glimmer; minimal is low, max the model's highest; GPT-OSS and NemoChonk refuse xhigh) |
 | `--temp T`, `--top-k K`, `--top-p P`, `--min-p P`, `--seed S` | Sampling (defaults 0.6, 20, 0.95, 0; no seed unless given) |
 | `--raw` | Bypass the chat template (not with `--system`, `--think` or media) |
 | `--logprobs [--top N\|all]` | Print the likeliest first tokens (default 10) |
@@ -80,13 +80,13 @@ commands that do. `scallama help all` lists the options of each command.
 
 | Option | Meaning |
 |---|---|
-| `--draft D` | Speculative decoding with a small model of the same vocabulary |
-| `--assistant auto\|off\|FILE` | What the model comes with for drafting ([Gemma 4](server-reference.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server-reference.md#prediction-layer), [Qwen4](server-reference.md#qwen4-prediction)) |
-| `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two) |
+| `--draft on\|off\|MODEL\|FILE` | What drafts ahead (speculative decoding). Without it the engine uses what the model comes with where it fits. `on` insists on that, `off` drafts nothing. `MODEL` is a small model of the same vocabulary, `FILE` a draft model, a Gemma 4 assistant or the DFlash2 file of a Muse Glimmer. Models with a drafter of their own: [Gemma 4](server-reference.md#gemma-4-native-assistant), [Qwen3.8 and 3.6 27B](server-reference.md#prediction-layer), [Qwen4](server-reference.md#qwen4-prediction), [Nemotron 3.5 Lightning](server-reference.md#prediction-layer), [Muse Glimmer](server-reference.md#muse-glimmers-draft). Until 0.4.1 `on` was `--assistant auto`, and `--assistant` still works |
+| `--draft-length N` | Most proposals per round (default 5; a prediction layer makes at most two; Muse Glimmer's draft makes up to 15 by itself, which this option can only lower) |
 | `--draft-min-confidence P` | Minimum proposal probability (0 for assistants, 0.7 for standalone drafts) |
 
-For a target split between card and processor the engine takes longer bursts (up to 31) and
-no minimum probability, unless the two options are given.
+For a separate draft with a split target the engine takes no minimum probability by
+default. With one slot it tries up to 31 proposals. With several slots each request
+gets at most its share of the 32 output rows, including the pending token.
 
 **Media and speech** (`generate` and `run` with a prompt)
 
@@ -110,7 +110,63 @@ Only one of `--speak`, `--read-out`, `--video-parts` and `--logprobs` at a time.
 | `--embedding-model M` | `serve` a text encoder beside the decoder |
 | `--watch N` | `stats`: refresh every N seconds |
 | `--tokens N`, `--requests LIST`, `--runs N` | `bench`: tokens per request (200), simultaneous request counts (2,4,8,16,32, up to `--parallel`), samples per width (2) |
-| `--layers A-B\|all`, `--positions last\|all\|N`, `--top K` | `lens` (top default 5) |
+| `--layers A-B\|every:N\|all`, `--positions last\|last:N\|all\|N`, `--top K`, `--mask-punctuation`, `--lens FILE`, `--html FILE`, `--from FILE` | `lens` (top default 5, or 10 with `--html`; `--mask-punctuation` hides punctuation and special tokens; `--lens` reads with a Jacobian lens from a GGUF file; `--html` writes a page for a browser, and `--from` draws it from a saved reading) |
+
+## The logit lens
+
+`scallama lens --model M --prompt P` shows what each layer predicts for the next
+token. Use `--raw` to omit the chat template.
+Layers and token positions start at zero. For example, `--layers 2-5 --positions all`
+reads layers 2 through 5 at every prompt token, `--layers every:4` reads every
+fourth layer, and `--positions last:100` reads the last 100 prompt tokens. The default is every layer at
+the last position. The last layer there gives the model's own next-token logits.
+The table shows probabilities. Use `--json` to see the logits and token IDs too.
+Intermediate layers often find punctuation likeliest. `--mask-punctuation` lists only tokens that have
+a letter, a digit or an emoji in them, or a part of a character that takes several tokens. It also hides
+special tokens. The probabilities stay those of the whole vocabulary.
+
+The lens reads the state after the whole layer. That includes updates from recurrent
+layers, mixtures of experts and Gemma 4's per-layer embeddings, even when a layer
+borrows keys and values. On models with several residual streams (Qwen4 and
+NemoChonk), intermediate layers are read through the model's output mixer without
+changing the streams. On Inkling 2 each call of a layer counts separately in
+execution order. The lens reads the current block's residual after each call.
+The last call includes the model's final mix of saved blocks.
+
+The lens reads text and excludes embedding, decision and noncausal models. A reading keeps about a million
+tokens at most: layers × positions × `--top`, and `--top` more for the model's own output.
+
+`--lens FILE` reads with a [Jacobian lens](https://arxiv.org/abs/2607.15495). The file holds a matrix for
+each layer, which turns the state there into the state it leads to at a later layer that the file names. The
+same projection then reads it. By default the lens reads the layers up to that one. The file must fit the
+model, and the model's layers must pass on a single state in order. So a Jacobian lens does not read Qwen4,
+NemoChonk, Inkling 2, or Gemma 4 models with per-layer embeddings or borrowed keys and values. The logit lens
+reads them all.
+
+Matrices are published for many models, and `tools/jacobian/README.md` in the repository tells
+how to make such a file from them. Take those of the J++ lens where there are any. In a test with Qwen3.5 4B
+they listed 56 % of the words that the model should have in mind, the logit lens 35 %, and those of the first
+Jacobian lens 39 %.
+
+`--html FILE` writes the reading as a page for a browser. The page loads nothing from elsewhere.
+
+```sh
+scallama lens --model qwen3:14b --prompt "The capital of France is" --raw --html lens.html
+```
+
+Its grid has a row for each layer, the last one on top, and a column for each token of the prompt. A cell
+shows the likeliest token there, colored by its probability. Point at a cell, or move with the arrow keys,
+to see its ten likeliest tokens. The line above the grid shows the rank, from layer to layer, of the token
+that the last layer finds likeliest. A click marks a token in all cells that have it among their ten.
+Without `--positions` and `--top` the page has the last 200 positions and ten tokens for each cell. It shows at
+most 40 layers and 200 positions of a reading, and says what it leaves out.
+
+`--from FILE` draws the page from a saved reading, without a model. The file has what `scallama lens --json`
+printed, or a whole answer of the server to a request with a [lens](server-reference.md#logit-lens):
+
+```sh
+scallama lens --from answer.json --html lens.html
+```
 
 ## Conversations
 
@@ -151,6 +207,12 @@ name to run, and names the model's license where it is given; keeping to it is y
 Requests carry only `scallama/VERSION` as the client name: no account or token, so private
 and gated repositories are not fetched.
 
+For a split GGUF use the same command. `pull` asks for `Q4_K_M` when you omit the tag.
+It uses a whole file when the registry supplies one. Otherwise it can fetch the numbered
+parts, including those in a subfolder. It lists available quantizations for a repository
+with split files. Give the exact tag, for example `UD-Q4_K_M` for that variant.
+Use the same model name with `run`, `inspect --model` and `serve --model`.
+
 `list` prints each model with its size, kind and state, from the file headers:
 
 ```
@@ -177,11 +239,12 @@ scallama serve --model qwen3:14b --parallel 2 --context 24576 --kv-cache q8
 
 # speculative decoding with a small draft of the same family
 scallama serve --model qwen3:14b --draft qwen3:0.6b
+scallama serve --model qwen3:14b --draft qwen3:0.6b --parallel 4   # for the requests of four slots
 scallama serve --model llama3.3:70b --draft llama3.2:1b --context 8192
 
-# drafting that comes with the model: Gemma 4 (if its tag has an assistant) and Qwen3.8 27B use it by themselves; Qwen4's is asked for
+# Let the engine choose a bundled assistant or a prediction layer
 scallama serve --model gemma4:e2b
-scallama serve --model qwen4:35b-a3b --context 4096 --assistant auto
+scallama serve --model qwen4:35b-a3b
 
 # images, sound and video (models.md says which models take what)
 scallama run qwen3-vl:4b "What is in this picture?" --image photo.jpg
@@ -197,6 +260,7 @@ scallama run lfm3-audio:2b "What is the capital of France?" --speak answer.wav
 scallama embed  --model qwen3-embedding:0.6b --prompt "The sky is blue."
 scallama decide --model kev:0.8b-q8_0 --request questions.json   # as /v1/systemone takes it
 scallama lens   --model qwen3:14b --prompt "The capital of France is" --raw
+scallama lens   --model Qwen3.5-0.8B-Q4_K_M.gguf --lens jlens.gguf --prompt "The capital of France is" --raw
 
 # speed on this GPU
 scallama bench --model qwen3:14b --tokens 1500 --requests 1,2,4 --runs 5
@@ -204,13 +268,17 @@ scallama bench --model qwen3:14b --tokens 1500 --requests 1,2,4 --runs 5
 
 `bench` times plain decoding: its requests write past the model's end, where text repeats, so the
 engine drafts nothing from it there. An answer that quotes or edits its own prompt can be faster
-([prompt lookup](server-reference.md#gemma-4-native-assistant)). With `--draft`, `--assistant` or
-`SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. A draft
-model and Qwen4's `--assistant auto` serve one request, so they need `--parallel 1` here.
+([prompt lookup](server-reference.md#prompt-lookup)). With `--draft` or
+`SCALLAMA_LOOKUP=1` the figures include drafts, and a line above the last one says so. Qwen4's
+layer drafts only while one request runs.
 
 On a model split between CPU and GPU, the first load with `--draft` measures the draft on
-each device that can hold it and keeps the better, or does without it if it does not pay; `SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one.
-`--draft` does not combine with media input, speech output or `--logprobs`.
+each device that can hold it. With `--parallel N` the measurement includes a shared
+check. The engine keeps the faster placement or leaves the draft out if both lose.
+`SCALLAMA_DENSE_DRAFT_DEVICE=cpu` or `cuda` forces one. For the built-in layer of a split
+Qwen3.6 or Qwen3.8 27B, try `--draft on --kv-cache native`. The layer needs space
+on the card and must earn back any target layers it moves to the processor.
+In `generate`, `--draft` does not combine with media input, speech output or `--logprobs`.
 
 ## Limits and messages
 
@@ -219,7 +287,7 @@ each device that can hold it and keeps the better, or does without it if it does
   `cached` counts prompt tokens that were still in the cache, as the earlier turns of a
   conversation are. `drafts accepted` is there when the engine proposed tokens ahead and the
   model checked them (here it took 1 of 6): from a draft model, the model's assistant or prediction layer, or
-  the prompt's own text ("Prompt lookup" in [server reference](server-reference.md#gemma-4-native-assistant)).
+  the prompt's own text ("Prompt lookup" in [server reference](server-reference.md#prompt-lookup)).
 - **Answer length.** No cap by default. When `--max-tokens` or the context cuts an answer,
   a line says which, and how to lift it if that is possible.
 - **Context.** A `--context` above the model's trained length is lowered, and the command

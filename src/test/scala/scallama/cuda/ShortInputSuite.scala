@@ -132,6 +132,23 @@ class ShortInputSuite extends munit.FunSuite:
     }
   }
 
+  test("a router that is loaded as floats does not keep Gemma 4's experts at 8 bits") {
+    import scallama.MadeUpGguf.Tensor
+    val (dim, hidden, count) = (256, 256, 4)
+    val embd = Tensor("token_embd.weight", Seq(8, dim), f32 = Seq.fill(8 * dim)(0.1f))
+    val norm = Tensor("blk.0.attn_norm.weight", Seq(dim), f32 = Seq.fill(dim)(1f))
+    def experts(gateUp: String) = Seq(
+      ExpertFixture.quantized(s"blk.0.$gateUp.weight", IArray(count, 2 * hidden, dim), GgmlType.Q4_K, 26),
+      ExpertFixture.quantized("blk.0.ffn_down_exps.weight", IArray(count, dim, hidden), GgmlType.Q4_K, 27),
+      ExpertFixture.quantized("blk.0.ffn_gate_inp.weight", IArray(count, dim), GgmlType.Q2_K, 28)).flatMap(ExpertFixture.stored)
+    def wide(gateUp: String) = MadeUpGguf.withFile(MadeUpGguf.decoderMetadata("gemma4", dim, 1), Seq(embd, norm) ++ experts(gateUp)) { file =>
+      val config = ModelConfig.fromGguf(file).copy(experts = Some(ExpertShape(count, 2, hidden)))
+      DenseEntries(DenseRequest(file, config, 64, 128, 1), packed = false, None, gather = false, None).extendedExperts
+    }
+    assert(wide("ffn_gate_up_exps"))
+    assert(!wide("ffn_up_exps"), "a router in Q2_K has no reader for 16-bit inputs")
+  }
+
   test("a partial pool keeps wide expert inputs at full precision on the processor") {
     import scallama.cpu.{ExpertArithmetic, ExpertTrial}
     import Architecture.*
@@ -197,8 +214,9 @@ class ShortInputSuite extends munit.FunSuite:
     for group <- Added.values; tpe <- group.formats do
       assertEquals(qwen4Wide(tpe, tpe, tpe), (true, false, Set(group)), clues(tpe))
       assertEquals(qwen4Wide(Q4_K, Q6_K, tpe), (true, false, Set(group)), clues(tpe))
+    // A down matrix that the card writes anew counts as the Q8_0 it becomes there.
+    for scaled <- Seq(true, false) do assertEquals(qwen4Wide(Q4_K, Q5_1, scaledDown = scaled), (true, true, Set.empty), clues(scaled))
     // No reader at 16 bits: one such matrix keeps the whole file at 8.
-    assertEquals(qwen4Wide(Q4_K, Q5_1, scaledDown = true), (false, false, Set.empty))
     assertEquals(qwen4Wide(Q3_K, Q4_K), (false, false, Set.empty))
     assertEquals(qwen4Wide(Q4_K, Q4_K, Q2_K), (false, false, Set.empty))
 
@@ -252,7 +270,7 @@ class ShortInputSuite extends munit.FunSuite:
 
   test("Gemma 4 12B rows, normalized projections and gated residuals keep more than eight bits of each input") {
     for tiles <- Seq(9, 2) do withDevice(false, tiles = tiles) { gpu =>
-      assertEquals(gpu.setup.kernels.q4Singleton, Kernels.Q4Singleton.Wide)
+      assertEquals(gpu.setup.kernels.q4Singleton, Kernels.Q4SingleRow.Wide)
       Using.resource(Arena.ofShared()) { arena =>
         for cols <- Seq(768, 3840, 15360) do
           val matrices = Seq(GgmlType.Q4_K, GgmlType.Q6_K, GgmlType.Q4_K, GgmlType.Q8_0, GgmlType.Q4_0).zipWithIndex.map { (tpe, i) =>
@@ -315,7 +333,7 @@ class ShortInputSuite extends munit.FunSuite:
   test("a stable decode advances by the full input row in every plane") {
     withDevice(true) { gpu =>
       val kernels = gpu.setup.kernels
-      assertEquals(kernels.q4Singleton, Kernels.Q4Singleton.Canonical)
+      assertEquals(kernels.q4Singleton, Kernels.Q4SingleRow.Canonical)
       assert(gpu.describe.exists(_.contains("canonical, 16-bit inputs")))
       assertEquals(kernels.integer(GgmlType.Q4_K).forRows(1).name, "matmul_q4_groups_i16_n1")
       assertEquals(kernels.integer(GgmlType.Q6_K).forRows(1).name, "matmul_q6_groups_i16_n1")

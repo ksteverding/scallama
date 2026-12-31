@@ -19,13 +19,13 @@ private final class DecodePasses(driver: Driver, products: Products, pageReads: 
     // seam without a prediction, so that predicting starts again on the new turn of the
     // ring. Pool pages can change between passes and have no such predictable interval.
     def predictable(cache: DevKv, position: Int): Boolean = cache.pool.isEmpty && !cache.layout.atSeam(position)
-    val paged = if foreseeing && expertStore.whole && sequences.forall(predictable) then pageReads.ahead(sequences) else None
+    val paged = if foreseeing && expertStore.whole && sequences.forall(predictable) then pageReads.earlyPages(sequences) else None
     val guarded = paged.flatMap(pages => remembering.guarding(memories).map(pages -> _))
     def step = products.stepping(sequences.size)(pass)
     guarded match
       case Some((pages, (save, restore))) =>
         val kind = (of, products.passKind, sequences.map((cache, _) => cache), memories)
-        driver.foreseen(kind, sequences.map((_, position) => position), meanwhile, pages, save, restore)(step)
+        driver.withForesight(kind, sequences.map((_, position) => position), meanwhile, pages, save, restore)(step)
       case None =>
         meanwhile()
         step

@@ -13,7 +13,7 @@ private[scallama] object FinishParity:
     val close = f.toolSyntax.flatMap(_.markers).fold(wire.length)(m => wire.lastIndexOf(m.close))
     Seq("partial" -> wire.take(wire.length / 3), "inner" -> wire.take(close), "closed" -> wire, "text" -> "Words <")
 
-  def rows(f: ChatTemplate, finish: ResponseReader => Seq[Piece]): Seq[(String, String)] =
+  def rows(f: ChatTemplate, finish: ResponseReader => Seq[ResponseEvent]): Seq[(String, String)] =
     for
       (cut, text) <- cuts(f)
       (mode, reader) <- Seq("buffered" -> ResponseReader(f, false, Seq(PromptParityCases.lookup)),

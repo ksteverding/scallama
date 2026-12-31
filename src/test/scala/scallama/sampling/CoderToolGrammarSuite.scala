@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{Piece, ResponseReader, SampledText, ToolCall, Utf8Assembler}
+import scallama.tokenizer.{ResponseEvent, ResponseReader, SampledText, ToolCall, Utf8Assembler}
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -31,7 +31,7 @@ class CoderToolGrammarSuite extends munit.FunSuite:
     parts.foldLeft(Option(state))((at, chunk) => at.flatMap(_.step(chunk)))
 
   private def read(specs: Map[String, ujson.Value], parts: Seq[Array[Byte]], opening: String = "", stream: Boolean = false,
-                   loose: Set[String] = Set.empty): Seq[Piece] =
+                   loose: Set[String] = Set.empty): Seq[ResponseEvent] =
     val native = ResponseReader(template, false, offered(specs, loose), SampledText(opening))
     val reader = if stream then native.automatic else native
     val utf8 = Utf8Assembler()
@@ -46,11 +46,11 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       val state = start(forced)
       for chunks <- splits(wire.stripPrefix(opening)) do
         assert(step(state, chunks).exists(s => s.closed && s.canStop), clues(name, forced, chunks.head.length))
-        assertEquals(read(schemas, chunks, opening), Seq(Piece.Calls(Seq(ToolCall(name, args)))))
+        assertEquals(read(schemas, chunks, opening), Seq(ResponseEvent.Calls(Seq(ToolCall(name, args)))))
         val events = read(schemas, chunks, opening, stream = true)
-        assertEquals(events.collect { case Piece.CallStart(n) => n }, Seq(name))
-        assertEquals(events.collect { case Piece.CallEnd(valid) => valid }, Seq(true))
-        assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), args: ujson.Value)
+        assertEquals(events.collect { case ResponseEvent.CallStart(n) => n }, Seq(name))
+        assertEquals(events.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true))
+        assertEquals(ujson.read(events.collect { case ResponseEvent.Arguments(s) => s }.mkString), args: ujson.Value)
     for bad <- Seq(city.replace("function=find>", "function=finder>"), city.replace("function=find>", "function=fin>"),
         call("finder", parameter("id", "12.5")), city + call("ping"), city + " trailing") do
       assertEquals(start().step(bytes(bad)), None, bad)
@@ -67,8 +67,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       assert(step(start(), parts).exists(s => s.canStop && !s.closed), wire)
       for stream <- Seq(false, true) do
         val pieces = read(schemas, parts, stream = stream)
-        assert(pieces.forall { case Piece.Content(_) => true; case _ => false }, clues(wire, pieces))
-        assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString, expected)
+        assert(pieces.forall { case ResponseEvent.Content(_) => true; case _ => false }, clues(wire, pieces))
+        assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString, expected)
     for unfinished <- Seq("<tool_call>", " \n<tool_call>\n", answer + "<tool_call>\n<function=") do
       assert(start().step(bytes(unfinished)).exists(s => !s.closed && !s.canStop), unfinished)
     for n <- 1 until bytes(emSpace).length do
@@ -76,7 +76,7 @@ class CoderToolGrammarSuite extends munit.FunSuite:
     assertEquals(start().step(bytes(opener + emSpace + "<function=")), None)
     val afterProse = plain + call("ping")
     assert(start().step(bytes(afterProse)).exists(_.closed))
-    assertEquals(read(schemas, Seq(bytes(afterProse))).collect { case Piece.Calls(cs) => cs }.flatten, Seq(ToolCall("ping", ujson.Obj())))
+    assertEquals(read(schemas, Seq(bytes(afterProse))).collect { case ResponseEvent.Calls(cs) => cs }.flatten, Seq(ToolCall("ping", ujson.Obj())))
   }
 
   test("ordered optional fields and nested JSON preserve reader types and escaped markup") {
@@ -93,8 +93,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       val chunks = bytes(wire).grouped(1).toVector
       assert(step(state, chunks).exists(_.closed), wire)
       val events = read(Map("save" -> spec), chunks, stream = true)
-      assertEquals(events.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), args: ujson.Value)
+      assertEquals(events.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(events.collect { case ResponseEvent.Arguments(s) => s }.mkString), args: ujson.Value)
     for bad <- Seq("", parameter("none", "null"), core + parameter("before", "2"), core + parameter("none", "null"),
         core.replace("false", "2"), core.replace("label", "other"), core.replace("\\u003c", "<"),
         parameter("before", "0\n</parameter>\n<parameter=alien>\n0") + core) do
@@ -108,9 +108,9 @@ class CoderToolGrammarSuite extends munit.FunSuite:
     for end <- 0 until suffix.length do
       val parts = Seq(suffix.take(end))
       assert(step(start(Some("find")), parts).exists(s => !s.closed && !s.canStop), end.toString)
-      assert(!read(schemas, parts, opening).exists { case Piece.Calls(_) => true; case _ => false })
+      assert(!read(schemas, parts, opening).exists { case ResponseEvent.Calls(_) => true; case _ => false })
       val events = read(schemas, parts, opening, stream = true)
-      assertEquals(events.collect { case Piece.CallEnd(ok) => ok }, Seq(false), end.toString)
+      assertEquals(events.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false), end.toString)
   }
 
   test("strict compilation refuses unsupported types, unrepresentable XML values and excessive nesting") {
@@ -141,8 +141,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       val chunks = bytes(call("save", body)).grouped(1).toVector
       assert(step(state, chunks).exists(_.closed), body)
       val events = read(Map("save" -> spec), chunks, stream = true)
-      assertEquals(events.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), ujson.read(args))
+      assertEquals(events.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(events.collect { case ResponseEvent.Arguments(s) => s }.mkString), ujson.read(args))
     for bad <- Seq(fields("x", "6", "1", "true", "y"), fields("x", "1", "2", "true", "y"), fields("x", "1", "1", "false", "y"),
         fields("x", "1", "1", "true", "y", "{}")) do
       assertEquals(state.step(bytes(call("save", bad))), None, bad)
@@ -157,7 +157,7 @@ class CoderToolGrammarSuite extends munit.FunSuite:
         val wire = call("save", body)
         for chunks <- splits(wire) :+ bytes(wire).grouped(1).toVector do
           assert(step(state, chunks).exists(_.closed), clues(granite, body))
-          assertEquals(read(Map("save" -> spec), chunks), Seq(Piece.Calls(Seq(ToolCall("save", args)))))
+          assertEquals(read(Map("save" -> spec), chunks), Seq(ResponseEvent.Calls(Seq(ToolCall("save", args)))))
       for bad <- Seq(parameter("one", "1.5"), parameter("one", "\"1\""), parameter("one", "null"), parameter("one", "x")) do
         assertEquals(state.step(bytes(call("save", bad))), None, clues(granite, bad))
   }
@@ -172,8 +172,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       assert(step(state, parts).exists(_.closed), wire)
       val args = ujson.Obj("maybe" -> expected, "size" -> -125, "text" -> "null")
       val events = read(schemas.updated("ordinary", spec), parts, stream = true, loose = Set("ordinary"))
-      assertEquals(events.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), args: ujson.Value)
+      assertEquals(events.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(events.collect { case ResponseEvent.Arguments(s) => s }.mkString), args: ujson.Value)
     assert(state.step(bytes(call("ordinary"))).exists(_.closed))
     assertEquals(state.step(bytes(call("finder", parameter("id", "-1.25e2")))), None)
   }
@@ -183,8 +183,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       "level":{"type":["string","null"],"enum":["None","Low"]},"digit":{"type":["string","integer"],"enum":["1","2"]}}}""")
     def arguments(body: String, loose: Set[String]): Seq[ujson.Value] =
       val wire = bytes(call("save", body)).grouped(1).toVector
-      val whole = read(Map("save" -> spec), wire, loose = loose).collect { case Piece.Calls(calls) => calls.map(_.arguments) }.flatten
-      whole :+ ujson.read(read(Map("save" -> spec), wire, stream = true, loose = loose).collect { case Piece.Arguments(s) => s }.mkString)
+      val whole = read(Map("save" -> spec), wire, loose = loose).collect { case ResponseEvent.Calls(calls) => calls.map(_.arguments) }.flatten
+      whole :+ ujson.read(read(Map("save" -> spec), wire, stream = true, loose = loose).collect { case ResponseEvent.Arguments(s) => s }.mkString)
     val absent = Seq("null", "None").map(word => parameter("units", word) -> ujson.Obj("units" -> ujson.Null))
     val constants = (parameter("units", "celsius") + parameter("level", "None") + parameter("digit", "1")) ->
       ujson.Obj("units" -> "celsius", "level" -> "None", "digit" -> "1")
@@ -203,7 +203,7 @@ class CoderToolGrammarSuite extends munit.FunSuite:
     for body <- Seq(s"<parameter=city>$text</parameter>", s"<parameter=city>\r\n$text\r\n</parameter>") do
       val chunks = bytes(body + "</function>\n</tool_call>").grouped(1).toVector
       assert(step(state, chunks).exists(_.closed))
-      assertEquals(read(Map("find" -> spec), chunks, opening), Seq(Piece.Calls(Seq(ToolCall("find", ujson.Obj("city" -> text))))))
+      assertEquals(read(Map("find" -> spec), chunks, opening), Seq(ResponseEvent.Calls(Seq(ToolCall("find", ujson.Obj("city" -> text))))))
     assertEquals(state.step(bytes(parameter("city", "abc") + "</function>\n</tool_call>")), None)
     val raw = start(Some("find")).step(bytes("<parameter=city>\n")).get
     for broken <- Seq(Seq(0xc0, 0xaf), Seq(0xed, 0xa0, 0x80), Seq(0xf4, 0x90, 0x80, 0x80), Seq(0xf0, 0x9f, 0x3c)) do
@@ -219,7 +219,7 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       val wire = call(name, parameter(key, "東京"))
       for chunks <- splits(wire) do
         assert(step(state, chunks).exists(_.closed))
-        assertEquals(read(names, chunks), Seq(Piece.Calls(Seq(ToolCall(name, ujson.Obj(key -> "東京"))))))
+        assertEquals(read(names, chunks), Seq(ResponseEvent.Calls(Seq(ToolCall(name, ujson.Obj(key -> "東京"))))))
     assertEquals(state.step(bytes(call("検", parameter(key, "東京")))), None)
     assertEquals(state.step(bytes(call("検索", parameter("地方", "東京")))), None)
   }
@@ -232,8 +232,8 @@ class CoderToolGrammarSuite extends munit.FunSuite:
       // The schema lets a sampler write 21 digits at most; the reader keeps whatever it is given.
       assertEquals(step(start(), chunks).exists(_.closed), digits.length <= 22, digits)
       val events = read(schemas, chunks, stream = true)
-      assertEquals(events.last, Piece.CallEnd(true))
-      events.collect { case Piece.Arguments(s) => s }.mkString match
+      assertEquals(events.last, ResponseEvent.CallEnd(true))
+      events.collect { case ResponseEvent.Arguments(s) => s }.mkString match
         case integer(actual) => assertEquals(BigInt(actual), BigInt(digits))
         case other           => fail(s"expected integer argument, got $other")
   }

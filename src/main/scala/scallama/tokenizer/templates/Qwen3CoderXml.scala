@@ -104,27 +104,27 @@ object Qwen3CoderXml extends ToolSyntax:
       args: ujson.Obj, raw: StringBuilder, depth: Int, previous: List[ToolCall] = Nil,
   ):
     private def ordinaryGranite = granite && !constrained && !streaming
-    private def completed = Piece.Calls((ToolCall(name, args) :: previous).reverse)
+    private def completed = ResponseEvent.Calls((ToolCall(name, args) :: previous).reverse)
 
     private def next(p: Phase, fn: String = name, spec: ujson.Value = schema, graniteValues: Boolean = granite): Cursor =
       Cursor(tools, streaming, constrained, graniteValues, p, fn, spec, args, raw, depth, previous)
-    private def piece(p: => Piece): Seq[Piece] = Option.when(streaming)(p).toSeq
+    private def piece(p: => ResponseEvent): Seq[ResponseEvent] = Option.when(streaming)(p).toSeq
 
-    def unfinished(pending: String): Seq[Piece] =
+    def unfinished(pending: String): Seq[ResponseEvent] =
       // After a tool result, Coder can emit the outer opener and then stop at once. In that
       // case no function or argument has started.
       if !ordinaryGranite && phase == Phase.Header && pending.isBlank then Nil
-      else if constrained || streaming && name.nonEmpty then Seq(Piece.CallEnd(false))
-      else Seq(Piece.Content(raw.result() + pending))
+      else if constrained || streaming && name.nonEmpty then Seq(ResponseEvent.CallEnd(false))
+      else Seq(ResponseEvent.Content(raw.result() + pending))
 
     /** None means more bytes are needed for this tag or value. */
-    def advance(input: StringBuilder): Option[(Option[Cursor], Seq[Piece])] =
+    def advance(input: StringBuilder): Option[(Option[Cursor], Seq[ResponseEvent])] =
       def take(n: Int): String =
         val s = input.substring(0, n)
         input.delete(0, n)
         if !streaming || name.isEmpty then raw ++= s
         s
-      def move(n: Int, dest: Cursor, events: Seq[Piece] = Nil) =
+      def move(n: Int, dest: Cursor, events: Seq[ResponseEvent] = Nil) =
         take(n)
         Some((Some(dest), events))
       def invalid = Option.when(input.indexOf(">") >= 0)((Some(next(Phase.Invalid)), Nil))
@@ -138,7 +138,7 @@ object Qwen3CoderXml extends ToolSyntax:
               else
                 val ordinary = granite && (ordinaryGranite || !spec.flatMap(field(_, "strict")).contains(ujson.True))
                 move(m.end, next(Phase.Member, fn, spec.flatMap(field(_, "parameters")).getOrElse(ujson.Obj()), ordinary),
-                  piece(Piece.CallStart(fn)) ++ piece(Piece.Arguments("{")))
+                  piece(ResponseEvent.CallStart(fn)) ++ piece(ResponseEvent.Arguments("{")))
             case None => invalid
         case Phase.Member =>
           parameter.findPrefixMatchOf(input) match
@@ -148,7 +148,7 @@ object Qwen3CoderXml extends ToolSyntax:
               else
                 val format = valueFormat(DeclaredTypes.of(schema, key), granite)
                 val prefix = (if args.obj.isEmpty then "" else ",") + ujson.Str(key).render() + ":" + (if format == ValueFormat.Text then "\"" else "")
-                move(m.end, next(Phase.Value(key, format, StringBuilder(), true)), piece(Piece.Arguments(prefix)))
+                move(m.end, next(Phase.Value(key, format, StringBuilder(), true)), piece(ResponseEvent.Arguments(prefix)))
             case None => functionEnd.findPrefixMatchOf(input) match
               case Some(m) => move(m.end, next(Phase.End))
               case None    => invalid
@@ -173,20 +173,20 @@ object Qwen3CoderXml extends ToolSyntax:
             val part = if at < 0 then body else if body.endsWith("\r\n") then body.dropRight(2) else body.stripSuffix("\n")
             text ++= part
             val isString = format == ValueFormat.Text
-            val bytes = if isString && part.nonEmpty then piece(Piece.Arguments(ujson.Str(part).render().drop(1).dropRight(1))) else Nil
+            val bytes = if isString && part.nonEmpty then piece(ResponseEvent.Arguments(ujson.Str(part).render().drop(1).dropRight(1))) else Nil
             if at < 0 then Some((Some(next(Phase.Value(key, format, text, false))), bytes))
             else
               take(endValue.length)
               BoundedJson.atDepth(depth - 1)(format.read(text.result(), preserveJson = constrained && streaming)) match
                 case Some(v) =>
                   args(key) = v.value
-                  Some((Some(next(Phase.Member)), bytes ++ piece(Piece.Arguments(if isString then "\"" else v.json))))
+                  Some((Some(next(Phase.Member)), bytes ++ piece(ResponseEvent.Arguments(if isString then "\"" else v.json))))
                 case None => Some((Some(next(Phase.Invalid)), bytes))
         case Phase.End =>
           callEnd.findPrefixMatchOf(input) match
             case Some(m) =>
               take(m.end)
-              Some((None, if streaming then Seq(Piece.Arguments("}"), Piece.CallEnd(true)) else Seq(completed)))
+              Some((None, if streaming then Seq(ResponseEvent.Arguments("}"), ResponseEvent.CallEnd(true)) else Seq(completed)))
             case None if ordinaryGranite && function.findPrefixMatchOf(input).isDefined =>
               // Ordinary Granite can enclose several function blocks in one pair of call tags.
               val header = Cursor(tools, streaming, constrained, granite, Phase.Header, "", ujson.Obj(), ujson.Obj(), raw, depth, ToolCall(name, args) :: previous)
@@ -208,6 +208,6 @@ object Qwen3CoderXml extends ToolSyntax:
     val input = StringBuilder(text + close)
     @tailrec def read(cursor: Cursor): Seq[ToolCall] = cursor.advance(input) match
       case Some((Some(next), _)) => read(next)
-      case Some((None, Seq(Piece.Calls(calls)))) if input.isEmpty => calls
+      case Some((None, Seq(ResponseEvent.Calls(calls)))) if input.isEmpty => calls
       case _ => Nil
     read(begin(tools, streaming = false, granite = granite))

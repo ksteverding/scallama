@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Closing, CpuQ8Kv, GrownKv, Heads, HostMemory, KvCacheType, KvLayout, KvLost, KvPages, KvPool, RotaryTurn, Rotation, Span}
+import scallama.backend.{Closing, CpuQ8Kv, GrownKv, Heads, HostMemory, KvCacheType, KvLayout, KvLost, KvPages, KvPool, ApplyRotation, Rotation, Span}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 import scallama.cuda.DenseWorkspace.aligned
 import java.lang.foreign.{Arena, MemorySegment}
@@ -32,7 +32,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     * may be launched early. Inside the pass an upload would be something other than a
     * launch, and no pass with an upload is launched early.
     */
-  def placesAhead(rows: Seq[(DevKv, Int)]): Unit = if rows.sizeIs > 1 && !exact then rowPlaces(rows): Unit
+  def uploadPlaces(rows: Seq[(DevKv, Int)]): Unit = if rows.sizeIs > 1 && !exact then rowPlaces(rows): Unit
 
   private val elem = if exact then 4L else 2L
 
@@ -51,7 +51,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   /** The work given to the device from now on sees every page coming into `cache`. */
   def settled(cache: DevKv): Unit = cache.layout.layers.indices.foreach(arrived(cache, _))
   private val joined = kernels.operand(DenseWorkspace.Operand.Joined)
-  // The rows of another backend's cache that `joined` holds a copy of (`HeldAttention`): which
+  // The rows of another backend's cache that `joined` holds a copy of (`HostAttention`): which
   // cache, where the copy is, and how many rows. Any other write into the block takes them away.
   private var lodged = Option.empty[(AnyRef, DevPtr, Int)]
 
@@ -59,18 +59,18 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
     * rows that another backend's cache holds. Also how many rows of `of` an earlier call
     * left in it.
     */
-  def lodging(of: AnyRef, planeBytes: Long): CacheStorage.Lodging =
+  def rowCopy(of: AnyRef, planeBytes: Long): CacheStorage.RowCopy =
     val before = lodged
     val (keys, values) = workspace(planeBytes)
-    CacheStorage.Lodging(keys, values, before.collect { case (`of`, `keys`, rows) => rows }.getOrElse(0))
+    CacheStorage.RowCopy(keys, values, before.collect { case (`of`, `keys`, rows) => rows }.getOrElse(0))
 
   /** The block at `at` holds the first `rows` rows of `of` from now on. */
   def lodge(of: AnyRef, at: DevPtr, rows: Int): Unit = lodged = Some((of, at, rows))
 
-  /** Space for `bytes` of rows on their way into `lodging`, in the block that pages are
+  /** Space for `bytes` of rows on their way into `rowCopy`, in the block that pages are
     * gathered from. Nothing there is kept from one call to the next.
     */
-  def landing(bytes: Long): DevPtr = rawPages(bytes)
+  def rowStaging(bytes: Long): DevPtr = rawPages(bytes)
   private val rawPages = kernels.operand(DenseWorkspace.Operand.RawPages)
   val gatheredRows = new java.util.concurrent.atomic.LongAdder
   val directRows   = new java.util.concurrent.atomic.LongAdder
@@ -266,11 +266,11 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         driver.upload(at + (bytes - ahead), host.asSlice(0, ahead))
     }
 
-  /** Rotates keys on the host (`Backend.turnKv`): the rows are few, at the start of a
+  /** Rotates keys on the host (`Backend.rotateKv`): the rows are few, at the start of a
     * sequence. The 8-bit cache's keys are read as scale times code, rotated and packed
     * again the way the CPU packs them (`CpuQ8Kv`), which rounds them once more.
     */
-  def turn(cache: DevKv, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
+  def rotateKeys(cache: DevKv, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
     import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
     val width = kvHeads * headDim
     require(cache.paging.isEmpty && width == cache.layout.layers(layer).width, "keys of a plain cache in the layer's width are turned")
@@ -283,7 +283,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
         if q8 then CpuQ8Kv.floats(host.toArray(ValueLayout.JAVA_BYTE), 0, rows, width)
         else if exact then host.toArray(ValueLayout.JAVA_FLOAT)
         else host.toArray(ValueLayout.JAVA_SHORT).map(java.lang.Float.float16ToFloat)
-      RotaryTurn(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by, packed = q8)
+      ApplyRotation(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by, packed = q8)
       host.copyFrom(
         if q8 then MemorySegment.ofArray(CpuQ8Kv.packed(keys, rows, width))
         else if exact then MemorySegment.ofArray(keys)
@@ -450,7 +450,7 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
       val elems = count.toLong * l.width
       for (rows, cached) <- Seq(k.ptr -> keys, v.ptr -> values) do
         if q8 then kernels.storeQ8(rows.floats(from), cached, l.width, count)
-        else if exact then driver.copy(cached, rows.floats(from), elems * elem)
+        else if exact then kernels.copyFloats.launch(Kernels.blocks(elems, 256), 1, 256)(rows.floats(from), cached, elems)
         else kernels.convert(kernels.toHalf, rows.floats(from), cached, elems)
     }
 
@@ -614,8 +614,8 @@ private object CacheStorage:
     */
   def workspaceBytes(planeBytes: Long): Long = bucket(Math.multiplyExact(2L, aligned(planeBytes)))
 
-  /** The planes of a copy of rows held elsewhere (`lodging`), and how many rows it holds. */
-  final case class Lodging(keys: DevPtr, values: DevPtr, rows: Int)
+  /** The planes of a copy of rows held elsewhere (`rowCopy`), and how many rows it holds. */
+  final case class RowCopy(keys: DevPtr, values: DevPtr, rows: Int)
 
   /** The block that a ring that has wrapped around is copied into, with both planes of everything it holds. */
   def ringBytes(capacity: Int, rowBytes: Long): Long =

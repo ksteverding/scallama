@@ -123,6 +123,14 @@ class ChosenHeadsSuite extends munit.FunSuite:
     for slices <- Seq(1, 32) do compare(heads = 16, kvHeads = 2, headDim = 256, rows = 5, pos0 = 700, most = 128, block = 4, slices = slices)
   }
 
+  test("Flash Next's twelve queries per key head agree with the CPU across the 512-block limit") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    assert(CudaStreams.sharesKeys(24, 2, 256))
+    // At 2,051 tokens all 512 full blocks fit. Token 2,052 completes the 513th.
+    for slices <- Seq(1, 32) do
+      compare(heads = 24, kvHeads = 2, headDim = 256, rows = 3, pos0 = 2050, most = 512, block = 4, slices = slices, processor = true)
+  }
+
   test("the whole of every tile is scored at every shared head width, against the plain kernel and the processor") {
     assume(Fixtures.hasCuda, "needs CUDA")
     // Eight query heads on one key head, sixteen chosen blocks of four at 64 positions: a tile

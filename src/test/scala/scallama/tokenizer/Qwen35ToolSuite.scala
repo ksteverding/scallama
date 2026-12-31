@@ -25,11 +25,11 @@ class Qwen35ToolSuite extends munit.FunSuite:
   private val wire = "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n<parameter=days>\n3\n</parameter>\n</function>\n</tool_call>"
   private val expected = ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))
 
-  private def read(template: ChatTemplate, chunks: Seq[String], thinking: Boolean = false): Seq[Piece] =
+  private def read(template: ChatTemplate, chunks: Seq[String], thinking: Boolean = false): Seq[ResponseEvent] =
     val reader = ResponseReader(template, thinking, Seq(tool))
     chunks.flatMap(reader.feed) ++ reader.finish()
 
-  private def calls(pieces: Seq[Piece]): Seq[ToolCall] = pieces.collect { case Piece.Calls(cs) => cs }.flatten
+  private def calls(pieces: Seq[ResponseEvent]): Seq[ToolCall] = pieces.collect { case ResponseEvent.Calls(cs) => cs }.flatten
 
   test("a model whose template writes XML calls reads them, whole or in single characters") {
     val template = selected(signature)
@@ -40,14 +40,14 @@ class Qwen35ToolSuite extends munit.FunSuite:
   test("a call after reasoning and after prose is read, and the prose and the reasoning stay") {
     val pieces = read(thinking, Seq("need the tool</think>\n\nLet me look.\n\n" + wire), thinking = true)
     assertEquals(calls(pieces), Seq(expected))
-    assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString, "need the tool")
-    assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString.trim, "Let me look.")
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString, "need the tool")
+    assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString.trim, "Let me look.")
   }
 
   test("a model that opens its own reasoning block reasons, then calls") {
     val pieces = read(selected("<function=fn> <parameter=arg>"), Seq("<think>\nneed the tool\n</think>\n\n" + wire), thinking = true)
     assertEquals(calls(pieces), Seq(expected))
-    assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString.trim, "need the tool")
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString.trim, "need the tool")
   }
 
   test("a JSON call is not one of this family") {
@@ -91,8 +91,8 @@ class Qwen35ToolSuite extends munit.FunSuite:
         assertEquals(ids.toList, turn ++ suffix, s"think=$think")
         val reader = encoder.reader(prompt)
         val pieces = reader.feed(if think then "17 times 20 is 340.</think>391" else "391") ++ reader.finish()
-        assertEquals(pieces.collect { case Piece.Reasoning(text) => text }.mkString, if think then "17 times 20 is 340." else "")
-        assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, "391")
+        assertEquals(pieces.collect { case ResponseEvent.Reasoning(text) => text }.mkString, if think then "17 times 20 is 340." else "")
+        assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, "391")
     }
 
   private val jinjaTool = """{"type": "function", "function": {"name": "get_weather", "description": "Weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}, "days": {"type": "integer"}, "tags": {"type": "array", "items": {"type": "string"}}}, "required": ["city"]}}}"""

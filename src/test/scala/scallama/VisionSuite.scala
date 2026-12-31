@@ -119,8 +119,8 @@ class VisionSuite extends munit.FunSuite:
   }
 
   test("runs of equal neighbours") {
-    import scallama.{chained, runs, Stretch}
-    assertEquals(IndexedSeq("a", "a", "b", "a").runs, List(Stretch("a", 0, 2), Stretch("b", 2, 3), Stretch("a", 3, 4)))
+    import scallama.{chained, runs, Run}
+    assertEquals(IndexedSeq("a", "a", "b", "a").runs, List(Run("a", 0, 2), Run("b", 2, 3), Run("a", 3, 4)))
     assertEquals(IndexedSeq.empty[Int].runs, Nil)
     // Neighbours that follow one another become one, however long the chain is.
     def chain(xs: Seq[(Int, Int)]) = xs.chained((before, after) => before(1) == after(0))((whole, next) => (whole(0), next(1)))

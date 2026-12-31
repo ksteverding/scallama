@@ -331,7 +331,7 @@ abstract class KvOutTests(format: KvCacheType) extends munit.FunSuite:
         val q = backend.alloc(queries.length)
         backend.write(q, queries, queries.length)
         out.score(q, 0, 0, 5, heads, kvHeads, headDim, 0.35f)
-        val expected = KvOut.shares(queries, 5, heads, kvHeads, headDim, 0.35f, fingerprints)
+        val expected = KvOut.pageScores(queries, 5, heads, kvHeads, headDim, 0.35f, fingerprints)
         val scores = out.scored(0).getOrElse(fail("layer 0 was scored"))
         assertEquals(scores.length, expected.length)
         close(scores.toList, expected.toList, 1e-4f)

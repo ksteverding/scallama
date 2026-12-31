@@ -70,6 +70,9 @@ object Input:
   extension (input: Input)
     def isToken: Boolean = input >= 0
 
+    /** The token's id, or a negative number that names the row of a source. */
+    private[scallama] def number: Int = input
+
     /** Passes the input to one of two functions: the token id, or the source and the row. */
     inline def fold[A](inline token: Int => A)(inline row: (SourceId, Int) => A): A =
       if input >= 0 then token(input)

@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt}
 import scallama.sampling.JsonGrammar
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, ToolChoice}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader, SampledText, ToolChoice}
 import scala.collection.mutable.ArrayBuffer
 
 class ToolStreamSuite extends munit.FunSuite:
@@ -92,12 +92,12 @@ class ToolStreamSuite extends munit.FunSuite:
     assertEquals(choice("finish_reason").str, "tool_calls")
     assertEquals(ujson.read(choice("message")("tool_calls")(0)("function")("arguments").str), ujson.read(args))
     val buffered = ResponseReader(ChatTemplate.Qwen3, false, tools)
-    val calls = (buffered.feed(wire) ++ buffered.finish()).collect { case Piece.Calls(found) => found }.flatten
+    val calls = (buffered.feed(wire) ++ buffered.finish()).collect { case ResponseEvent.Calls(found) => found }.flatten
     assertEquals(calls.map(call => call.name -> call.arguments), Seq("lookup" -> ujson.read(args)))
   }
 
   test("the native reader keeps the request depth when a call closes outside its request thread") {
-    import scallama.tokenizer.Piece
+    import scallama.tokenizer.ResponseEvent
     val limits = scallama.ServingLimits.resolve().copy(jsonDepth = 3)
     def read(streaming: Boolean, value: String) =
       val reader = scallama.Preparation.during(limits, 0) {
@@ -106,9 +106,9 @@ class ToolStreamSuite extends munit.FunSuite:
       }
       val call = s"""<tool_call>{"name":"lookup","arguments":{"x":$value}}</tool_call>"""
       reader.feed(call) ++ reader.finish()
-    assert(read(false, "[]").exists { case Piece.Calls(_) => true; case _ => false })
-    assert(!read(false, "[[[]]]").exists { case Piece.Calls(_) => true; case _ => false })
-    assert(read(true, "[[[]]]").contains(Piece.CallEnd(false)))
+    assert(read(false, "[]").exists { case ResponseEvent.Calls(_) => true; case _ => false })
+    assert(!read(false, "[[[]]]").exists { case ResponseEvent.Calls(_) => true; case _ => false })
+    assert(read(true, "[[[]]]").contains(ResponseEvent.CallEnd(false)))
   }
 
   test("Qwen reasoning, content and adjacent calls survive any chunk boundary, including marker text inside arguments") {

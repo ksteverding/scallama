@@ -8,7 +8,7 @@ import scallama.loop
   * once the call has carried its batch into it; and by how much each token chose its
   * experts (`Inkling2Ffn.clearance`).
   */
-final case class Visit(
+final case class LayerCall(
     cur: IndexedSeq[Array[Float]],
     blocks: Vector[IndexedSeq[Array[Float]]],
     state: SlotState,
@@ -38,7 +38,7 @@ object Inkling2Visit:
       positions: IndexedSeq[Int],
       state: SlotState,
       messages: Option[IndexedSeq[Array[Array[Float]]]],
-  ): Visit =
+  ): LayerCall =
     val layer = w.layers(phys)
     val swa   = c.isSwa(phys)
     val loop  = messages.map(_ => w.loop(phys - c.coreStart))
@@ -67,7 +67,7 @@ object Inkling2Visit:
     val moe            = fed.map(Inkling2Ffn.experts(c, layer, _))
     val (ffn, history) = Inkling2Ffn.postConv(c, layer, moe, st1.history)
     val out            = ffnInp.indices.map(t => add(ffnInp(t), ffn(t)))
-    Visit(out, newBlocks, st1.copy(history = history), fed.map(Inkling2Ffn.clearance(c, layer, _)))
+    LayerCall(out, newBlocks, st1.copy(history = history), fed.map(Inkling2Ffn.clearance(c, layer, _)))
 
   /** The three attention inputs of one token. They come from a mix over the blocks and the
     * layer's input, the controller that a looped core call runs on each mixed row, and the

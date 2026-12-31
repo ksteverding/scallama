@@ -79,7 +79,7 @@ Import boundaries enforced by `RulesSuite`:
   would hold just one more token. A dense model split between card and processor reserves the
   whole context at once. With `--kv-cache auto`, 8-bit KV is chosen when all head widths have
   fast kernels (`Q8FastHeads`) and FP16 has no room for the context that was asked for or, where
-  the engine chooses the context, for 8,192 positions a slot (`KvWanted.NativeFloor`).
+  the engine chooses the context, for 8,192 positions a slot (`KvFormatNeeds.NativeFloor`).
   `--stable-batching`, a named draft, Inkling 2 and NemoChonk keep FP16, and `--exact` keeps FP32.
 - **Shared-prefix paged KV (`--prefix-sharing`).** Multi-slot text models share immutable
   64-token KV pages across slots (`KvPages`, `KvSlabs`, `PagePool`). On a driver shortage
@@ -135,21 +135,35 @@ Import boundaries enforced by `RulesSuite`:
   places a model as later starts do;
   `PowerLimit` and `Adaptive` react to throttling at run time.
 - **CUDA graph replay.** Steady decode steps are captured and replayed as CUDA graphs
-  (`Foresight`). Only top logits and sampled tokens come back per step. For recurrent layers,
-  `Recurrent.guarding` reserves space for a copy before recording begins. A step that runs
-  short can use that space until the graph launches. A miss restores the saved state before
-  the step runs again.
+  (`Foresight`). Models with recurrent matrices run directly. For short convolutions,
+  `Recurrent.guarding` reserves space before recording and copies the state just before
+  launch. A step can reclaim that space until launch. If the prediction misses or the
+  step needs that space after launch, the engine waits for the graph, restores the state
+  and runs the step once more directly. That step can use the space of the copy.
 - **Speculative decoding.** `--draft` models and Gemma 4 assistants draft bursts of adaptive
   length (`DraftLength`); prompt lookup proposes what followed the place in the request's own text
   that has the most in common with its end (`PromptLookup`). How much they have in common, and
   whether other such places went on differently, makes the class of a proposal, and each class has
-  a gate that learns what is kept and weighs it against measured passes (`LookupGate`).
+  a gate that learns what is kept and weighs it against measured passes (`LookupGate`). Beside a
+  prediction layer the two compete for each round (`Copying`).
   On CUDA, lookup drafts stay within the current capacity of a contiguous cache. Growing
   it through host memory could lose even the cache needed for the ordinary step.
+  With several slots, a `--draft` model drafts in the scheduler's passes (`DraftModel`). It reads every
+  sequence into one of its own: along with the prompt, and up to 32 rows at the start of a draft. It
+  compares the two histories to find where they part, so it needs nothing from the target's passes.
+  `DraftRound` checks proposals up to the first disagreement. Its decision distinguishes
+  accepted proposals, tokens taken from them and rows retained in the cache. A proposed
+  stop token can count as accepted without occupying a cache row. Qwen4 shifts the
+  prediction layer by the actual successor of each retained row. A single Gemma assistant
+  takes a bonus after a full match if there is room. A separate model on a resident
+  target carries the last scores into the next check instead.
 - **Going back in a model that remembers.** The state of linear attention and of a short
   convolution cannot be wound back, so a pass that checks proposals for one sequence leaves two copies of it (`CheckStates`): after the
   pending token and half-way through the proposals. After a wrong proposal the sequence goes on from
   the copy before it, and tokens that were right beyond that are pending again (`Steps.checked`).
+  A split dense Qwen holds the processor layers' matrices and convolution history in
+  `HostStates`. The two devices save their parts after the same rows. Restoring a mark
+  or a row of a check restores both parts before the sequence reads another token.
   The proposals take only rows that the cache has, since growing it could take the memory of the copies.
   Such a pass computes each row as a step of its own (`StablePass.Check`), and with a partial
   expert pool each row counts as a step for what comes to the card (`Backend.expertPass`).
@@ -169,7 +183,7 @@ Import boundaries enforced by `RulesSuite`:
   that is the same for every question of its length (`Weights.multipliedAlike`). What is read of the state
   in earlier passes goes by the plan of any prompt. How much that is depends on the length of the first question
   too, so the scores behind one state can differ by rounding with the way it was read.
-- **Prediction layers.** The layer in a dense Qwen3.5 file (`PredictionLayer`) and Qwen4's
+- **Prediction layers.** The layer in a dense Qwen3.5 file and in Lightning's (`PredictionLayer`) and Qwen4's
   (`NextToken`) share their graph (`PredictionBlock`). The first drafts in the scheduler's passes
   like a Gemma 4 assistant (`Drafting` over `Proposer`), for a sequence that has a pass alone: the
   state of linear attention cannot be wound back, so the pass leaves a copy after each row that may be
@@ -209,7 +223,7 @@ the scores, decayed at each choice, rank the pages (`PageWorth`). Before attenti
 pages worth most swap back into the slots of pool pages worth least: a prompt pass swaps
 before it attends, decode swaps asynchronously between steps on a side stream. Past the
 model's trained length, expired pages are dropped and the prompt start's keys are rotated
-forward (`Backend.turnKv`). `--at-context-end forget` drops old rows with no pool.
+forward (`Backend.rotateKv`). `--at-context-end forget` drops old rows with no pool.
 
 ## Parked conversations
 
@@ -306,7 +320,7 @@ What holds:
   54 ms so, against 206 ms with each copy waited for.
 - **Its memory is taken ahead.** A conversation has some hundred pages or more, and pinning one took
   0.7 to 1.4 ms on two hosts, in which the driver does nothing else. So once every slot holds a
-  conversation, a thread takes as many pages as those will need (`PinnedAhead`), for a fifth of the time of
+  conversation, a thread takes as many pages as those will need (`PinnedPrefetch`), for a fifth of the time of
   passes that only read prompts and a twentieth beside answers. It takes them in blocks of 8 MiB: on
   an RTX 4080 host 1 GiB took 0.65 s in blocks of 16 MiB and 1.03 to 1.12 s page by page. Where
   enough was taken ahead, the request that gets a slot waits for the copies alone.
@@ -324,6 +338,36 @@ What holds:
 
 Qwen4's prediction layer is not parked: after a return with one slot the answer is right, and not
 drafted.
+
+## Muse Glimmer and DFlash2
+
+A `dflash` GGUF needs a target. Several kinds of drafts share that architecture
+name. `DFlashConfig` reads Muse Glimmer 1.5's DFlash2 configuration and checks the
+target's width, context, layer numbers and vocabulary. The two files name different
+pre-tokenizers. Only the target splits text, and the token at each index must agree.
+The GGUF lists layer inputs 2, 14, 26, 38 and 50. These are the outputs of layers
+1, 13, 25, 37 and 49 in [Meta's configuration](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4-assistant/blob/1966a87abdb368b106ae19d1382667ecf6d0b928/config.json).
+
+`DFlashWeights` checks every tensor before the first upload. The draft borrows the
+target's embedding and output matrices. The two selector tables stay in the mapped
+draft file because one decision reads just the predecessor and the top candidates.
+The [published pair](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa)
+has Q4_K, BF16 and F32 tensors. The small models in `DFlashReaderSuite` use F32.
+
+`DFlashDrafter` is a `Proposer`: it drafts in the scheduler's passes for any number of requests
+(`Drafting`). A pass shows it the residual stream after each layer that it reads (`LayerReader`). The
+input projection multiplies the layers side by side, so its columns are cut by layer and the products
+added up during the pass (`TappedRows`): one row of the model's width is kept for a row of the pass, not
+five. After the pass, `follow` appends the rows that stayed to a ring of keys and values of their
+sequence. A draft reads the pending token and 15 masks as one block that sees all of itself
+(`DFlashBlock`), and `DFlashSelector` picks a token for each mask from left to right among the 16
+likeliest. A block costs the same whatever is taken of it. So `DraftLength` times a few lengths up to
+the longest and takes the one that promises most. The share kept at a position also counts for the
+positions behind it that no draft has reached yet, and the last twenty or so checks decide, so a short
+answer that is easy to guess gets long drafts too. A text that is hard to guess ends the drafts, and
+then no check would show when it turns easy, so what the checks said is forgotten with time. A sequence
+whose pass was not shown, or that continues with rows no pass read, begins a new history. That costs
+proposals that are right less often, never an answer.
 
 ## Bidirectional text encoders
 
@@ -376,7 +420,7 @@ against the current placement ([tuning](tuning.md#batches-with-a-partial-expert-
   together, by the measured times and by how long the shares have lately taken: a slow
   processor or a fast link moves experts to the card, without a setting.
 - **Misses of a prompt pass.** A missed expert enters a resident slot when its expected future
-  uses pay for the upload (`ExpertHeat.admit`); other misses are staged on the GPU or run on the
+  uses pay for the upload (`ExpertUses.admit`); other misses are staged on the GPU or run on the
   processor, whichever costs less (`ExpertSplit`). While the card computes a layer, the link
   already brings the experts that the next one lacks, the most used first, as far as the stage
   has room (`ExpertStage`). When the next layer's choices are known, only what is still missing
@@ -518,6 +562,11 @@ launcher starts the command once more with the heap the plan needs, at most thre
 the available host memory with the mapped processor weights counted, unless `SCALLAMA_HEAP`
 sets the limit or the command has already restarted. Under automatic device Q8 the host cache
 is native where that fits the heap at hand, else 8-bit; a restart asks for the 8-bit size.
+
+For split linear attention, `DenseRecurrent` counts the live state and marks for every
+slot on each device. A prediction layer adds two shared checkpoints, its weights, its
+ring and its working buffers. A separate draft has one cache per slot. The two models
+run in turn, so the larger workspace for each operand suffices (`DenseWorkspace`).
 
 ## The processor's vector module
 

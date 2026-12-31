@@ -26,6 +26,8 @@ sealed trait PullFailure:
       val example = Seq("Q4", "Q5", "Q6", "Q8").flatMap(size => there.find(_.startsWith(size))).headOption.orElse(there.headOption)
       example.fold(s"${name.repository} on Hugging Face has $missing: name one of those its page lists (${name.page}), as in scallama pull $base:Q8_0.")(first =>
         s"${name.repository} on Hugging Face has $missing. It has ${there.mkString(", ")}: name one, as in scallama pull $base:$first.")
+    case InvalidParts(name, why) => s"${name.ref} could not be pulled. $why."
+    case BadHeader(why) => s"The files do not form a split GGUF. $why."
     case InParts(name) =>
       s"${name.ref} is split into several files, which Hugging Face does not give out to a pull. Download all of its parts from ${name.page} into one folder, then give the first: scallama run FOLDER/…-00001-of-0000N.gguf."
     case Refused(name, said) => s"Hugging Face does not give ${name.repository} out as a model, and says: \"$said\""
@@ -78,6 +80,8 @@ object PullFailure:
 
   /** The quantization asked for is a split GGUF, or the repository has no other quantization. */
   case class InParts(name: PullName) extends PullFailure
+  case class InvalidParts(name: PullName, why: String) extends PullFailure
+  case class BadHeader(why: String) extends PullFailure
 
   /** Hugging Face does not give the repository out as a model, in its own words. */
   case class Refused(name: PullName, said: String) extends PullFailure

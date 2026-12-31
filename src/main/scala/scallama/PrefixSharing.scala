@@ -31,7 +31,7 @@ private[scallama] object PrefixSharing:
   private[scallama] def forLayout(options: EngineOptions, layoutUnmet: => Seq[String], pairs: => Boolean): PrefixSharing =
     def blockers =
       Option.when(options.draftModel.nonEmpty)("a draft model").toSeq ++
-        Option.when(options.assistantModel.nonEmpty)("a decoder requested with --assistant") ++
+        Option.when(options.assistantModel.nonEmpty)("a decoder requested with --draft") ++
         layoutUnmet
     val unmet = options.prefixSharing match
       case Some(false) => Nil

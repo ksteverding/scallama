@@ -28,7 +28,7 @@ class WindowAheadSuite extends munit.FunSuite:
     val rows = positions.zipWithIndex.map { (at, pass) =>
       val offsets = caches.indices.map(i => if i == 0 || at < 8 then at else at - 5)
       val before = b.foreseenPasses.get
-      val history = b.foreseen("rings", caches.zip(offsets), () => ()) {
+      val history = b.launchEarly("rings", caches.zip(offsets), () => ()) {
         write(pass)
         val sequences = caches.indices.map(i => b.Sequence(caches(i), Span(i, 1, offsets(i)), None))
         for layer <- windows.indices do

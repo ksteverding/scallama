@@ -11,15 +11,17 @@ import Kernels.{blocks, DeltaLanes, MaxGridY, Warp}
 private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Kernels):
   import Recurrent.*
 
-  private val mixedRows    = memory.scratch(replace = true) // queries, keys and values after the convolution
-  private val chunkScratch = memory.scratch(replace = true) // chunked WY workspace (W, U, A, decays), capped at ChunkBudgetBytes
+  import DenseWorkspace.Operand.*
+  private val mixedRows    = kernels.operand(DeltaMix, replace = true) // queries, keys and values after the convolution
+  private val chunkScratch = kernels.operand(DeltaChunks, replace = true) // chunked WY workspace (W, U, A, decays), capped at ChunkBudgetBytes
   private val snapshot     = memory.scratch(replace = true)
   // Reserve before recording the first step. A memory shortage can take the space back
   // until launch (freeing it cancels the prediction), or after a miss was undone.
-  memory.onShortageFirst(() => snapshot.capacity > 0 && !driver.launchedAhead && { snapshot.discard(); true })
-  private val allRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
+  memory.onShortageFirst(() => snapshot.capacity > 0 && driver.reclaimSnapshot() && { snapshot.discard(); true })
+  private val allRowsRoom = kernels.workspace.fold[DeviceMemory#Scratch](memory.scratch(cached = true))(_(DeltaRows))
+  private val allRows = DeviceRows[Run](driver, allRowsRoom, 4)
   // A mixed pass uses both tables at every recurrent layer.
-  private val shortRows = DeviceRows[Run](driver, memory.scratch(cached = true), 4)
+  private val shortRows = DeviceRows[Run](driver, kernels.workspace.fold[DeviceMemory#Scratch](memory.scratch(cached = true))(_(DeltaShort)), 4)
   private lazy val nemo = NemoDelta(kernels, memory)
   private lazy val mambaRule = CudaMamba(kernels)
 
@@ -27,7 +29,9 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   /** Reserves device scratch outside `Foresight.begin` to snapshot `states` right before a graph
     * is launched early, before the host reaches it. It restores them bit-for-bit if a predicted
-    * pass ever misses.
+    * pass ever misses. The copy takes no memory that is lent to experts. Where the model's layers
+    * read the table of the rows, it is written here too, because an upload within the pass would
+    * end the recording.
     */
   def guarding(states: Seq[State]): Option[(() => Unit, () => Unit)] =
     val parts = states.flatMap(s => Seq(s.maps -> s.layers * s.mapBytes, s.inputs -> s.layers * s.inputBytes, s.history -> s.historyBytes).filter(_._2 > 0L))
@@ -35,7 +39,8 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
     else
       val offsets = parts.scanLeft(0L)(_ + _._2)
       try
-        val base = memory.sparing(snapshot(offsets.last))
+        if allRowsRoom.capacity > 0 then table(states.zipWithIndex.map((state, row) => Run(state, row, 1, causal = true))): Unit
+        val base = memory.keepingLent(memory.sparing(snapshot(offsets.last)))
         val pairs = parts.zip(offsets).map { case ((live, bytes), off) => (live, base + off, bytes) }
         val save    = () => pairs.foreach { (live, backup, bytes) => driver.copyAsyncRaw(backup, live, bytes) }
         val restore = () => pairs.foreach { (live, backup, bytes) => driver.copy(live, backup, bytes) }
@@ -186,6 +191,7 @@ private final class Recurrent(driver: Driver, memory: DeviceMemory, kernels: Ker
         }
         advance(done, run.n)
     else if runs.nonEmpty then
+      require(shape.decayMin == 0f, "single-update delta rule does not support a decay floor")
       import shape.*
       val groups    = batches(runs, usesMemory = true)
       val last      = runs.last
@@ -249,7 +255,7 @@ private object Recurrent:
   inline val ChunkHeadDim = 128
   /** Bytes of two arrays of floats, three more floats and a length in DeltaChunkDecay. */
   val ChunkDecayBytes = (2L * DeltaChunk + 4) * 4
-  private val ChunkBudgetBytes = 24L << 20
+  private[cuda] val ChunkBudgetBytes = 24L << 20
 
   /** What the layers remember of a sequence. For each layer, layer after layer, it holds the
     * matrices of the value heads (`mapBytes`) and the last inputs of its convolution (`inputBytes`).

@@ -7,7 +7,7 @@ import scala.annotation.tailrec
 /** A Gemma 4 assistant that works next to its target. It starts from the target's final states
   * of the pass before, and it reads the keys and values of the target's sequences.
   *
-  * @param lanes the most sequences it drafts for at the same time (`burst`)
+  * @param lanes the most sequences it drafts for at the same time (`draftBatch`)
   */
 private[scallama] final class Assisting[M <: Transformer & Singleton](val model: M, file: GgufFile, paired: GemmaAssistantConfig, lanes: Int = 1) extends Proposer[M]:
   import model.backend
@@ -23,6 +23,9 @@ private[scallama] final class Assisting[M <: Transformer & Singleton](val model:
     backend.write(embeddings, host, tokens.length * dim)
     embeddings
 
+  // It reads keys and values of the target by position, and a Gemma 4 counts the rows of an image like tokens.
+  override def takesMedia: Boolean = true
+
   private def standing(session: model.Session) = graph.Standing(session.cache, session.position, session.cutAway)
 
   /** The assistant that works for one sequence only and drafts for it alone. */
@@ -37,7 +40,7 @@ private[scallama] final class Assisting[M <: Transformer & Singleton](val model:
     * again. A sequence ends early at the end of an answer and where a draft is not confident, and
     * the rows of the batch are not moved when that happens.
     */
-  def burst(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+  def draftBatch(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
     require(starts.length <= lanes, s"the assistant drafts for at most $lanes sequences in step")
     val at = starts.map(start => standing(start.session))
     @tailrec def go(left: Int, tokens: IndexedSeq[Int], live: Set[Int]): Unit =

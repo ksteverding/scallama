@@ -25,7 +25,7 @@ class PagedScoreSuite extends munit.FunSuite:
         val result = new Array[Float](dim)
         for pos <- 4 until positions do
           val before = b.foreseenPasses.get.launched
-          b.foreseen(pages, Seq(cache -> pos), () => ()) {
+          b.launchEarly(pages, Seq(cache -> pos), () => ()) {
             b.write(q, new Array[Float](dim), dim)
             b.attention(q, cache, 0, Span(0, 1, pos), 1, 1, dim, 1f, Int.MaxValue, out)
             b.read(out, 0, result)

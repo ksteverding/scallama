@@ -12,10 +12,10 @@ class GemmaToolReaderSuite extends munit.FunSuite:
   private def native(template: ChatTemplate = ChatTemplate.Gemma4, thinking: Boolean = false, prefill: String = "") =
     ResponseReader(template, thinking, tools, SampledText(prefill))
   private def feed(r: ResponseReader, chunks: Seq[String]) = chunks.flatMap(r.feed) ++ r.finish()
-  private def args(out: Seq[Piece]) = out.collect { case Piece.Arguments(text) => text }.mkString
-  private def content(out: Seq[Piece]) = out.collect { case Piece.Content(s) => s }.mkString
-  private def ends(out: Seq[Piece]) = out.collect { case Piece.CallEnd(ok) => ok }
-  private def starts(out: Seq[Piece]) = out.collect { case Piece.CallStart(name) => name }
+  private def args(out: Seq[ResponseEvent]) = out.collect { case ResponseEvent.Arguments(text) => text }.mkString
+  private def content(out: Seq[ResponseEvent]) = out.collect { case ResponseEvent.Content(s) => s }.mkString
+  private def ends(out: Seq[ResponseEvent]) = out.collect { case ResponseEvent.CallEnd(ok) => ok }
+  private def starts(out: Seq[ResponseEvent]) = out.collect { case ResponseEvent.CallStart(name) => name }
   private val big = "-" + "9" * 350
 
   test("every UTF-8 and UTF-16 split preserves literal tag text, quoted keys and exact JSON values") {
@@ -29,7 +29,7 @@ class GemmaToolReaderSuite extends munit.FunSuite:
       assertEquals(ends(out), Seq(true))
       assertEquals(args(out), expected)
       assertEquals(content(out), "")
-      assert(out.collect { case Piece.Arguments(s) => s }.forall(_.codePoints().noneMatch(cp => cp >= 0xd800 && cp <= 0xdfff)))
+      assert(out.collect { case ResponseEvent.Arguments(s) => s }.forall(_.codePoints().noneMatch(cp => cp >= 0xd800 && cp <= 0xdfff)))
     for at <- 0 to wire.length do check(Seq(wire.take(at), wire.drop(at)))
     check(wire.map(_.toString))
     val bytes = wire.getBytes(UTF_8)
@@ -71,21 +71,21 @@ class GemmaToolReaderSuite extends munit.FunSuite:
     val wire = open + "call:lookup{q:1}"
     for reader <- Seq(native(), native().streaming) do
       val out = feed(reader, Seq(wire))
-      assertEquals(out.collect { case Piece.Calls(found) => found }, Nil)
+      assertEquals(out.collect { case ResponseEvent.Calls(found) => found }, Nil)
       assertEquals(content(out), wire)
   }
 
   test("an ordinary Gemma call without the call: prefix is not a call") {
     val wire = open + "lookup{q:1}" + close
     val out = feed(native(), Seq(wire))
-    assertEquals(out.collect { case Piece.Calls(found) => found }, Nil)
+    assertEquals(out.collect { case ResponseEvent.Calls(found) => found }, Nil)
     assertEquals(content(out), wire)
   }
 
   test("an ordinary Gemma call with a missing comma is not a call") {
     val wire = open + "call:lookup{a:1 b:2}" + close
     val out = feed(native(), Seq(wire))
-    assertEquals(out.collect { case Piece.Calls(found) => found }, Nil)
+    assertEquals(out.collect { case ResponseEvent.Calls(found) => found }, Nil)
     assertEquals(content(out), wire)
   }
 
@@ -118,16 +118,16 @@ class GemmaToolReaderSuite extends munit.FunSuite:
     val xml = s"<tool_call><function=lookup><parameter=n>$big</parameter></function></tool_call>"
     val r = ResponseReader(ChatTemplate.Granite4, true, Seq(fn)).parallel
     val out = feed(r, ("think " + xml + "</think>\n" + xml).grouped(1).toVector)
-    assertEquals(out.collect { case Piece.Reasoning(s) => s }.mkString, "think " + xml)
+    assertEquals(out.collect { case ResponseEvent.Reasoning(s) => s }.mkString, "think " + xml)
     assertEquals(starts(out), Seq("lookup"))
     assertEquals(ends(out), Seq(true))
     assertEquals(args(out), s"""{"n":$big}""")
     val free = feed(native(ChatTemplate.Granite4).streaming,
       Seq("<tool_call><function=lookup><parameter=undeclared>42</parameter></function></tool_call>"))
-    assertEquals(free, Seq(Piece.Calls(Seq(ToolCall("lookup", ujson.Obj("undeclared" -> 42))))))
+    assertEquals(free, Seq(ResponseEvent.Calls(Seq(ToolCall("lookup", ujson.Obj("undeclared" -> 42))))))
     val gemma = open + "call:next{}" + close
     val thoughts = feed(native(thinking = true).parallel, ("<|channel>thought\n" + gemma + "<channel|>" + gemma).grouped(1).toVector)
-    assertEquals(thoughts.collect { case Piece.Reasoning(s) => s }.mkString, gemma)
+    assertEquals(thoughts.collect { case ResponseEvent.Reasoning(s) => s }.mkString, gemma)
     assertEquals(starts(thoughts), Seq("next"))
   }
 
@@ -208,13 +208,13 @@ class GemmaToolReaderSuite extends munit.FunSuite:
       for (kind, made) <- Seq[(String, ResponseReader)](("whole", reader), ("streaming", reader.streaming),
           ("automatic", reader.automatic), ("parallel", reader.parallel)) do
         val text = made.feed(SampledText("Say " + wire + " to call.")) ++ made.finish()
-        assertEquals(text.collect { case c: Piece.Calls => c }, Nil, s"$format $kind")
+        assertEquals(text.collect { case c: ResponseEvent.Calls => c }, Nil, s"$format $kind")
         assertEquals(starts(text), Nil, s"$format $kind")
         assertEquals(content(text), "Say " + wire + " to call.", s"$format $kind")
       for (kind, made) <- Seq[(String, ResponseReader)](("whole", reader), ("streaming", reader.streaming),
           ("automatic", reader.automatic), ("parallel", reader.parallel)) do
         val sampled = made.feed(spans(wire, Map(opener -> ids(opener), closer -> ids(closer)))) ++ made.finish()
-        val names = sampled.collect { case Piece.Calls(found) => found.map(_.name) }.flatten ++ starts(sampled)
+        val names = sampled.collect { case ResponseEvent.Calls(found) => found.map(_.name) }.flatten ++ starts(sampled)
         assertEquals(names, Seq("lookup"), s"$format $kind")
         assertEquals(content(sampled), "", s"$format $kind")
   }
@@ -236,11 +236,11 @@ class GemmaToolReaderSuite extends munit.FunSuite:
         val encoder = PromptEncoder("made up", tokenizer, Some(format), None, None, stableHistory = false, videoRoom = 0)
         val ask = Seq(Message(Role.User, "ask"))
         val text = encoder.reader(Prompt.Chat(ask, tools = tools))
-        assertEquals(starts(feed(text.parallel, Seq(wire))) ++ feed(text, Seq(wire)).collect { case Piece.Calls(c) => c.map(_.name) }.flatten,
+        assertEquals(starts(feed(text.parallel, Seq(wire))) ++ feed(text, Seq(wire)).collect { case ResponseEvent.Calls(c) => c.map(_.name) }.flatten,
           Nil, s"$format")
         val marks = Map(opener -> tokenizer.specialToken(opener).get, closer -> tokenizer.specialToken(closer).get)
         val sampled = encoder.reader(Prompt.Chat(ask, tools = tools))
-        assertEquals((sampled.feed(spans(wire, marks)) ++ sampled.finish()).collect { case Piece.Calls(c) => c.map(_.name) }.flatten,
+        assertEquals((sampled.feed(spans(wire, marks)) ++ sampled.finish()).collect { case ResponseEvent.Calls(c) => c.map(_.name) }.flatten,
           Seq("lookup"), s"$format")
         // A demanded call is opened in the prompt: its marker is the engine's, not text.
         val demanded = encoder.reader(Prompt.Chat(ask, tools = tools, choice = ToolChoice.Function("lookup"))).parallel

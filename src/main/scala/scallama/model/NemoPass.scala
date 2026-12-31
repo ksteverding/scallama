@@ -28,6 +28,14 @@ private[model] final class NemoPass[B <: Backend & Singleton, S <: Layers[B]](va
   def read(n: Int): Array[Float] =
     backend.readArray(state, 0, n * size.width)
 
+  /** Combines the three streams of `count` rows from `first` onwards with the output read
+    * weights into `input`, without changing `state`. Used by the logit lens on intermediate layers.
+    */
+  private[model] def mixOutput(first: Int, count: Int): Buf =
+    require(count >= 1 && count <= batch && first >= 0 && first + count <= pass)
+    ops.read(state, first, count, dim, weights.head, input)
+    input
+
   def layer(l: Int, x: Buf, n: Int, part: stack.Batch)(afterMixer: => Unit): Unit =
     val first = part.first.getOrElse(0)
     val w = weights.layers(l)

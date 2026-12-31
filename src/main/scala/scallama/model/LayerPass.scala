@@ -1,8 +1,19 @@
 package scallama.model
 
-import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, HeldRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span}
+import scallama.EmbeddingCancellation
+import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, ForeignRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span, StablePass}
 import scallama.gguf.GgufFile
 import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/** Takes the rows of a pass as some of its layers leave them, for a draft that starts from the
+  * target's hidden states. It is called inside the pass. A backend can launch a pass ahead and
+  * repeat it (`Backend.launchEarly`), so a reader writes only buffers of its own, and all of them
+  * again in the next pass.
+  */
+private[scallama] trait LayerReader:
+  /** Layer `layer` has left the `rows` rows of the pass in `LayerPass.x`. */
+  def after(layer: Int, rows: Int): Unit
 
 /** Global layer numbers and sequence positions have the same meaning on both devices. The keys
   * and values of a staged layer leave the card for the processor's cache. A run of several rows
@@ -52,6 +63,15 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
   // Only the worker loading the model replaces these buffers. Every request reuses the final pair.
   private var residual = Residual(if atFirst == maxBatch then atFirst else placement.fold(atFirst)(_.residualRows.max(atFirst)), atFirst)
   def residualRows: Int = residual.rows
+
+  // Set at load and cleared when the draft gives its memory back, both by the thread that runs the passes.
+  private var reader = Option.empty[LayerReader]
+
+  /** Shows the layers of every pass to `to`. The layers that a split model has on the processor are not shown. */
+  def showLayers(to: Option[LayerReader]): Unit =
+    require(to.isEmpty || placement.isEmpty, "a draft can read the layers of a model that is whole on one device")
+    reader = to
+
   /** The most rows of a pass, which goes through each layer one batch after another. */
   def maxPass: Int = residual.maxPass
   def x: Buf = residual.buffer
@@ -95,10 +115,86 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
       }
 
   private val timing = placement.flatMap(_.timing)
-  private val prefix = placement.map(p => HostLayers(p))
   private val first = placement.fold(0)(_.count)
+  val hostStates = for p <- placement; size <- config.memory yield
+    require(p.stage.isEmpty, "layers with recurrent state must stay on the device that holds their state")
+    HostStates[backend.Memory](p.processor, config.recurrent.take(first).count(identity), size)
+  private val prefix = placement.map(p => HostLayers(p))
 
-  val checks = CheckStates[backend.type](backend, config)
+  def sessionCapacity(requested: Int): Int =
+    val limit = placement match
+      case Some(p) if p.residentPair => p.context
+      case _ => config.trainedContext
+    LongRope.sessionCapacity(config.longRope, positions, requested.min(limit))
+
+  def initialPositions(requested: Int): Int = placement match
+    case Some(p) if p.residentPair => p.context
+    case _ => requested
+
+  /** One cache decides which rows to remove. Only a resident pair has two private
+    * caches that can make exactly the same move. If either move or rotation fails,
+    * the caches may disagree and the scheduler must discard the session.
+    */
+  def rotation(session: Transformer#Session, requested: Boolean): Option[TurnFirst[backend.KvCache]] =
+    if !requested || !backend.cutsKv || !config.cutsRows then None
+    else placement match
+      case None => Some(stack.rotateFirst)
+      case Some(p) if p.residentPair && p.processor.cutsKv =>
+        Some(new TurnFirst[backend.KvCache]:
+          override def supportsPool: Boolean = false
+          @scala.annotation.nowarn("msg=Catching Throwable") // Moving or rotating keys can run out of heap after one range changed.
+          private def together(work: => Unit): Unit =
+            try work
+            catch case error: Throwable =>
+              session.damaged.set(true)
+              throw error
+
+          override def cut(device: Backend)(cache: device.KvCache, rows: Int, drop: Int, used: Int): Unit = together:
+            device.cutKv(cache, rows, drop, used)
+            p.processor.cutKv(session.host.get.cache, rows, drop, used)
+
+          def apply(cache: backend.KvCache, layout: KvLayout, rows: Int, by: Int, used: Int): Unit = together:
+            stack.rotateFirst(cache, layout, rows, by, used)
+            prefix.get.turnFirst(session.host.get.cache, rows, by, used))
+      case _ => None
+
+  /** A CPU allocation can fail or the caller can interrupt a pass after it
+    * reserved pages. Release both reservations before propagating the error.
+    */
+  def repairable(error: Throwable): Boolean = error match
+    case _: OutOfMemoryError | _: InterruptedException => placement.exists(_.residentPair)
+    case _ => NonFatal(error)
+
+  /** A verification can fail while copying the combined result, after the
+    * last pass committed. A cut pair starts over. An earlier chunk may
+    * already have reset it to a usable empty session.
+    */
+  def failedVerification(session: Transformer#Session, start: Int, chunked: Boolean): Unit =
+    val pair = placement.exists(_.residentPair)
+    if pair && session.cutAway > 0 then session.failedPass()
+    else if session.position > start then session.truncate(start): Unit
+    if chunked && session.position != start && !(pair && session.position == 0) then session.damaged.set(true)
+
+  def checkBatch(parts: Seq[(Transformer#Session, Array[Input])], outputs: LogitRows, scheduled: Boolean): Unit =
+    if placement.exists(_.residentPair) && !scheduled && parts.size > 1 then LayerSplit.checkBatch(parts)
+    else for i <- parts.indices if !outputs.reserved(i, scheduled) do parts(i)(0).overflow(parts(i)(1).length).foreach(throw _)
+
+  def placed[A](split: DensePlacement, parts: Seq[Transformer#Part], decode: Boolean)(run: => A): A =
+    // A direct request may already have removed rows. Check cancellation
+    // inside the pass's repair handler so it can restart both ranges.
+    if split.residentPair then EmbeddingCancellation.check()
+    // A direct batch can cut now that every sequence has its pages.
+    if split.residentPair && parts.size > 1 then
+      for part <- parts if !part.reserved && part.session.slides do
+        part.session.overflow(part.inputs.length).foreach(throw _)
+    val single = parts.size == 1 && parts.head.inputs.length == 1
+    def compute() = backend.expertPass(parts.forall(_.inputs.length == 1)) {
+      if decode || single then backend.stableDecode(run) else backend.stablePass(StablePass.Prefill)(run)
+    }
+    def timed() = if single then split.singleRow(compute()) else compute()
+    split.timing.fold(timed())(_.pass(parts.map(_.inputs.length).sum, parts.head.session.position)(timed()))
+
+  val checks = CheckStates[backend.type](backend, config)(hostStates)
 
   val whole = WholeText[B, stack.type](stack, config, maxBatch)
 
@@ -110,10 +206,16 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
 
   private final class HostLayers(p: DensePlacement):
     private val cpu = p.processor
-    private val weights = Weights[cpu.type](cpu, file, config, end = Some(p.count), positions = positions)
+    private val weights = Weights[cpu.type](cpu, file, config, end = Some(p.count), positions = positions, finalNorm = !p.residentPair)
     private val layers = Layers[cpu.type](weights, config, maxBatch)
     private val slice = new Array[Float](if atFirst > maxBatch then maxBatch * dim else 0)
-    private def placed(runs: Seq[Run]) = runs.map(r => layers.Run(r.host.get.cache, None, r.span, r.places))
+    private def placed(runs: Seq[Run]) = runs.map { r =>
+      val memory = hostStates.map(_.run(r.memory.get, r.after))
+      layers.Run(r.host.get.cache, memory, r.span, r.places)
+    }
+    def turnFirst(cache: CpuBackend.Kv, rows: Int, by: Int, used: Int): Unit =
+      layers.rotateFirst(cache, cache.layout, rows, by, used)
+
     private val packed = cpu.kvFormat == KvCacheType.Q8
 
     private lazy val whole = WholeText[cpu.type, layers.type](layers, config, maxBatch)
@@ -156,10 +258,10 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
             stack.attendOver(l, n, card.map(r => r.card -> rowsOf(walk, l, r)), Option.when(fixed)(runs.last.span), q, out)
           }
 
-    private def rowsOf(walk: AnyRef, l: Int, run: Run): HeldRows =
+    private def rowsOf(walk: AnyRef, l: Int, run: Run): ForeignRows =
       val state = run.host.get
       val cache = state.cache
-      HeldRows(HeldRows.Of(walk, l, state), cache.layout.layers(l).width, cache.layout.positions, packed,
+      ForeignRows(ForeignRows.Of(walk, l, state), cache.layout.layers(l).width, cache.layout.positions, packed,
         (first, count, keys, values) => DenseTiming(timing, "kv-copy")(CpuKvRows.copy(cache, l, first, count, keys, values)))
 
     /** The runs of a batch that attend on the card for layer `l`. The card has an attention
@@ -207,7 +309,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     // This write lets the device begin a pass that was launched early. The host builds the runs while it works.
     if placement.isEmpty && embedded.nonEmpty then backend.write(x, embedded, n * dim)
     val runs = built
-    val attention = if !decode then runs else runs.flatMap { r =>
+    // A recurrent check hands both devices one run, with the rows where each must keep a state.
+    val attention = if !decode || hostStates.nonEmpty then runs else runs.flatMap { r =>
       (r.span.row0 until r.span.row0 + r.span.n).flatMap(i => r.within(i, 1).map(one => one.copy(span = one.span.copy(row0 = i))))
     }
     val chunks = Batches(n, maxBatch, attention.map(_.span))
@@ -250,6 +353,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
         }
         if n != count && inPlace.isEmpty then backend.copy(to, 0, x, start * dim, count * dim)
       tap.foreach(_(l))
+      reader.foreach(_.after(l, n))
     def enter(): Unit =
       // A split enters with the rows left by its host layers, once per overlap group.
       if placement.nonEmpty then DenseTiming(timing, "residual")(backend.write(x, embedded, n * dim))
@@ -282,13 +386,16 @@ private final case class BridgeShape(rows: Int, qWidth: Int, kvWidth: Int)
   * Windowed host layers keep the reference backend's growing rings. The session thread
   * reserves pages before the pass and releases them on rewind or close.
   */
-private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, context: Int, initialPositions: Int):
+private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, context: Int, initialPositions: Int, sharing: Boolean = false):
   private val cpu = p.processor
   private def layout(n: Int) = full(n).keeping(_ < p.count)
-  private val paged = !layout(context).compact
-  private val keys = SessionCache[cpu.type](cpu, layout, context, paged, initialPositions,
+  // A pair of resident ranges has the same cache policy on both devices. The CPU
+  // layers of a partly offloaded model still take pages as the conversation grows.
+  private val paged = if p.residentPair then sharing else !layout(context).compact
+  private val keys = SessionCache[cpu.type](cpu, layout, context, paged, if p.residentPair then context else initialPositions,
     mayAllocate = Some(l => p.readHostRoom(cpu.kvCacheBytes(l))))(None)
   def cache: CpuBackend.Kv = keys.cache
+  def residentPair: Boolean = p.residentPair
   private val pageBytes = if paged then cpu.kvCacheBytes(KvLayout.dense(KvPages.BlockSize, layout(context).layers.map(_.width))) else 0L
 
   // Pages are acquired while the scheduler checks this slot on its own. Another slot
@@ -297,7 +404,10 @@ private[model] final class DenseState(p: DensePlacement, full: Int => KvLayout, 
     lazy val fits = p.readHostRoom
     val affordable = Some((l: KvLayout) => fits(cpu.kvCacheBytes(l)))
     (end, written) =>
-      if !keys.room(end, written, affordable) then false
+      // Both private caches hold the full context. The last cache has already
+      // made room in both, including any cut behind the retained rows.
+      if p.residentPair && !paged then true
+      else if !keys.room(end, written, affordable) then false
       else cache.paging match
         case None => true
         case Some(pages) =>

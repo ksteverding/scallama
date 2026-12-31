@@ -4,7 +4,7 @@ import scallama.HeapRestart
 import scallama.Sizes.{aligned as round}
 import scallama.backend.{CpuAttention, HeapMemory, HostMemory, KvCacheType, KvLayer, KvLayout, KvPages, MemoryUse}
 import scallama.gguf.{Recode, GgmlType, GgufFile, TensorInfo}
-import scallama.model.{Architecture, AttentionShape, Batches, DenseRequest, DeviceNeeds, ModelConfig, SessionCache, Transformer}
+import scallama.model.{Architecture, AttentionShape, Batches, DenseRequest, DeviceNeeds, ModelConfig, PredictionLayer, SessionCache, Transformer}
 import scala.annotation.tailrec
 import scala.collection.mutable
 
@@ -56,13 +56,12 @@ private[scallama] object DenseBudget:
   def hostSnapshot: HostRoom =
     HostRoom(HeapMemory.snapshot, HostMemory.available)
 
-  /** Whether layer `i` can be staged on the card as it is stored: the card has a
-    * multiplication kernel for every type of its tensors, and no rotation is applied to
-    * their rows.
+  /** Whether layer `i` can be staged on the card as it is stored: the card holds every one of
+    * its tensors in the format of the file, and no rotation is applied to their rows.
     */
   def stagesStored(file: GgufFile, i: Int): Boolean =
     file.get[Int]("prism.hadamard.block_size").isEmpty &&
-      file.tensors.values.forall(t => !t.name.startsWith(s"blk.$i.") || DeviceNeeds.nativeFormats.contains(t.tpe))
+      file.tensors.values.forall(t => !t.name.startsWith(s"blk.$i.") || DeviceNeeds.readable(t)(t.tpe))
 
   final case class Layer(weights: Seq[Long], host: Long, cache: Long, hostCache: Long, canStage: Boolean):
     val stage: Long = weights.map(aligned).foldLeft(0L)(Math.addExact)
@@ -93,6 +92,8 @@ private[scallama] object DenseBudget:
 
   def buffers(bytes: Seq[Long], page: Long): Long = bytes.foldLeft(0L)((total, b) => Math.addExact(total, round(b, page)))
 
+  def separate(weights: Seq[Long], page: Long): Long = buffers(weights.map(Math.addExact(_, WeightUpload.Padding)), page)
+
   /** A projection can load library code even when a fused kernel serves all attention. */
   def libraryAllowance(blas: Boolean): Long = if blas then Cublas.LibraryCodeAllowance else 0L
 
@@ -118,8 +119,12 @@ private[scallama] object DenseBudget:
     * placeholder.
     */
   def activations(f: GgufFile, c: ModelConfig, batch: Int, page: Long): Long =
+    activations(f, c, batch, page, output = true)
+
+  private[cuda] def activations(f: GgufFile, c: ModelConfig, batch: Int, page: Long, output: Boolean): Long =
     val gated = c.attention.indices.exists(i => f.tensorOpt(s"blk.$i.attn_q.weight").exists(_.rows == 2L * c.heads * c.attention(i).headDim))
-    val gateRows = f.tensors.valuesIterator.collect { case t if t.name.endsWith(".attn_gate.weight") => t.rows.toLong }.maxOption.getOrElse(0L)
+    val gateRows = c.attention.indices.iterator.filter(i => c.attention(i).kvHeads > 0)
+      .flatMap(i => f.tensorOpt(s"blk.$i.attn_gate.weight")).map(_.rows.toLong).maxOption.getOrElse(0L)
     val gates = if gated then Seq(2L * c.qDim, c.qDim.toLong) else if gateRows > 0 then Seq(gateRows) else Nil
     val rotation = f.get[IArray[Int]]("prism.hadamard.sign_widths").flatMap(_.maxOption).getOrElse(0)
     // Only statesOf with a projection creates projectedStates. Decision heads and
@@ -127,8 +132,8 @@ private[scallama] object DenseBudget:
     val projection = f.tensorOpt("cls.output.weight").isDefined || c.architecture == Architecture.GemmaEmbedding2
     val projected = Option.when(projection)(c.projected.getOrElse(c.dim).toLong)
     val perBatch = Seq[Long](ResidualBatches.toLong * c.dim, c.dim, c.dim, c.qDim, c.qDim, c.kvDim, c.kvDim,
-      c.ffnDim, c.ffnDim, rotation) ++ projected ++ gates ++ c.restingShapes.map(s => c.heads.toLong * s.headDim)
-    val perLogit = Seq(c.vocabSize, c.dim, c.dim).map(_ * 4L * Transformer.MaxLogitRows)
+      c.ffnDim, c.ffnDim, rotation) ++ projected ++ gates ++ c.restingShapes.map(s => c.heads.toLong * s.headDim) ++ DenseRecurrent.widths(f, c)
+    val perLogit = if output then Seq(c.vocabSize, c.dim, c.dim).map(_ * 4L * Transformer.MaxLogitRows) else Nil
     buffers(perBatch.map(_ * 4L * batch) ++ perLogit :+ 4L, page)
 
   /** Large weights are separate driver allocations. This simulates the allocator's
@@ -227,8 +232,15 @@ private[scallama] object DenseBudget:
     config.attention.iterator.map(_.headDim).maxOption.fold(0L)(CpuAttention.scratchBytes(_, config.heads, batch))
 
   def fixedHeap(request: DenseRequest, cardDraft: Option[ModelConfig]): Long =
-    request.imageHeap + attentionHeap(request.config, request.batch) + activations(request.file, request.config, request.batch, 1) +
-      cardDraft.fold(0L)(c => 4L * ResidualBatches * request.batch.min(Transformer.DefaultBatch) * c.dim)
+    // A full-logit check leaves its extra vocabulary rows with the session.
+    val checks = if request.splitPrediction || request.lanes > 1 then
+      4L * request.slots * request.config.vocabSize * (1L + request.verificationLimit)
+    else 0L
+    request.imageHeap + checks + attentionHeap(request.config, request.batch) + activations(request.file, request.config, request.batch, 1) +
+      cardDraft.fold(0L) { c =>
+        val outputs = if request.slots > 1 then 4L * request.slots * c.vocabSize else 0L
+        4L * ResidualBatches * request.batch.min(Transformer.DefaultBatch) * c.dim + outputs
+      }
 
   sealed trait HostFailure:
     def message: String
@@ -262,21 +274,21 @@ private[scallama] object DenseBudget:
 
   /** A dense split needs the vector module before it reads its history or weights. */
   def denseSelected(count: Int, context: Int): Unit =
-    scallama.VectorModule.demand(scallama.VectorModule.Place.ProcessorLayers, "this model")
+    scallama.VectorModule.demand(scallama.VectorModule.ComputePlace.ProcessorLayers, "this model")
     scallama.DenseLoading.selected(count, context)
 
 /** The GGUF mapping and both KV cache layouts, before any permanent weight upload. */
 private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, arena: DeviceMemory, exact: Boolean, format: KvCacheType, val hostFormat: KvCacheType, room: DenseBudget.HostRoom):
   import request.{config, file, positions, slots}
   private def stored(t: TensorInfo): GgmlType =
-    Recode.storedType(t.tpe, kernels.matmul.contains)
+    Recode.storedType(t.tpe, DeviceNeeds.readable(t, kernels.matmul.contains))
   private def device(t: TensorInfo): Long = stored(t).byteSize(t.elems)
 
   private def kv(width: Int): Long =
     if format == KvCacheType.Q8 then KvCacheType.q8RowBytes(width) else width * (if exact then 4L else 2L)
   private val tensors = file.tensors.values.toVector
   val blocks = Vector.tabulate(config.layers)(i => tensors.filter(_.name.startsWith(s"blk.$i.")))
-  val matrices = blocks.map(_.filter(_.shape.length == 2))
+  val matrices = blocks.map(_.filter(t => t.shape.length == 2 && !t.name.endsWith(".ssm_conv1d.weight")))
   private val embedding = file.tensor("token_embd.weight")
   private val projects = config.architecture == Architecture.GemmaEmbedding2
   private val output = file.tensorOpt("output.weight").filterNot(_ => projects).getOrElse(embedding)
@@ -303,13 +315,18 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
       Math.multiplyExact(2L * slots, round(plane, arena.granule))
 
   val batch = request.batch
-  val hostDraft = request.draft.filter(_ => request.hostDraft).map(DensePartner.Host(_, batch.min(Transformer.DefaultBatch)))
+  private val draftBatch = batch.min(Transformer.DefaultBatch)
+  val hostDraft = request.draft.filter(_ => request.hostDraft).map(DraftPlacement.Host(_, draftBatch, slots))
   private val draft = request.draft.filterNot(_ => request.hostDraft).map(f => f -> ModelConfig.fromGguf(f))
-  private val draftNeeds = draft.map((f, c) => DeviceNeeds(f, None, c, Transformer.DefaultBatch, c.trainedContext, kv))
-  private def draftCache(n: Int): Long = draftNeeds.fold(0L)(needs => needs.cache(n.min(needs.context)))
-  private val partner = draft.fold(0L) { (f, c) =>
+  private val draftNeeds = draft.map((f, c) => DeviceNeeds(f, None, c, if slots == 1 then Transformer.DefaultBatch else draftBatch, c.trainedContext, kv))
+  private val head = Option.when(request.splitPrediction)(PredictionLayer.attention(file, config)).flatten
+    .map(DenseRecurrent.Head(file, config, _, arena.granule))
+  private def draftCache(n: Int): Long = head.fold(0L)(_.cache(n, kv)) + draftNeeds.fold(0L)(DraftPlacement.cache(_, n, slots, arena.granule))
+  private val partner = draftCache(positions) + head.fold(0L)(h => h.fixed(device) + DenseRecurrent.rotations(config, Seq(h.shape), arena.granule)) + draft.fold(0L) { (f, c) =>
     val weights = f.tensors.values.filter(t => t.name.startsWith("blk.") || t.name == "output_norm.weight").map(device).toVector :+ device(f.tensorOpt("output.weight").getOrElse(f.tensor("token_embd.weight")))
-    DenseBudget.allocated(weights, arena.granule) + DenseBudget.activations(f, c, batch.min(Transformer.DefaultBatch), arena.granule) + draftCache(positions)
+    val model = if slots == 1 then DenseBudget.allocated(weights, arena.granule) else DenseBudget.separate(weights, arena.granule)
+    val tables = if slots == 1 then 0L else DenseRecurrent.rotations(c, c.attention.toSeq, arena.granule)
+    model + tables + DenseBudget.activations(f, c, draftBatch, arena.granule)
   }
   // The two models share the product operands. The target vocabulary projection
   // uses the row kernels. These operands can coexist: one expanded matrix, the half
@@ -324,19 +341,25 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   private val productPlans = mutable.Map.empty[Int, DenseWorkspace.Plan]
   private def products(from: Int): DenseWorkspace.Plan = if exact then Map.empty else productPlans.getOrElseUpdate(from, {
     val ms = matrices.drop(from).flatten ++ global.filter(t => t.shape.length == 2 && t != output) ++ draft.toSeq.flatMap((f, _) => f.tensors.values.filter(t => t.shape.length == 2))
+    productPlan(ms, batch)
+  })
+
+  private def productPlan(ms: Seq[TensorInfo], rows: Int): DenseWorkspace.Plan =
     val decoded = ms.filter(t => kernels.dequant.contains(stored(t))).map(_.elems * 2).maxOption.getOrElse(0L)
-    val half = 2L * batch * ms.map(_.cols).maxOption.getOrElse(0)
+    val half = 2L * rows * ms.map(_.cols).maxOption.getOrElse(0)
     val quant = (ms :+ output).filter(t => kernels.integer.contains(stored(t))).map(_.cols).maxOption.getOrElse(0)
-    val scales = 4L * batch * (quant / Kernels.Warp)
+    val scales = 4L * rows * (quant / Kernels.Warp)
     val tiles = ms.filterNot(t => kernels.directTiles.takes(stored(t), t.cols)).groupBy(stored).iterator.flatMap { (format, ts) => kernels.laid.get(format).map { layout =>
       val width = ts.map(t => Math.ceilDiv(t.cols, Kernels.LaidColumns)).max
-      (1 to batch).map { n =>
+      (1 to rows).map { n =>
         val inputs = layout.forRows(n)._2
         Math.ceilDiv(n, inputs).toLong * width * Kernels.tileWords(inputs) * 4
       }.max
     }}.maxOption.getOrElse(0L)
-    Map(Temporary -> (if blas then decoded else 0L), HalfInput -> half, Quantized -> (batch.toLong * quant * kernels.codeBytes), Scales -> scales, Sums -> scales, Tiles -> tiles)
-  })
+    Map(Temporary -> (if blas then decoded else 0L), HalfInput -> half, Quantized -> (rows.toLong * quant * kernels.codeBytes), Scales -> scales, Sums -> scales, Tiles -> tiles)
+
+  private val headProducts = head.filterNot(_ => exact).map(h => productPlan(h.tensors.filter(_.shape.length == 2), PredictionLayer.Rows))
+  private val recurrent = DenseRecurrent.scratch(config, batch, slots, exact).plan
 
   private final case class Fused(rows: Int, heads: Int, kvHeads: Int, dim: Int, shared: Boolean):
     def bytes: Long =
@@ -356,7 +379,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
       val fused = fusedPlans.getOrElseUpdate(shape, shape.bytes)
       DenseWorkspace.attention(rows, slots, cap, c.heads, a.headDim, exact, once, blas, fused, packed)
 
-    private def layer(a: AttentionShape, positions: Int, slots: Int): DenseWorkspace.Plan =
+    def layer(a: AttentionShape, positions: Int, slots: Int): DenseWorkspace.Plan =
       val width = a.kvHeads * a.headDim
       val cap = (if c.causal then a.window.toLong - 1 + rows else Int.MaxValue.toLong).min(positions).toInt
       val q8 = format == KvCacheType.Q8
@@ -367,7 +390,7 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
         DenseWorkspace.reads(KvLayer(width, cap, a.window), positions, rows, q8, shared, if exact then 4L else 2L))
 
     def plan(from: Int, positions: Int, slots: Int): DenseWorkspace.Plan =
-      val shapes = c.attention.toIndexedSeq.drop(from).distinct.filter(_.borrowed.isEmpty)
+      val shapes = c.attention.toIndexedSeq.drop(from).distinct.filter(a => a.kvHeads > 0 && a.borrowed.isEmpty)
       val parts = shapes.map(layer(_, positions, slots))
       val descriptors = CacheStorage.bucket(slots.min(rows))
       DenseWorkspace.combine((parts :+ Map(Top -> TopRows.workspace(c.vocabSize, Transformer.MaxLogitRows),
@@ -377,21 +400,22 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
 
   private def work(from: Int, n: Int, staged: Boolean): DenseWorkspace.Plan =
     // The batches of a staged layer attend on the card to a copy of the rows the CPU
-    // holds (`HeldAttention`). Their workspace covers their scores, the copy of one layer's
+    // holds (`HostAttention`). Their workspace covers their scores, the copy of one layer's
     // rows and where rows land, whether or not there is a window. A model whose staged
     // layers all have a window still needs them.
     val held = if !staged then Nil else
       val pass = AttentionPass(config, batch, shared = false)
-      config.attention.toIndexedSeq.take(from).distinct.filter(_.borrowed.isEmpty).map { a =>
+      config.attention.toIndexedSeq.take(from).distinct.filter(a => a.kvHeads > 0 && a.borrowed.isEmpty).map { a =>
         DenseWorkspace.combine(pass.scores(a, n, request.attentionRows(n), packed = 0L),
-          Map(Joined -> HeldAttention.bytes(a.kvHeads * a.headDim, n, exact), RawPages -> HeldAttention.StagingBytes))
+          Map(Joined -> HostAttention.bytes(a.kvHeads * a.headDim, n, exact), RawPages -> HostAttention.StagingBytes))
       }
     val operands = products(if staged then 0 else from)
     val target = AttentionPass(config, batch, request.sharing).plan(from, n, request.attentionRows(n))
     val proposer = draft.map { (_, c) =>
-      AttentionPass(c, batch.min(Transformer.DefaultBatch), shared = false).plan(0, n.min(c.trainedContext), slots = 1)
+      AttentionPass(c, draftBatch, shared = false).plan(0, n.min(c.trainedContext), slots)
     }
-    DenseWorkspace.combine((Seq(operands, target) ++ held ++ proposer)*)
+    val prediction = head.map(h => AttentionPass(config, PredictionLayer.Rows, shared = false).layer(h.shape, n, slots = 1))
+    DenseWorkspace.combine((Seq(operands, target, recurrent) ++ held ++ proposer ++ headProducts ++ prediction)*)
 
   private def workBytes(from: Int, n: Int, staged: Boolean) = DenseWorkspace.bytes(work(from, n, staged), arena.granule)
 
@@ -399,9 +423,11 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
     kernels.workspace.get.acquire(work(split.count, n, split.stage > 0))
     if shared then arena.pagePool.reserve(pageBytes(split.count), n, slots)
   private val activations = DenseBudget.activations(file, config, batch, arena.granule)
-  private val heapFixed = DenseBudget.fixedHeap(request, draft.map(_._2))
-  private val hostScratch = heapFixed + embedding.data.byteSize()
-  private val fixed = activations + partner + libraryCode
+  private val heapFixed = DenseBudget.fixedHeap(request, draft.map(_._2)) + head.fold(0L)(_.heap)
+  private val hostScratch = heapFixed + embedding.data.byteSize() + draft.filter(_ => slots > 1).fold(0L)((f, _) => f.tensor("token_embd.weight").data.byteSize())
+  private val memories = DenseRecurrent.device(config, slots, arena.granule)
+  private val tables = if memories == 0 then 0L else DenseRecurrent.rotations(config, config.attention.toSeq, arena.granule)
+  private val fixed = activations + partner + libraryCode + memories + tables
 
   def choose(free: Long, stream: Option[Boolean]): Either[String, DenseBudget.Split] =
     val footprint = DenseBudget.Footprint(layers, global.map(device) ++ signs, fixed, hostScratch, arena.granule)
@@ -415,9 +441,10 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
     val extra = split.stage - boundary
     val reads = workBytes(split.count, positions, split.stage > 0)
     val padding = split.device - fixed - cache - reads - split.weights - extra
+    val states = if memories == 0 then "" else f"recurrent states and tables ${(memories + tables) / 1e9}%.3f, "
     f"Card budget GB: weights ${split.weights / 1e9}%.3f, staging above the boundary ${extra / 1e9}%.3f, " +
       f"layer slabs ${split.layerSlabs}, slabs and rounding ${padding / 1e9}%.3f, target KV ${cache / 1e9}%.3f, serving workspace ${reads / 1e9}%.3f, activations and logits ${(activations + extraResidual) / 1e9}%.3f, " +
-      f"library code ${libraryCode / 1e9}%.3f, draft ${partner / 1e9}%.3f, unassigned ${(free - split.device - extraResidual) / 1e9}%.3f of ${free / 1e9}%.3f free, $batch rows per chunk, $rows budgeted residual rows."
+      states + f"library code ${libraryCode / 1e9}%.3f, draft ${partner / 1e9}%.3f, unassigned ${(free - split.device - extraResidual) / 1e9}%.3f of ${free / 1e9}%.3f free, $batch rows per chunk, $rows budgeted residual rows."
 
   val draftWeights: Long = draft.fold(0L)((f, _) =>
     f.tensors.values.filter(_.name.startsWith("blk.")).map(device).sum + device(f.tensorOpt("output.weight").getOrElse(f.tensor("token_embd.weight"))))
@@ -429,7 +456,8 @@ private[cuda] final class DenseSize(request: DenseRequest, kernels: Kernels, are
   private def fixedHost(split: DenseBudget.Split) = hostScratch + mappedHost(split)
   private def hostCache(split: DenseBudget.Split, n: Int) =
     val part = layout(n).keeping(_ < split.count)
-    DenseBudget.hostCache(part, slots, SessionCache.initial(batch), hostFormat)
+    DenseBudget.hostCache(part, slots, SessionCache.initial(batch), hostFormat) +
+      DenseRecurrent.host(config, split.count, slots) + DenseRecurrent.processor(config, split.count)
   def hostNeed(split: DenseBudget.Split, n: Int, rows: Int = Batches.residualRows(batch)): Long =
     fixedHost(split) + hostCache(split, n) + hostDraft.fold(0L)(_.bytes(n)) + DenseBudget.residualGrowth(batch, rows, config.dim, 1)
   def hostFit(split: DenseBudget.Split, withProposer: Boolean = true): Either[DenseBudget.HostFailure, Unit] =

@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.{Base64, UUID}
 import java.util.concurrent.TimeUnit
 import scallama.{CompletionResult, FinishReason, ResponseMemory, TokenLogProb}
-import scallama.tokenizer.{BoundedJson, Piece}
+import scallama.tokenizer.{BoundedJson, ResponseEvent}
 import scala.collection.mutable.ArrayBuffer
 
 /** The answers of the Anthropic Messages protocol. One writer sends the events of a stream and
@@ -62,11 +62,11 @@ private[server] object MessagesEvents:
     private val blocks = ArrayBuffer.empty[ujson.Obj]
     private var open = Option.empty[Open]
     private var started = false
-    private var ended = Option.empty[Either[Refusal, ujson.Obj]]
+    private var ended = Option.empty[Either[HttpError, ujson.Obj]]
     private val began = clock()
 
     /** The whole answer once it has ended. */
-    def answer: Option[Either[Refusal, ujson.Obj]] = ended
+    def answer: Option[Either[HttpError, ujson.Obj]] = ended
 
     private def send(events: AnswerStream.Events, name: String)(fields: (String, ujson.Value)*): Unit =
       events.event(name, ujson.Obj.from(("type" -> ujson.Str(name)) +: fields).render())
@@ -123,26 +123,26 @@ private[server] object MessagesEvents:
         in(Kind.Thinking, events): Unit
         delta(events, "thinking_delta", "thinking", "")
 
-    def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = piece match
-      case Piece.Content(text) =>
+    def piece(piece: ResponseEvent, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = piece match
+      case ResponseEvent.Content(text) =>
         write(in(Kind.Text, events), text)
         delta(events, "text_delta", "text", text)
-      case Piece.Commentary(text) => this.piece(Piece.Content(text), events)
-      case Piece.Reasoning(text) =>
+      case ResponseEvent.Commentary(text) => this.piece(ResponseEvent.Content(text), events)
+      case ResponseEvent.Reasoning(text) =>
         write(in(Kind.Thinking, events), text)
         delta(events, "thinking_delta", "thinking", reply.shown(text))
-      case Piece.CallStart(name) => in(Kind.Call(OpenAiServer.nextId("toolu_"), name), events): Unit
-      case Piece.Arguments(text) => open.foreach { call =>
+      case ResponseEvent.CallStart(name) => in(Kind.Call(OpenAiServer.nextId("toolu_"), name), events): Unit
+      case ResponseEvent.Arguments(text) => open.foreach { call =>
         write(call, text)
         delta(events, "input_json_delta", "partial_json", text)
       }
-      case Piece.CallEnd(_) => close(events)
-      case Piece.Calls(found) => found.foreach { call =>
-        val start = Piece.CallStart(call.name)
-        val arguments = Piece.Arguments(call.argumentsJson)
+      case ResponseEvent.CallEnd(_) => close(events)
+      case ResponseEvent.Calls(found) => found.foreach { call =>
+        val start = ResponseEvent.CallStart(call.name)
+        val arguments = ResponseEvent.Arguments(call.argumentsJson)
         this.piece(start, events)
         this.piece(arguments, events)
-        this.piece(Piece.CallEnd(true), events)
+        this.piece(ResponseEvent.CallEnd(true), events)
       }
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
@@ -162,7 +162,7 @@ private[server] object MessagesEvents:
         "content" -> ujson.Arr.from(blocks)) ++ ending :+ ("usage" -> usage(result)))))
       events.endEvent("message_stop", ujson.Obj("type" -> "message_stop").render())
 
-    def fail(refusal: Refusal, events: AnswerStream.Events): Unit =
+    def fail(refusal: HttpError, events: AnswerStream.Events): Unit =
       start(events)
       ended = Some(Left(refusal))
       events.endEvent("error", refusal.messages.render())

@@ -2,7 +2,7 @@ package scallama.model
 
 import scala.util.Using
 import scallama.{Fixtures, PredictionDifference, Top}
-import scallama.backend.{CpuBackend, Foreseen, KvCacheType, KvPages}
+import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType, KvPages}
 import scallama.cuda.CudaBackend
 
 class LightningCudaPassSuite extends munit.FunSuite:
@@ -22,7 +22,7 @@ class LightningCudaPassSuite extends munit.FunSuite:
         val model = Transformer(gpu, file, maxBatch = batch, longPasses = Some(true), positions = context)
         gpu.prefetchAtLoad(0L): Unit
         run(model, Transformer(cpu, file, maxBatch = 1, positions = context))
-        assertEquals(gpu.foreseenPasses, Some(Foreseen(0L, 0L)))
+        assertEquals(gpu.foreseenPasses, Some(EarlyLaunches(0L, 0L)))
         val pool = gpu.expertCache.getOrElse(fail("missing Lightning expert pool"))
         assertEquals(pool.totalBytes, total)
         assertEquals(pool.cachedBytes, cap)

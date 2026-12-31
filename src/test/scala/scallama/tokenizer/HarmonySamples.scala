@@ -28,5 +28,5 @@ private[scallama] object HarmonySamples:
     val rest = template(after)
     SampledText(before + name + after, start.specials ++ rest.specials.map(_.relativeTo(-before.length - name.length)))
 
-  def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[Piece] =
+  def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[ResponseEvent] =
     (0 until input.text.length by width).flatMap(at => reader.feed(input.slice(at, (at + width).min(input.text.length))))

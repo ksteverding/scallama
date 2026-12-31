@@ -1,15 +1,16 @@
 package scallama
 
 import scallama.Fixtures.ok
-import scallama.backend.{CpuBackend, KeptAfter, MemoryUse, StreamSize}
+import scallama.backend.{CheckingCpu, CpuBackend, KeptAfter, MemoryUse, StreamSize}
 import scallama.gguf.{GgmlType, GgufFile}
+import scallama.model.{CheckStates, LightningPredictionFiles}
 import scallama.sampling.SamplingParams
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
 import scala.util.{Try, Using}
 
-/** The prediction layer of a dense Qwen3.5 in an engine: who is drafted for, and that no answer changes by it. */
+/** The prediction layer of a dense Qwen3.5 and of Lightning in an engine: who is drafted for, and that no answer changes by it. */
 class PredictionServingSuite extends munit.FunSuite:
   // The first test also compiles the kernels and times them, where no run before has kept them.
   override val munitTimeout = Duration(5, "min")
@@ -111,6 +112,57 @@ class PredictionServingSuite extends munit.FunSuite:
       val often = (drafted.keySet ++ plain.keySet).toSeq.map(key => (drafted.getOrElse(key, 0), plain.getOrElse(key, 0))).filter(_ + _ >= 20)
       val chi = often.map((a, b) => (a - b).toDouble * (a - b) / (a + b)).sum
       assert(often.size > 20 && chi < often.size + 5 * math.sqrt(2.0 * often.size), s"$chi over ${often.size} answers")
+    }
+  }
+
+  for (slots, large) <- Seq(1 -> 3f, 4 -> 8f) do
+    test(s"Lightning's layer drafts for a request alone among $slots slots by itself, and no answer changes by it") {
+      LightningPredictionFiles.guessing(large) { file =>
+        val sampled = SamplingParams(temperature = 0.9f, topK = 20, topP = 0.9f, seed = Some(7L))
+        def roomy() = new CheckingCpu(pause = 1):
+          override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+        def answers(options: EngineOptions) =
+          val chosen = options.copy(parallel = slots)
+          Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, chosen, Some(() => roomy()))) { engine =>
+            // The second goes on from the first.
+            val asked = Seq("abcdef", "abcdefghij", "lime and pear", "banana banana banana").map(ask(_)) :+ ask("lime").copy(sampling = sampled)
+            (engine.assistantMode, Support.unusedPrediction(engine), asked.map(engine.complete(_)().ok))
+          }
+        val (mode, unused, drafted) = answers(off(options).copy(assistantAsComes = true))
+        assertEquals(answers(off(options).copy(assistantModel = Some("auto")))._1, mode)
+        val (without, notice, plain) = answers(off(options))
+        assertEquals((mode, unused), ("lightning-nextn", None))
+        assertEquals((without, notice), ("none", Some("MTP layer not used")))
+        assertEquals(drafted.map(shown), plain.map(shown))
+        assertEquals(plain.map(_.draftedTokens).sum, 0)
+        val (proposed, kept) = (drafted.map(_.draftedTokens).sum, drafted.map(_.acceptedDraftTokens).sum)
+        // How many are drafted depends on the times that the engine measures (`DraftLengthSuite`).
+        assert(kept > 0 && kept < proposed, s"$kept of $proposed")
+      }
+    }
+
+  test("beside the layer an answer that repeats its text takes copies of it, and stays the same") {
+    LightningPredictionFiles.guessing(3f) { file =>
+      def answers(options: EngineOptions) =
+        val widest = new java.util.concurrent.atomic.AtomicInteger
+        def roomy() = new CheckingCpu(pause = 1):
+          override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+          override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
+            widest.accumulateAndGet(n, _.max(_)): Unit
+            super.top(x, n, width, k)
+        Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options.copy(parallel = 1), Some(() => roomy()))) { engine =>
+          val asked = Seq("banana banana banana", "abcdef", "lime and pear") // of these the toy model writes in circles
+          val sampled = SamplingParams(temperature = 0.9f, topK = 20, topP = 0.9f, seed = Some(7L))
+          val all = asked.map(text => engine.complete(ask(text, 160))().ok) :+ engine.complete(ask("lime", 160).copy(sampling = sampled))().ok
+          (all.map(shown), widest.get)
+        }
+      val (beside, copied) = answers(off(options).copy(assistantAsComes = true, promptLookup = true))
+      val (layer, guessed) = answers(off(options).copy(assistantAsComes = true))
+      val (plain, none)    = answers(off(options))
+      assertEquals(beside, plain)
+      assertEquals(layer, plain)
+      // A check of the layer's proposals has three rows at most, so more must be of copies.
+      assertEquals((none, guessed, copied), (1, 3, CheckStates.Rows))
     }
   }
 

@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.HeapMemory
-import scallama.backend.TrialReading.Result
+import scallama.backend.TrialConditions.Result
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.cpu.DenseLayout.{Prepared, Q8}
 import scallama.gguf.GgmlType
@@ -295,7 +295,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     dir => scala.util.Using.resource(java.nio.file.Files.walk(dir))(_.sorted(java.util.Comparator.reverseOrder()).forEach(java.nio.file.Files.delete)))
 
   saved.test("admission compares two physical boundaries, keeps both times, and rechecks a reversed serving result") { dir =>
-    val cache = Kept(Some(dir))
+    val cache = FileStore(Some(dir))
     for staged <- Seq(70L, 130L) do
       val key = s"machine-prefix-$staged"
       val seen = scala.collection.mutable.ArrayBuffer.empty[Boolean]
@@ -311,9 +311,9 @@ class DenseBudgetSuite extends munit.FunSuite:
       val next = DenseBoundary.Choice(cache, key)
       assert(!next.checking && next.reason.contains("predicted") && next.reason.contains("completed passes"))
       assertEquals(next.stage, staged < 100)
-      next.atWork(150, reporting = true)
+      next.whileServing(150, reporting = true)
       assert(!DenseBoundary.Choice(cache, key).checking)
-      next.atWork(150)
+      next.whileServing(150)
       assert(DenseBoundary.Choice(cache, key).checking)
   }
 
@@ -321,7 +321,7 @@ class DenseBudgetSuite extends munit.FunSuite:
     DenseTimes(0.1, 0.14, 0.8, 32, Some(0.3), Map(7 -> 0.26)), Int.MaxValue)
 
   saved.test("a saved prefix restores the complete width curve only for that placement and eligible layouts") { dir =>
-    val cache = Kept(Some(dir))
+    val cache = FileStore(Some(dir))
     val h = new DenseHistory(cache, "target/prefix/processor")
     val layouts = DenseLayout.values.toSeq
     val result = preparedTrial.copy(rate = ExpertTrial.Rate(Prepared.arithmetic, 1, 10))
@@ -342,11 +342,11 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("both physical proposers are priced and the saved winner respects quiet decode") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
     for (single, winner) <- Seq(101 -> Side.CUDA, 120 -> Side.CPU) do
       val visits = scala.collection.mutable.ArrayBuffer.empty[Side]
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(single.toString), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key(single.toString), DraftPlacement.RecordBytes)
       def choose() = Choice(Side.values.toSet, Some(record), None, 3, 100, again = false)
       def load(): Unit =
         val c = choose()
@@ -355,17 +355,17 @@ class DenseBudgetSuite extends munit.FunSuite:
         val quote = DenseDraftCost(_ => if fast then single else 100, 100, if fast then 2 else 20)
         try c.confirm(Prepared, quote)
         catch case _: DenseBoundary.Reopen => load()
-      DensePartner.comparing(load())
+      DraftPlacement.comparing(load())
       assertEquals(visits.take(2).toList, List(Side.CPU, Side.CUDA))
       assertEquals(visits.last, winner)
       visits.clear()
-      DensePartner.comparing(load())
+      DraftPlacement.comparing(load())
       assertEquals(visits.toList, List(winner))
       assert(choose().said.contains("CPU") && choose().said.contains("CUDA"))
   }
 
   saved.test("the round-six and round-seven 4090 timings both select prepared and admit the named CPU draft") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
     val bytes = 19.501e9
     val step = 30.49e6
@@ -379,12 +379,12 @@ class DenseBudgetSuite extends munit.FunSuite:
       val curves = Map(Q8 -> curve(mapped, eight, 1.9), Prepared -> curve(prepared, 15.4, 4.2))
       assertEquals(DenseLayout.plain(curves), Prepared)
       val live = DenseDraftCost(n => bytes * curves(Q8)(n), plain * 1e6, step)
-      live.singleton((plain * 1e6).toLong)
-      val DensePartner.Forecast(layout, quote) = DensePartner.forecast(curves, live, step, 31)(t => n => bytes * t(n))
+      live.singleRowTime((plain * 1e6).toLong)
+      val DraftPlacement.Forecast(layout, quote) = DraftPlacement.forecast(curves, live, step, 31)(t => n => bytes * t(n))
       assertEquals(layout, Prepared)
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(mapped.toString), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key(mapped.toString), DraftPlacement.RecordBytes)
       def choice() = Choice(Set(Side.CPU), Some(record), None, 31, 8192, false)
-      DensePartner.comparing {
+      DraftPlacement.comparing {
         intercept[DenseBoundary.Reopen](choice().useLayout(Q8)(layout))
         val c = choice()
         assertEquals(c.layout, Some(Prepared))
@@ -403,26 +403,26 @@ class DenseBudgetSuite extends munit.FunSuite:
       Prepared -> DenseTimes(160, 180, 480, 32, Some(180), Map(4 -> 130)))
     assertEquals(DenseLayout.plain(curves), Q8)
     val live = DenseDraftCost(curves(Q8).apply, 100, 1)
-    def choose(step: Double, limit: Int) = DensePartner.forecast(curves, live, step, limit)(t => t.apply).layout
+    def choose(step: Double, limit: Int) = DraftPlacement.forecast(curves, live, step, limit)(t => t.apply).layout
     assertEquals(choose(1, 3), Prepared)
     assertEquals(choose(1, 1), Q8)
     assertEquals(choose(100, 3), Q8)
   }
 
   saved.test("a decline keeps both delivery prices and the plain baseline before the next weight load") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
-    val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key("pair"), DensePartner.RecordBytes)
+    val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key("pair"), DraftPlacement.RecordBytes)
     def choose(forced: Option[Side] = None, again: Boolean = false) =
       Choice(Side.values.toSet, Some(record), forced, 1, 8192, again)
     def cost(single: Double, check: Double, step: Double) =
       DenseDraftCost(n => 1e6 * (if n == 1 then single else check), 200e6, step * 1e6)
     val slow = cost(200, 355, 30)
     val gpu = cost(240, 360, 7.5)
-    val reason = DensePartner.comparing {
+    val reason = DraftPlacement.comparing {
       val c = choose()
       assert(c.comparingRival)
-      intercept[DenseBoundary.Reopen](c.confirm(Prepared, slow, Some(DensePartner.Forecast(Q8, gpu))))
+      intercept[DenseBoundary.Reopen](c.confirm(Prepared, slow, Some(DraftPlacement.Forecast(Q8, gpu))))
       assertEquals(record.read(), None)
       val physical = choose()
       assertEquals(physical.side, Side.CUDA)
@@ -437,27 +437,27 @@ class DenseBudgetSuite extends munit.FunSuite:
       forced.confirm(Q8, cost(300, 100, 1))
     assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose()).getMessage, reason)
     assert(reason.contains("SCALLAMA_DENSE_DRAFT_REMEASURE=1"))
-    assert(choose(again = DensePartner.remeasure(Some("1"))).comparingRival)
-    assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose(again = DensePartner.remeasure(Some("0")))).getMessage, reason)
-    val bytes = java.nio.file.Files.readAllBytes(dir.resolve("partner-test").resolve(Kept.key("pair")))
+    assert(choose(again = DraftPlacement.remeasure(Some("1"))).comparingRival)
+    assertEquals(intercept[scallama.LoadParts.WithoutPartner](choose(again = DraftPlacement.remeasure(Some("0")))).getMessage, reason)
+    val bytes = java.nio.file.Files.readAllBytes(dir.resolve("partner-test").resolve(FileStore.key("pair")))
     bytes(bytes.length - 1) = (~bytes.last).toByte
-    java.nio.file.Files.write(dir.resolve("partner-test").resolve(Kept.key("pair")), bytes)
+    java.nio.file.Files.write(dir.resolve("partner-test").resolve(FileStore.key("pair")), bytes)
     assert(choose().comparingRival)
   }
 
   saved.test("pricing displaced layers keeps a winning host target and checks a winning CUDA forecast physically") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
     val host = DenseDraftCost(_ => 100, 100, 20)
     for (step, winner) <- Seq(40 -> Side.CPU, 1 -> Side.CUDA) do
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(step.toString), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key(step.toString), DraftPlacement.RecordBytes)
       def choose() = Choice(Side.values.toSet, Some(record), None, 2, 8192, again = false)
-      DensePartner.comparing {
+      DraftPlacement.comparing {
         val c = choose()
         val gpu = DenseDraftCost(_ => 100, 100, step)
-        if winner == Side.CPU then c.confirm(Prepared, host, Some(DensePartner.Forecast(Q8, gpu)))
+        if winner == Side.CPU then c.confirm(Prepared, host, Some(DraftPlacement.Forecast(Q8, gpu)))
         else
-          intercept[DenseBoundary.Reopen](c.confirm(Prepared, host, Some(DensePartner.Forecast(Q8, gpu))))
+          intercept[DenseBoundary.Reopen](c.confirm(Prepared, host, Some(DraftPlacement.Forecast(Q8, gpu))))
           assert(record.read().isEmpty)
           val physical = choose()
           assertEquals(physical.side, Side.CUDA)
@@ -471,9 +471,9 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   test("an unavailable proposer releases the first load and skips its stale quote") {
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     def choice() = Choice(Side.values.toSet, None, None, 3, 8192, again = false)
-    DensePartner.comparing {
+    DraftPlacement.comparing {
       val first = choice()
       assertEquals(first.side, Side.CPU)
       intercept[DenseBoundary.Reopen] {
@@ -490,21 +490,21 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("cold and saved declines replay the plain routes despite different free device and heap capacity") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
     SlidingWindowFixture.modelFile(1, everywhere = true) { file =>
       val ordinary = DenseRequest(file, ModelConfig.fromGguf(file), 4, 32, 1)
       val paired = ordinary.copy(draft = Some(file), drafting = DenseRequest.Drafting(DenseRequest.Proposer.Compare(reusePlain = true)))
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key("one"), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key("one"), DraftPlacement.RecordBytes)
       def choose() = Choice(Set(Side.CUDA), Some(record), None, 3, 32, again = false, reasons = Map(Side.CPU -> "prepared prefix exceeds host budget"))
-      val history = new DenseHistory(Kept(Some(dir)), "plain target")
+      val history = new DenseHistory(FileStore(Some(dir)), "plain target")
       def routes(r: DenseRequest, capacity: Int) = history.routes(preparedTrial, r.servingContext(capacity), true, 19, 128)
       val plain = routes(ordinary, 9000)
       plain.save(Result(Vector(2, 5, 10, 13, 16)), _ >= 11)
-      val cold = DensePartner.admit(paired, true)(Some(choose()))
+      val cold = DraftPlacement.admit(paired, true)(Some(choose()))
       intercept[scallama.LoadParts.WithoutPartner](cold.choice.get.confirm(Q8, DenseDraftCost(_ => 100, 100, 1000)))
-      val retry = DensePartner.admit(ordinary, false)(fail("plain retry entered the draft comparison"))
-      val saved = DensePartner.admit(paired, true)(Some(choose()))
+      val retry = DraftPlacement.admit(ordinary, false)(fail("plain retry entered the draft comparison"))
+      val saved = DraftPlacement.admit(paired, true)(Some(choose()))
       for admission <- Seq(retry, saved) do
         assertEquals(admission.request, ordinary)
         assertEquals(admission.choice, None)
@@ -513,7 +513,7 @@ class DenseBudgetSuite extends munit.FunSuite:
         assertEquals(plan.stream.min, 11)
       assertEquals(routes(ordinary.copy(context = DenseRequest.Context.Automatic), 8800).read(), None)
       assert(saved.leftOut.exists(_.contains("CPU unavailable (prepared prefix exceeds host budget)")))
-      intercept[scallama.LoadParts.WithoutPartner](DensePartner.admit(paired, false)(Some(choose())))
+      intercept[scallama.LoadParts.WithoutPartner](DraftPlacement.admit(paired, false)(Some(choose())))
       // Either version of a partial record, a win or a decline, misses once both sides fit.
       for step <- Seq(1000.0, 1.0) do
         val only = Choice(Set(Side.CUDA), Some(record), None, 3, 32, again = true)
@@ -524,11 +524,11 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("temporary CPU allocation failure cannot persist a one-device verdict under the pair key") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     for step <- Seq(1.0, 1000.0) do
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(step.toString), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key(step.toString), DraftPlacement.RecordBytes)
       def choose() = Choice(Side.values.toSet, Some(record), None, 3, 32, again = false)
-      DensePartner.comparing {
+      DraftPlacement.comparing {
         intercept[DenseBoundary.Reopen](choose().failed("temporary allocation failure"))
         val other = choose()
         assertEquals(other.side, Side.CUDA)
@@ -541,7 +541,7 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("a plain load replays its completed layer and width routes only at matching geometry") { dir =>
-    val kept = Kept(Some(dir))
+    val kept = FileStore(Some(dir))
     def routes(rows: Int = 128) =
       new DenseHistory(kept, "model").routes(preparedTrial, 8192, true, 16, rows)
     val layers = Vector(3, 7, 9)
@@ -554,8 +554,8 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   test("load comparison state stays on the loader thread for both boundaries and proposers") {
-    import DensePartner.{Choice, Side}
-    def boundary = DenseBoundary.Choice(Kept(None), "stage")
+    import DraftPlacement.{Choice, Side}
+    def boundary = DenseBoundary.Choice(FileStore(None), "stage")
     def proposer = Choice(Side.values.toSet, None, None, 3, 32, again = false)
     DenseBoundary.comparing {
       val first = boundary
@@ -571,17 +571,17 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("a draft placement retry keeps its comparison when memory-dependent geometry moves") { dir =>
-    import DensePartner.{Choice, Side}
+    import DraftPlacement.{Choice, Side}
     import scallama.model.DenseDraftCost
     val host = DenseDraftCost(n => if n == 1 then 1000.0 else 500.0, 100, 1)
     val gpu = DenseDraftCost(_ => 100.0, 100, 1)
     def choose(key: String) =
-      val record = ExpertHistory.Record(Kept(Some(dir)), "partner-test", Kept.key(key), DensePartner.RecordBytes)
+      val record = ExpertHistory.Record(FileStore(Some(dir)), "partner-test", FileStore.key(key), DraftPlacement.RecordBytes)
       Choice(Side.values.toSet, Some(record), None, 3, 32, again = true)
-    DensePartner.comparing {
+    DraftPlacement.comparing {
       val first = choose("geometry-a")
       assertEquals(first.side, Side.CPU)
-      intercept[DenseBoundary.Reopen](first.confirm(Prepared, host, Some(DensePartner.Forecast(Prepared, gpu))))
+      intercept[DenseBoundary.Reopen](first.confirm(Prepared, host, Some(DraftPlacement.Forecast(Prepared, gpu))))
       val retried = choose("geometry-b")
       assertEquals(retried.side, Side.CUDA)
       retried.confirm(Prepared, gpu)
@@ -591,10 +591,10 @@ class DenseBudgetSuite extends munit.FunSuite:
   test("a draft without added weight formats asks for no added kernel group") {
     import scallama.MadeUpGguf
     MadeUpGguf.withFile(Nil, Seq(MadeUpGguf.Tensor("token_embd.weight", Seq(4, 4)))) { file =>
-      assertEquals(DensePartner.draftGroups(file), Some(Set.empty[KernelRows.Added]))
+      assertEquals(DraftPlacement.draftGroups(file), Some(Set.empty[KernelRows.Added]))
     }
     MadeUpGguf.withFile(Nil, Seq(MadeUpGguf.Tensor("blk.0.attn_q.weight", Seq(4, 256), GgmlType.IQ3_S, raw = Seq.fill(4 * 110)(0.toByte)))) { file =>
-      assertEquals(DensePartner.draftGroups(file), Some(Set(KernelRows.Added.Codebook)))
+      assertEquals(DraftPlacement.draftGroups(file), Some(Set(KernelRows.Added.Codebook)))
     }
   }
 
@@ -617,21 +617,21 @@ class DenseBudgetSuite extends munit.FunSuite:
   }
 
   saved.test("a rejected CPU measurement cannot supply the saved batch table") { dir =>
-    import scallama.backend.TrialReading
-    val h = new DenseHistory(Kept(Some(dir)), "cpu")
-    val cpu = TrialReading.assessed(() => TrialReading(other = true))(preparedTrial)(_ => false)
+    import scallama.backend.TrialConditions
+    val h = new DenseHistory(FileStore(Some(dir)), "cpu")
+    val cpu = TrialConditions.assessed(() => TrialConditions(other = true))(preparedTrial)(_ => false)
     val routes = h.routes(cpu.value, 8192, true, 16, 128)
     routes.save(cpu.map(_ => Vector(3)), _ > 4)
     assert(h.routes(preparedTrial, 8192, true, 16, 128).read().isEmpty)
     def pair(input: Result[?], batch: Long) =
-      h.pair("route", () => TrialReading(), input)(scallama.model.DensePair.Times(batch, 5L))
+      h.pair("route", () => TrialConditions(), input)(scallama.model.DensePair.Times(batch, 5L))
     assert(pair(cpu, 7).separate)
     assert(!pair(Result(preparedTrial), 3).separate)
     assert(!pair(Result(preparedTrial), 7).separate)
   }
 
   saved.test("a serial win without a measured staging plan lasts for just this load") { dir =>
-    def boundary = DenseBoundary.Choice(Kept(Some(dir)), "no-pinned-copy")
+    def boundary = DenseBoundary.Choice(FileStore(Some(dir)), "no-pinned-copy")
     DenseBoundary.comparing {
       val first = boundary
       first.predict(DenseBoundary.Prices(100, 120))

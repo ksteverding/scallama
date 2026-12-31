@@ -15,10 +15,10 @@ class ResponsesRequestSuite extends munit.FunSuite:
       images: Boolean = false): RequestParser =
     RequestParser("test", true, images, false, toolFormat = format, thinksUnasked = thinksUnasked)
 
-  private def parse(obj: ujson.Obj, p: RequestParser = parser(), capabilities: AgentHistory.Capabilities = caps): Either[Refusal, ResponsesRequest.Reading] =
+  private def parse(obj: ujson.Obj, p: RequestParser = parser(), capabilities: AgentHistory.Capabilities = caps): Either[HttpError, ResponsesRequest.ParsedRequest] =
     ResponsesRequest.parse(obj.render().getBytes(UTF_8), p, capabilities)
 
-  private def asChat(reading: ResponsesRequest.Reading): Prompt.Chat = reading.parsed.request.prompt match
+  private def asChat(reading: ResponsesRequest.ParsedRequest): Prompt.Chat = reading.parsed.request.prompt match
     case chat: Prompt.Chat => chat
     case other => fail(s"expected a chat prompt, got $other")
 

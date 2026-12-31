@@ -140,7 +140,7 @@ private[cuda] object WideBatch:
       driver: Driver, kernels: Kernels, cache: DevKv, layer: Int, first: Int, rows: Int,
       paged: Option[(DevPtr, DevPtr)], workspace: Long => (DevPtr, DevPtr),
   ): (DevPtr, DevPtr) =
-    driver.aside(gathering = true)
+    driver.outsideGraph(gathering = true)
     val l       = cache.layout.layers(layer)
     val base    = cache.offsets(layer)
     val stride  = KvCacheType.q8RowBytes(l.width)
@@ -166,7 +166,7 @@ private[cuda] object WideBatch:
       driver: Driver, kernels: Kernels, cache: DevKv, layer: Int, first: Int, rows: Int,
       paged: Option[(DevPtr, DevPtr)], viewStart: Int, workspace: Long => (DevPtr, DevPtr),
   ): DirectQ8K =
-    driver.aside(gathering = true)
+    driver.outsideGraph(gathering = true)
     val l       = cache.layout.layers(layer)
     val base    = cache.offsets(layer)
     val stride  = KvCacheType.q8RowBytes(l.width)

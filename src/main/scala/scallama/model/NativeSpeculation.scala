@@ -1,9 +1,8 @@
 package scallama.model
 
 import scallama.Top
-import SpeculativeGenerator.{Burst, Stats}
+import SpeculativeGenerator.{RoundTokens, Stats}
 import scallama.sampling.{Distribution, Sampler}
-import scala.annotation.tailrec
 import scala.collection.mutable
 
 /** An assistant bound to one target session. Each draft starts from a normalized hidden row of
@@ -35,7 +34,7 @@ private[scallama] object NativeSpeculation:
     if includeStop then result else result.takeWhile(id => !stop(id))
 
   def bursts(target: Transformer#Session, draft: NativeDraft, prompt: Array[Int], sampler: Sampler,
-      maxTokens: Int, stop: Set[Int], draftLength: Int, minConfidence: Double, stats: Stats): Iterator[Burst] =
+      maxTokens: Int, stop: Set[Int], draftLength: Int, minConfidence: Double, stats: Stats): Iterator[RoundTokens] =
     require(prompt.nonEmpty, "prompt is empty")
     require(draftLength >= 1, "draft length must be positive")
     Rounds(target, draft, prompt, sampler, maxTokens, stop, draftLength, minConfidence, stats).bursts
@@ -57,14 +56,14 @@ private[scallama] object NativeSpeculation:
     private val limit   = Math.min(maxTokens, target.contextSize - prompt.length)
     private def remaining = limit - (history.length - prompt.length)
 
-    def bursts: Iterator[Burst] =
+    def bursts: Iterator[RoundTokens] =
       val inputs = Input.tokens(prompt)
       val shared = target.truncate(Math.min(target.commonPrefix(inputs), prompt.length - 1))
       val logits = target.eval(inputs.drop(shared))
       if remaining <= 0 || !target.capacity.roomForNext then Iterator.empty
       else
         val first = sampler.sample(logits)
-        val initial = Iterator.single(Burst(Vector(first), 0))
+        val initial = Iterator.single(RoundTokens(Vector(first)))
         if stop(first) then initial
         else
           history += first
@@ -102,7 +101,7 @@ private[scallama] object NativeSpeculation:
       history += token
       Option.unless(stop(token))(row)
 
-    private def round(seedRow: Int): (Burst, Option[Int]) =
+    private def round(seedRow: Int): (RoundTokens, Option[Int]) =
       val before = history.length
       val count = target.capacity.proposalRoom(1, remaining.min(draftLength).min(Transformer.MaxLogitRows - 1))
       val proposals = if count == 0 then Vector.empty else stats.proposing {
@@ -117,21 +116,13 @@ private[scallama] object NativeSpeculation:
       val inputs = Array(history.last) ++ proposals.map(_._1)
       val targetAt = verify(inputs)
 
-      def checked(accepted: Int, next: Option[Int]) = (Burst(history.view.drop(before).toVector, accepted), next)
-
-      @tailrec
-      def check(i: Int): (Burst, Option[Int]) =
-        if i == proposals.length then
-          checked(i, Option.when(remaining > 0 && target.capacity.roomForNext)(sampler.draw(targetAt(i))).flatMap(pending(_, i)))
-        else
-          val (token, q) = proposals(i)
-          val p = targetAt(i)
-          if sampler.uniform() * q.prob(token) < p.prob(token) then
-            if stop(token) then
-              checked(i + 1, pending(token, rewind(i)))
-            else
-              history += token
-              check(i + 1)
-          else checked(i, pending(sampler.drawExcess(p, q), rewind(i)))
-
-      check(0)
+      val check = DraftRound.check(sampler, proposals.length, targetAt)(i => proposals(i)._1, i => Some(proposals(i)._2))
+      val decision = check.consume(stop)
+      history ++= check.kept.take(decision.retained)
+      val next = check.correction match
+        case Some(token) => pending(token, rewind(decision.retained))
+        case None if decision.ended => pending(check.kept.last, rewind(decision.retained))
+        case None =>
+          val row = decision.retained
+          Option.when(remaining > 0 && target.capacity.roomForNext)(sampler.draw(targetAt(row))).flatMap(pending(_, row))
+      (RoundTokens(history.view.drop(before).toVector, decision), next)

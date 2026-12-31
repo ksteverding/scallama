@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
   * @param kept     the store of this card with this model, if anything is kept
   * @param verdict  the set that is current where nothing was decided for a state
   */
-private final class Adaptive(pciBusId: String, kept: Option[Remembered], verdict: Profile) extends AutoCloseable:
+private final class Adaptive(pciBusId: String, kept: Option[MeasureStore], verdict: Profile) extends AutoCloseable:
   import Comparing.{Event, How}
 
   private val machine = AtomicReference(Comparing.Machine(verdict))
@@ -140,7 +140,7 @@ private object Adaptive:
     * test or a comparison said what the card is to be taken for, and not on the CPU, which
     * has no such choice.
     */
-  def when(on: Boolean, pciBusId: String, kept: Option[Remembered], throttled: Boolean): Option[Adaptive] =
+  def when(on: Boolean, pciBusId: String, kept: Option[MeasureStore], throttled: Boolean): Option[Adaptive] =
     Option.when(on)(Adaptive(pciBusId, kept, if throttled then Profile.Rules else Profile.Measured))
 
   /** What is current for a pair, and how it came to be. */
@@ -151,14 +151,14 @@ private object Adaptive:
       case Some(Comparing.Decision(p, Comparing.How.Compared(gains, _))) => s"${p.said} (compared in this run: the other set ${said(gains)})"
       case None if m.gaveUp((state, key)) => s"${m.looked.get((state, key)).fold(m.verdict)(_.profile).said} (undecided after ${Comparing.MostAttempts} attempts)"
       case None if m.run.exists(r => r.state == state && r.key == key) =>
-        s"${m.stands(key).said} (being compared${if m.run.exists(_.early) then ", a first look" else ""})"
+        s"${m.currentFor(key).said} (being compared${if m.run.exists(_.early) then ", a first look" else ""})"
       case None if m.looked.contains((state, key)) =>
         val looked = m.looked((state, key))
         val gains = looked.how match
           case Comparing.How.Compared(gains, _) => s": the other set ${said(gains)}"
           case Comparing.How.Kept               => ""
         s"${looked.profile.said} (taken for now after a first look$gains; to be compared again)"
-      case None if m.state.contains(state) => s"${m.stands(key).said} (not compared yet)"
+      case None if m.state.contains(state) => s"${m.currentFor(key).said} (not compared yet)"
       case None if state == CardState.ByHeat => "the current choice when thermal throttling starts (not compared yet)"
       case None => s"${m.verdict.said} (not compared yet)"
 

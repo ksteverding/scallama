@@ -115,7 +115,7 @@ class EncoderKernelSuite extends munit.FunSuite:
 
       val arena = DeviceMemory(blocks)
       try
-        val kernels = Kernels(driver, exact = true, Kept.byDefault, arena)
+        val kernels = Kernels(driver, exact = true, FileStore.byDefault, arena)
         try
           val recurrent = Recurrent(driver, arena, kernels)
           val shape = DeltaShape(1, 1, 32, 2)

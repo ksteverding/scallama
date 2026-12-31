@@ -9,40 +9,13 @@ import scallama.cpu.{ExpertArithmetic, ExpertTrial}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{DenseRequest, Input, ModelConfig, Transformer}
 
-class FlintCudaSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
-  private val used = 6
-
-  for normalize <- Seq(true, false) do
-    test(s"sigmoid shares of six among 256 match the processor, normalize=$normalize"):
-      assume(Fixtures.hasCuda, "requires CUDA")
-      val width = 256
-      val low = Float.NegativeInfinity
-      val rows = Seq(Seq(4f, -1f, 3f, 2f, 3f, 0f, 0f), Seq(-47f, -46f, -45f, -49f, -48f, -50f),
-        Seq(Float.NaN, low), Seq(Float.PositiveInfinity, 0f, Float.PositiveInfinity, Float.NaN))
-      val input = rows.flatMap(_.padTo(width, low)).toArray
-      val policy = ExpertRouting(ExpertGating.Sigmoid, normalize, 1.75f)
-      val expected = Routing.select(input, rows.size, width, used, policy)
-      Using.resource(CudaBackend()) { gpu =>
-        val slots = rows.size * used
-        val scores = gpu.alloc(input.length)
-        gpu.write(scores, input, input.length)
-        val shares = gpu.alloc(slots)
-        val ids = gpu.alloc(slots)
-        gpu.setup.kernels.sigmoidRoute.launch(1, rows.size, width)(scores.ptr, DevPtr.Null, DevPtr.Null, shares.ptr, ids.ptr,
-          width, used, DevPtr.Null, if normalize then 1 else 0, policy.scale, DevPtr.Null)
-        val indices = new Array[Int](slots)
-        val weights = new Array[Float](slots)
-        gpu.setup.driver.download(ids.ptr, indices)
-        gpu.read(shares, 0, weights)
-        assertEquals(indices.zip(weights).toSeq, expected.experts.zip(expected.weights).toSeq)
-      }
-
-  private val dim = 256
+private[scallama] object FlintFixture:
+  private[cuda] val used = 6
+  private[cuda] val dim = 256
   private val count = 8
-  private val window = 513
+  private[cuda] val window = 513
   private val local = Seq(true, false, true, false)
-  private val metadata = Seq(
+  private[cuda] val metadata = Seq(
     "general.architecture" -> Meta.Str("flint"),
     "flint.block_count" -> Meta.Num(local.size),
     "flint.context_length" -> Meta.Num(768),
@@ -82,7 +55,7 @@ class FlintCudaSuite extends munit.FunSuite:
       else buffer.putShort(at + 208, java.lang.Float.floatToFloat16(0.00003f)): Unit
     Tensor(name, dims, tpe, raw = data.toIndexedSeq)
 
-  private lazy val tensors =
+  private[cuda] def tensors: Seq[Tensor] =
     val random = Random(419)
     def normal(sd: Double) = (sd * random.nextGaussian()).toFloat
     def matrix(name: String, rows: Int, cols: Int) =
@@ -106,6 +79,39 @@ class FlintCudaSuite extends munit.FunSuite:
         })
         Seq(router) ++ feed("_exps", dim, Seq(count)) ++ feed("_shexp", dim))
     }
+
+  def withFile(run: GgufFile => Unit): Unit = MadeUpGguf.withFile(metadata, tensors)(run)
+
+class FlintCudaSuite extends munit.FunSuite:
+  import FlintFixture.{dim, metadata, used, window}
+
+  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  private lazy val tensors = FlintFixture.tensors
+
+  for normalize <- Seq(true, false) do
+    test(s"sigmoid shares of six among 256 match the processor, normalize=$normalize"):
+      assume(Fixtures.hasCuda, "requires CUDA")
+      val width = 256
+      val low = Float.NegativeInfinity
+      val rows = Seq(Seq(4f, -1f, 3f, 2f, 3f, 0f, 0f), Seq(-47f, -46f, -45f, -49f, -48f, -50f),
+        Seq(Float.NaN, low), Seq(Float.PositiveInfinity, 0f, Float.PositiveInfinity, Float.NaN))
+      val input = rows.flatMap(_.padTo(width, low)).toArray
+      val policy = ExpertRouting(ExpertGating.Sigmoid, normalize, 1.75f)
+      val expected = Routing.select(input, rows.size, width, used, policy)
+      Using.resource(CudaBackend()) { gpu =>
+        val slots = rows.size * used
+        val scores = gpu.alloc(input.length)
+        gpu.write(scores, input, input.length)
+        val shares = gpu.alloc(slots)
+        val ids = gpu.alloc(slots)
+        gpu.setup.kernels.sigmoidRoute.launch(1, rows.size, width)(scores.ptr, DevPtr.Null, DevPtr.Null, shares.ptr, ids.ptr,
+          width, used, DevPtr.Null, if normalize then 1 else 0, policy.scale, DevPtr.Null)
+        val indices = new Array[Int](slots)
+        val weights = new Array[Float](slots)
+        gpu.setup.driver.download(ids.ptr, indices)
+        gpu.read(shares, 0, weights)
+        assertEquals(indices.zip(weights).toSeq, expected.experts.zip(expected.weights).toSeq)
+      }
 
   private def request(file: GgufFile) = DenseRequest(file, ModelConfig.fromGguf(file), 64, 768, 1)
 

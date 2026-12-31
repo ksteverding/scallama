@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{AttentionTemperature, Backend, Foreseen, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, Span, StateParking, Stowed, WindowRows}
+import scallama.backend.{AttentionTemperature, Backend, EarlyLaunches, GrownKv, Heads, KeptAfter, KvLayout, KvOut, KvParking, KvPool, MemorySize, PageAllocation, Releasable, Rotation, Span, StateParking, Spilled, WindowRows}
 import scallama.cuda.CudaBackend.{DevBuf, DevKv}
 
 /** A card's storage for sequences, as `Backend` asks for it. It holds their keys and values
@@ -26,15 +26,15 @@ private[cuda] trait CudaSequences extends Backend:
     for (((source, size), (target, _)), plane) <- storage.places(from, rows).zip(storage.places(to, rows)).zipWithIndex if size > 0 && inOrder(plane / 2) do
       setup.driver.copy(target, source, size)
   override private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = HostRows.window(setup.driver, storage, cache, end)
-  override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = HostRows.stowed(setup.driver, storage, cache, rows)
+  override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] = HostRows.stowed(setup.driver, storage, cache, rows)
 
   def scaleQueries(q: Buf, span: Span, width: Int, temperature: AttentionTemperature): Unit =
     setup.kernels.scaleQueries.launch(span.n, 1, 256)(q.ptr.floats(span.row0.toLong * width), width, span.pos0, temperature.scale, temperature.originalContext)
 
   override def cutsKv: Boolean = true
   override def cutKv(cache: KvCache, keep: Int, drop: Int, used: Int): Unit = storage.cut(cache, keep, drop, used)
-  override def turnKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
-    storage.turn(cache, layer, row0, rows, kvHeads, headDim, rotation, by)
+  override def rotateKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
+    storage.rotateKeys(cache, layer, row0, rows, kvHeads, headDim, rotation, by)
   override def scoresPages(shape: Heads): Boolean = CudaKvOut.scoreRowsPerBlock(shape.heads, shape.kvHeads, shape.headDim) > 0
   override def poolKv(cache: KvCache, pool: Option[KvPool]): Unit = storage.pool(cache, pool)
   override def outKv(layout: KvLayout): KvOut[KvCache, Buf] = storage.out(layout)
@@ -58,7 +58,7 @@ private[cuda] trait CudaSequences extends Backend:
   def clear(memory: Memory): Unit = states.clear(memory)
   def remember(from: Memory, to: Memory): Unit = states.copy(from, to)
   override private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit = states.copy(from, to, part)
-  override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = HostRows.stowed(setup.driver, states, memory, part)
+  override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Spilled[MemorySize, Memory]] = HostRows.stowed(setup.driver, states, memory, part)
   override private[scallama] def blockIndex(index: Memory, state: Memory): Memory =
     index.copy(history = state.history, historyBytes = state.historyBytes, after = state.after)
   override private[scallama] def keepsAfter: Boolean = true
@@ -66,4 +66,4 @@ private[cuda] trait CudaSequences extends Backend:
 
   /** How many passes the device was given before the host had walked through them, and how
     * many of those had to be run again. */
-  override def foreseenPasses: Option[Foreseen] = Some(setup.driver.foreseenPasses)
+  override def foreseenPasses: Option[EarlyLaunches] = Some(setup.driver.foreseenPasses)

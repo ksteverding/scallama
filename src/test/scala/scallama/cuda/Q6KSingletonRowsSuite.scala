@@ -58,7 +58,7 @@ class Q6KSingletonRowsSuite extends munit.FunSuite:
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
       // The canonical family of stable batching: the standard one keeps its float32 singleton.
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, stableBatching = true)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, stableBatching = true)
       try
         val family = kernels.integer(format)
         val distributed = family.forRows(1)

@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.SoundEncoder
 import scallama.decision.Ask
-import scallama.model.{Assisting, Input, Lens, NextToken, PredictionLayer, SessionCache, SessionRoom, Transformer}
+import scallama.model.{Assisting, CheckStates, Input, Lens, NextToken, Proposer, SessionCache, SessionRoom, Transformer}
 import scallama.sampling.Sampler
 import scallama.vision.ImageEncoder
 import java.util.concurrent.BlockingQueue
@@ -45,7 +45,7 @@ private final class Scheduler(
     /** Called before the loop's teardown when the worker cannot continue. */
     onFatal: (Throwable, Rejection) => Unit = (_, _) => (),
     predictor: Option[NextToken[model.backend.type]] = None,
-    ahead: Option[PredictionLayer[model.type]] = None,
+    ahead: Option[Proposer[model.type]] = None,
     firstPositions: Option[Int] = None,
     /** The memory all slots share, where they do (`SlotPool`). */
     protected val pool: Option[SlotPool] = None,
@@ -55,29 +55,33 @@ private final class Scheduler(
   // With one slot, the assistant answers one request at a time to its end, using drafts
   // (`SpeculativeCompletion`). With several slots, requests take their drafts in the passes
   // they share (`Drafting`). A request alone among several slots does the same with the
-  // model's prediction layer.
+  // model's prediction layer, and any number of requests with a DFlash2 draft.
   private val assistant = assisting.filter(_ => options.parallel == 1).map(alone => alone.bind(_))
-  protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty))
-  protected val drafting  = ahead.orElse(assisting.filter(_ => options.parallel > 1)).map(Drafting[model.type](_, options, stopTokens))
+  protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty, passes.copies))
+  /** The prediction layer reads the rows of a pass as those of one sequence, so it rests while requests run together. */
+  protected def predicting: Option[Predicting] = predictions.filter(_ => active.length == 1)
+  protected val drafting  = ahead.orElse(assisting.filter(_ => options.parallel > 1)).map { proposer =>
+    Drafting[model.type](proposer, options, stopTokens, copying = Option.when(lookup && proposer.alone)(Copying()))
+  }
   protected val blocks = PromptBlocks(model.maxBatch)
   protected val stableBatching = options.stableText(model.config, sharing) && draft.isEmpty && assistant.isEmpty
-  val promptLookup = lookup && model.config.causal && draft.isEmpty && assisting.isEmpty && !stableBatching &&
-    (!model.config.remembers || model.backend.keepsAfter && predictor.isEmpty && ahead.isEmpty)
   protected val naturalPasses = !sharing && options.naturalPasses(model.config, stableBatching, draft.nonEmpty || assistant.nonEmpty)
   private val pageHostBytes = SessionCache.hostBytes / options.parallel
   private def newSlot(first: Int = model.firstPositions) = bounded((bound, drafts) => model.newSession(options.contextSize, sharing, if model.placement.isDefined then options.contextSize else first,
-    cuts = options.pastContext && draft.isEmpty && assistant.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes, bound = bound, drafts = drafts))
+    cuts = options.pastContext && draft.isEmpty && assistant.isEmpty && ahead.isEmpty, pages = options.pagesOut.getOrElse(SessionCache.PagesOut), hostFirst = model.firstPositions, pageHostBytes = pageHostBytes, bound = bound, drafts = drafts))
   protected val idle = LoadParts.slots(model, options.contextSize, options.parallel, sharing)(newSlot(firstPositions.getOrElse(model.firstPositions)))
+  val promptLookup = lookup && model.config.causal && draft.isEmpty && assisting.isEmpty && ahead.isEmpty && !stableBatching &&
+    (!model.config.remembers || model.backend.keepsAfter && (predictor.isEmpty || options.assistantAsComes && options.assistantModel.isEmpty) &&
+      (model.placement.isEmpty || CheckStates.ready(model, options.contextSize)))
   /** Whether a prompt can begin with a copy of what another slot has read. */
   val forks: Boolean = !sharing && draft.isEmpty && assistant.isEmpty && PrefixForks.chosen(model, options)
-  private def beginsAnew(slot: Transformer#Session): Unit = drafting.foreach(_.assisting.beginsAnew(slot))
-  protected val prefixes: Prefixes[model.type] = if sharing then PrefixReuse[model.type](model) else if forks then PrefixForks[model.type](model)(idle, beginsAnew) else Prefixes.Apart[model.type](model)
-  val goesOn: Boolean = idle.head.goesOn
+  protected val prefixes: Prefixes[model.type] = if sharing then PrefixReuse[model.type](model) else if forks then PrefixForks[model.type](model)(idle) else Prefixes.Apart[model.type](model)
+  val beyondContext: Boolean = idle.head.slides
   val initialCacheBytes = if sharing then 0L else idle.iterator.map(s => model.cacheBytes(s.reservedPositions)).sum
   protected val all   = mutable.ArrayBuffer.from(idle) // every session, idle or busy
   // Made when first asked for, once the experts are where they stay: its budget depends on
   // what the host still reads for them.
-  private lazy val parking = Parking.of[model.type](model, options, weights, drafting = draft.isDefined || assistant.isDefined, sharing = sharing, beginsAnew = beginsAnew)
+  private lazy val parking = Parking.of[model.type](model, options, weights, drafting = draft.isDefined || assistant.isDefined, sharing = sharing)
   private[scallama] lazy val parked: Option[Parking[model.type]] = parking.flatMap(_.toOption)
   def parkedIn: Option[Either[String, Long]] = parking.map(_.map(_.budget))
   private final class Waiting(val entry: Command):
@@ -208,7 +212,7 @@ private final class Scheduler(
     command match
       case Command.Fault             => ()
       case Command.Shutdown          => running = false
-      case Command.Aside(run, reply) =>
+      case Command.BetweenPasses(run, reply) =>
         val result = Try(run())
         if !promptLookup then drafting.foreach(_.invalidate())
         result match
@@ -225,7 +229,7 @@ private final class Scheduler(
   private def saved(command: Command, session: model.Session): Option[Saved] = command match
     case Command.Generate(job) if ordinary(job) =>
       val prompt = job.prompt.inputs
-      val needed = if job.request.maxTokens <= 0 || (prompt.length == session.contextSize && !session.goesOn) then 0 else width(job)
+      val needed = if job.request.maxTokens <= 0 || (prompt.length == session.contextSize && !session.slides) then 0 else width(job)
       session.promptOutput(prompt, needed).map(Saved(job, _))
     case _ => None
 
@@ -294,7 +298,7 @@ private final class Scheduler(
                 case _ => ()
               command.generating.filterNot(job => active.exists(_.job eq job)).foreach(_.releaseOutput())
             } finally command.releaseEmbedding()
-            true
+            !(active.nonEmpty && command.yieldsStep)
 
   private def startOn(command: Command, session: model.Session): Unit =
     drafting.foreach(_.invalidate())
@@ -320,10 +324,8 @@ private final class Scheduler(
     val refusal =
       if prompt.isEmpty then Some(Rejection.EmptyPrompt)
       // A sequence that continues beyond its context takes a prompt of any length.
-      else if prompt.length > holds(session) && !session.goesOn then Some(Rejection.ContextOverflow(prompt.length, holds(session)))
-      else if media && command.generating.isDefined && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("images and sound cannot be combined with a draft model"))
+      else if prompt.length > holds(session) && !session.slides then Some(Rejection.ContextOverflow(prompt.length, holds(session)))
       else if command.aloud && talker.isEmpty then Some(Rejection.Unsupported("this model does not speak"))
-      else if command.aloud && draft.isDefined && options.draftModel.isDefined then Some(Rejection.Unsupported("a spoken answer cannot be combined with a draft model"))
       else None
     refusal match
       case Some(reason) =>
@@ -347,7 +349,7 @@ private final class Scheduler(
           case Some(Saved(job, scores)) =>
             job.cached = prompt.length
             job.promptDone(): Unit
-            activate(job, session)(steps.advance(job, session, scores) || predictions.exists(_.continue(job, session, 0, steps)))
+            activate(job, session)(steps.advance(job, session, scores) || predicting.exists(p => p.ready(session, first = true) && p.continue(job, session, 0, steps)))
             None
           case None =>
             val reuse = if !reusable then Reuse.Fresh
@@ -381,13 +383,13 @@ private final class Scheduler(
     */
   private def reusePrefix(request: Start, held: String, reuse: Reuse): Int =
     import request.*
-    import Parking.Take
+    import Parking.RestoreLimit
     val take = command.generating.filter(ordinary) match
-      case Some(_) if stableBatching => Take.Fixed(blocks.boundary)
+      case Some(_) if stableBatching => RestoreLimit.Fixed(blocks.boundary)
       case Some(job) if naturalPasses =>
         def pass(n: Int) = n / model.maxPass * model.maxPass
-        if job.request.sampling.seed.isDefined then Take.Fixed(pass) else Take.FixedFrom(model.maxPass, pass)
-      case _ => Take.All
+        if job.request.sampling.seed.isDefined then RestoreLimit.Fixed(pass) else RestoreLimit.FixedFrom(model.maxPass, pass)
+      case _ => RestoreLimit.All
     val common = reuse match
       case Reuse.Fresh => 0
       case Reuse.Prefix => session.history.boundPrefix(prompt, command.sourceKeys).min(prompt.length - 1)
@@ -406,7 +408,7 @@ private final class Scheduler(
 
   private def start(request: Start, shared: Int): Boolean =
     import request.*
-    val from = GoingOn.begin(session, prompt, shared, plain = !media && !command.aloud)
+    val from = PromptStart.begin(session, prompt, shared, plain = !media && !command.aloud)
     predictions.foreach(_.begin(session, command.generating, from))
     command match
       case Command.Generate(job) =>
@@ -417,9 +419,8 @@ private final class Scheduler(
         for (speaker, marks) <- talker; aloud <- job.aloud do
           val ordered = aloud.copy(onSound = samples => { job.deliver(); if !job.ended then aloud.onSound(samples) })
           speaking(job) = Talk(speaker, marks, prompt.last, ordered, job.sampler, job.request.sampling.seed)
-        // A draft model that was not named with --draft is not used for media and speech,
-        // just as an assistant is not used.
-        val proposer = draft.filter(_ => options.draftModel.isDefined || (!media && !command.aloud)).map(Left(_)).orElse(assistant.filter(_ => !media && !command.aloud).map(bind => Right(bind(session))))
+        // Behind an image or sound, and for a spoken answer, a request takes plain steps.
+        val proposer = if media || command.aloud then None else draft.map(Left(_)).orElse(assistant.map(bind => Right(bind(session))))
         activate(job, session) {
           proposer match
             case Some(small) if job.constrained.isEmpty && canWiden(job) =>
@@ -438,18 +439,14 @@ private final class Scheduler(
         session.truncate(0): Unit
         EmbeddingRequests.deliver(command, reply, tokens.length)(session.embedding(tokens, pooling))
         false
-      case Command.Lens(inputs, taps, top, reply) =>
-        // The state after each layer is read in the pass, so nothing is taken from the cache.
-        session.truncate(0): Unit
-        val refusal = if inputs.length > model.maxPass then Some(Rejection.PassOverflow(inputs.length, model.maxPass))
-          else session.overflow(inputs.length).map(Command.refusal(_, session.contextSize))
-        reply.complete(refusal.toLeft(Lens.read(model)(session, inputs, taps, top)))
+      case lens: Command.Lens =>
+        lens.reply.complete(Right(Lens.read(model)(session, lens.plan)))
         false
       case Command.Decide(asks, sources, reply, _) =>
         val rows = mediaRows.of(sources, asks.head.media, command.cancelled, () => command.progressed())
         reply.complete(Right(EmbeddingCancellation.during(() => command.cancelled, () => command.progressed())(Ask.scores(session, asks, whole = !model.config.causal, rows))))
         false
-      case Command.Reserved(_) | _: Command.Aside | Command.Encode(_, _, _, _, _, _) | Command.Fault | Command.Shutdown => false
+      case Command.Reserved(_) | _: Command.BetweenPasses | Command.Encode(_, _, _, _, _, _) | Command.Fault | Command.Shutdown => false
 
   /** A first step can finish at once and call user code. The job is registered first, so
     * that even a fatal worker exit releases its caller in the scheduler's cleanup. A job that
@@ -486,7 +483,11 @@ private final class Scheduler(
       runBatch(group, shares(group.map(_.job), Math.max(group.length, batch - drafted), limit - drafted), Pass.Normal)
     if !stableBatching then
       val separate = drafted == 0 && ready.size == 2 && ready.forall(_.job.hasDecodeRow) && model.placement.exists(_.separatePair)
-      if separate then ready.foreach(r => normal(Vector(r))) else normal(ready)
+      if separate && drafting.exists(!_.assisting.alone) then
+        // Both ordinary steps belong to the same timed round. Propose after the second.
+        runBatch(Vector(ready.head), Vector(1), Pass.PairFirst)
+        runBatch(Vector(ready.last), Vector(1), Pass.PairLast)
+      else if separate then ready.foreach(r => normal(Vector(r))) else normal(ready)
     else
       val (eligible, other) = ready.partition(r => ordinary(r.job))
       val (prompts, decode) = eligible.partition(_.job.completionTokens == 0)

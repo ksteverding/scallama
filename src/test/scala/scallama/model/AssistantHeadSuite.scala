@@ -67,8 +67,8 @@ class AssistantHeadSuite extends munit.FunSuite:
   test("Clef scores full and partial batches with a wide scorer") {
     val tokens = Array(0, 2, 1, 2, 1, 0, 2, 0)
     val states = tokens.flatMap(id => embeddings(id))
-    val questions = Seq(Asked(1, Stretch(0, 1)), Asked(1, Stretch(1, 2)))
-    val options = Seq(Offered(1, Stretch(2, 4)), Offered(0, Stretch(4, 5)), Offered(1, Stretch(5, 6)), Offered(0, Stretch(6, 8)))
+    val questions = Seq(Asked(1, WordRange(0, 1)), Asked(1, WordRange(1, 2)))
+    val options = Seq(Offered(1, WordRange(2, 4)), Offered(0, WordRange(4, 5)), Offered(1, WordRange(5, 6)), Offered(0, WordRange(6, 8)))
     for width <- Seq(4, 5) do withClef(width) { file =>
       Using.resource(CpuBackend()) { cpu =>
         // Both widths load: with one head any width is whole heads.
@@ -94,8 +94,8 @@ class AssistantHeadSuite extends munit.FunSuite:
     )
     val tokens = Array(0, 0, 2, 1, 2, 1, 0, 1)
     val states = tokens.flatMap(id => embeddings(id))
-    val questions = Seq(Asked(1, Stretch(0, 1)))
-    val options = (1 until tokens.length).map(i => Offered(0, Stretch(i, i + 1)))
+    val questions = Seq(Asked(1, WordRange(0, 1)))
+    val options = (1 until tokens.length).map(i => Offered(0, WordRange(i, i + 1)))
     val a = 1 / Math.sqrt(1 + 1e-5)
     val expected = Seq(a, 0.0, -a, 0.0, -a, a, -a)
     withClef(width = 2, weights = weights) { file =>
@@ -132,8 +132,8 @@ class AssistantHeadSuite extends munit.FunSuite:
     withClef() { file =>
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 2)
-        val questions = Seq(Asked(1, Stretch(0, 1)))
-        val options = Seq(Offered(0, Stretch(1, 2)), Offered(0, Stretch(2, 3)))
+        val questions = Seq(Asked(1, WordRange(0, 1)))
+        val options = Seq(Offered(0, WordRange(1, 2)), Offered(0, WordRange(2, 3)))
         val prompt = Array(0, 1, 0)
         Using.resources(model.newSession(8), model.newSession(8)) { (used, fresh) =>
           val _ = used.jointScores(Array(2, 2, 2), questions, options)
@@ -142,7 +142,7 @@ class AssistantHeadSuite extends munit.FunSuite:
           assertEquals(used.position, prompt.length)
           assertEquals(scores, expected)
           // A malformed second request must also leave the previous prompt intact.
-          intercept[IllegalArgumentException](used.jointScores(Array(1, 2, 1), questions, options.updated(0, Offered(0, Stretch(2, 1)))))
+          intercept[IllegalArgumentException](used.jointScores(Array(1, 2, 1), questions, options.updated(0, Offered(0, WordRange(2, 1)))))
           assertEquals(used.position, prompt.length)
           assertEquals(used.commonPrefix(Input.tokens(prompt)), prompt.length)
         }
@@ -155,15 +155,15 @@ class AssistantHeadSuite extends munit.FunSuite:
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 2)
         val tokens = Array(0, 1)
-        val questions = Seq(Asked(1, Stretch(0, 1)))
-        val options = Seq(Offered(0, Stretch(1, 2)))
+        val questions = Seq(Asked(1, WordRange(0, 1)))
+        val options = Seq(Offered(0, WordRange(1, 2)))
         val invalid = Seq(
-          ("empty option span", tokens, questions, Seq(Offered(0, Stretch(1, 1)))),
-          ("reversed option span", tokens, questions, Seq(Offered(0, Stretch(2, 1)))),
-          ("option past the prompt", tokens, questions, Seq(Offered(0, Stretch(1, 3)))),
-          ("negative question start", tokens, Seq(Asked(1, Stretch(-1, 1))), options),
-          ("unknown option owner", tokens, questions, options :+ Offered(1, Stretch(1, 2))),
-          ("unknown question kind", tokens, Seq(Asked(3, Stretch(0, 1))), options),
+          ("empty option span", tokens, questions, Seq(Offered(0, WordRange(1, 1)))),
+          ("reversed option span", tokens, questions, Seq(Offered(0, WordRange(2, 1)))),
+          ("option past the prompt", tokens, questions, Seq(Offered(0, WordRange(1, 3)))),
+          ("negative question start", tokens, Seq(Asked(1, WordRange(-1, 1))), options),
+          ("unknown option owner", tokens, questions, options :+ Offered(1, WordRange(1, 2))),
+          ("unknown question kind", tokens, Seq(Asked(3, WordRange(0, 1))), options),
           ("question without options", tokens, questions, Nil),
           ("empty prompt", Array.empty[Int], questions, options),
         )
@@ -188,9 +188,9 @@ class AssistantHeadSuite extends munit.FunSuite:
     MadeUpGguf.withFile(meta, MadeUpGguf.denseDecoder(8)) { file =>
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 2)
-        val taps = Lens.taps(model.config, LensAsk(positions = LensPositions.At(1)), 2).toOption.get
+        val taps = Lens.taps(model.config, LensAsk(positions = LensPositions.Selected(Seq(1))), 2).toOption.get
         Using.resource(model.newSession(8)) { session =>
-          intercept[IllegalArgumentException](Lens.read(model)(session, Input.tokens(Array(0)), taps, 1))
+          intercept[IllegalArgumentException](Lens.read(model)(session, LensPlan(Input.tokens(Array(0)), taps, 1)))
           assertEquals(session.position, 0)
         }
       }

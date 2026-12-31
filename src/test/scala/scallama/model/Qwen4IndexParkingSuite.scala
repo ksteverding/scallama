@@ -48,7 +48,7 @@ class Qwen4IndexParkingSuite extends munit.FunSuite:
           val states = ends.map(at => at -> pages(rows.via.pages(at))).toMap
           Using.resource(model.newSession(256)) { source =>
             read(source, prompt.length, mark = true)
-            assertEquals(rows.places(source, 1), ends)
+            assertEquals(rows.markPositions(source, 1), ends)
             try
               whole.indices.foreach(page => rows.out(source, page, whole(page)))
               states.foreach((at, state) => rows.out(source, at, state))

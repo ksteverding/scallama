@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.median
-import scallama.backend.{Closing, TrialReading}
+import scallama.backend.{Closing, TrialConditions}
 import java.lang.foreign.MemorySegment
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
@@ -59,7 +59,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
   /** Count complete CPU passes while the copy loop is active, and count only copies that begin and
     * end inside the CPU window. Use different matrices for the CPU pass and the copy.
     */
-  def rates(i: Int, bytes: Long, read: () => TrialReading)(cpu: => Unit): TrialReading.Result[(Double, DenseOverlap.Rates)] =
+  def rates(i: Int, bytes: Long, read: () => TrialConditions)(cpu: => Unit): TrialConditions.Result[(Double, DenseOverlap.Rates)] =
     val source = pages(i)
     def transfer(): Unit =
       io.upload(source, independent = true)
@@ -69,7 +69,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
       val begin = System.nanoTime()
       transfer()
       sizes(i).toDouble / (System.nanoTime() - begin).max(1L)
-    val isolated = TrialReading.assessed(read)(Seq.fill(3)(solo()).median)(_ => false)
+    val isolated = TrialConditions.assessed(read)(Seq.fill(3)(solo()).median)(_ => false)
     Using.resource(Executors.newSingleThreadExecutor()) { worker =>
       def sample() =
         val ready = CountDownLatch(1)
@@ -103,7 +103,7 @@ private[cuda] final class DenseTransfer(io: DenseTransfer.Channel, layers: Index
           stop.set(true)
           copying.join(): Unit
         DenseOverlap.Rates(rate, complete.get().toDouble * sizes(i) / copying.join().max(1L))
-      val both = TrialReading.assessed(read)(Seq.fill(3)(sample()).median(using Ordering.by(r => r.cpu + r.link)))(_ => false)
+      val both = TrialConditions.assessed(read)(Seq.fill(3)(sample()).median(using Ordering.by(r => r.cpu + r.link)))(_ => false)
       isolated.basedOn(both).map(_ -> both.value)
     }
 
@@ -129,7 +129,7 @@ private[cuda] object DenseTransfer:
 
   def apply(driver: Driver, to: DevPtr, layers: IndexedSeq[Seq[TensorInfo]]): DenseTransfer =
     val io = new Channel:
-      private val stream = driver.beside(1)
+      private val stream = driver.copyStream(1)
       def pin(bytes: Long): MemorySegment = driver.allocPinned(bytes)
       def free(page: MemorySegment): Unit = driver.freePinned(page)
       def follow(): Unit = stream.follow()

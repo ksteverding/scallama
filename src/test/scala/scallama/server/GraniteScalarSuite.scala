@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt, StrictToolFormat}
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, Sampler, SamplingParams}
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, ToolChoice}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader, SampledText, ToolChoice}
 import scallama.tokenizer.templates.Qwen3Coder
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -128,8 +128,8 @@ class GraniteScalarSuite extends munit.FunSuite:
     val offered = Seq(ujson.Obj("name" -> "lookup"))
     for reader <- Seq(ResponseReader(granite, false, offered), ResponseReader(granite, false, offered).streaming) do
       val out = reader.feed(wire) ++ reader.finish()
-      assertEquals(out.collect { case Piece.Calls(found) => found }, Nil)
-      assertEquals(out.collect { case Piece.Content(text) => text }.mkString, wire)
+      assertEquals(out.collect { case ResponseEvent.Calls(found) => found }, Nil)
+      assertEquals(out.collect { case ResponseEvent.Content(text) => text }.mkString, wire)
   }
 
   test("Granite rejects a historical parameter that its JSON reader finds too deep") {

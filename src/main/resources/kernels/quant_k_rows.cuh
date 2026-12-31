@@ -113,6 +113,43 @@ __device__ __forceinline__ void q6_k_rows(const u8* w, const float* x, int cols,
     }
 }
 
+// Q2_K and Q3_K. As in Q6_K, sixteen lanes cover a block. A lane takes four consecutive
+// positions in each of the four 32-position groups whose codes share a word.
+template<int Bits, int Inputs, int Outputs>
+__device__ __forceinline__ void low_k_rows_fp32(const u8* w, const float* x, int cols, float (&sum)[Inputs][Outputs]) {
+    const int lane = threadIdx.x % WARP, half = (lane / 8) % 2, k = lane % 8;
+    const int nb = cols / 256;
+    for (int ib = lane / 16; ib < nb; ib += 2) {
+        unsigned codes[Outputs][4];
+        float scale[Outputs][4], minimum[Outputs][4];
+        #pragma unroll
+        for (int o = 0; o < Outputs; o++) {
+            const u8* b = w + ((size_t)o * nb + ib) * low_k_bytes<Bits>();
+            #pragma unroll
+            for (int g = 0; g < 4; g++) {
+                low_k_scale<Bits>(b, 8 * half + 2 * g + k / 4, scale[o][g], minimum[o][g]);
+                codes[o][g] = low_k_word<Bits>(b, 4 * half + g, 4 * k);
+            }
+        }
+        #pragma unroll
+        for (int t = 0; t < Inputs; t++) {
+            #pragma unroll
+            for (int g = 0; g < 4; g++) {
+                const float4 v = *reinterpret_cast<const float4*>(x + (size_t)t * cols + 256 * ib + 128 * half + 32 * g + 4 * k);
+                const float all = v.x + v.y + v.z + v.w;
+                #pragma unroll
+                for (int o = 0; o < Outputs; o++) {
+                    const unsigned q = codes[o][g];
+                    const float p = pair_sum((float)(s8)q, v.x, (float)(s8)(q >> 8), v.y);
+                    const float r = __fmaf_rn((float)(s8)(q >> 24), v.w, __fmaf_rn((float)(s8)(q >> 16), v.z, p));
+                    sum[t][o] = __fmaf_rn(scale[o][g], r, sum[t][o]);
+                    if constexpr (Bits == 2) sum[t][o] = __fmaf_rn(-minimum[o][g], all, sum[t][o]);
+                }
+            }
+        }
+    }
+}
+
 #ifdef CODEBOOK
 template<int FMT, int Inputs, int Outputs>
 __device__ __forceinline__ void iq_rows_fp32(const u8* w, int r, const float* x, int cols, float (&sum)[Inputs][Outputs]) {
@@ -132,12 +169,12 @@ __device__ __forceinline__ void iq_rows_fp32(const u8* w, int r, const float* x,
                 for (int k = 0; k < 4; ++k) {
                     #pragma unroll
                     for (int j = 0; j < 4; ++j) {
-                        a0 += (float)(s8)(words[k] >> (8 * j)) * xt[4 * k + j];
-                        a1 += (float)(s8)(words[4 + k] >> (8 * j)) * xt[16 + 4 * k + j];
+                        a0 = __fmaf_rn((float)(s8)(words[k] >> (8 * j)), xt[4 * k + j], a0);
+                        a1 = __fmaf_rn((float)(s8)(words[4 + k] >> (8 * j)), xt[16 + 4 * k + j], a1);
                     }
                 }
-                if constexpr (IqTraits<FMT>::halves == 2) sum[t][o] += d.x * a0 + d.y * a1;
-                else sum[t][o] += d.x * (a0 + a1);
+                if constexpr (IqTraits<FMT>::halves == 2) sum[t][o] += pair_sum(d.x, a0, d.y, a1);
+                else sum[t][o] = __fmaf_rn(d.x, a0 + a1, sum[t][o]);
             }
         }
     }
@@ -156,6 +193,7 @@ __device__ __forceinline__ void nib_rows(const u8* w, int r, const float* x, int
     }
 }
 
+// `Bits` is 4 or 6 for Q4_K and Q6_K, and the GGML type of any other format.
 // The caller supplies at least one full tile. A short final tile reads the last
 // complete tile and writes only its own suffix, including when both axes are short.
 template<int Bits, int Inputs, int Outputs, bool Grouped = false>
@@ -165,8 +203,9 @@ __device__ __forceinline__ void matmul_k_rows(const u8* w, const float* x, float
     const int firstIn = Grouped ? 0 : blockIdx.y * Inputs;
     const int r = Outputs == 1 ? firstOut : min(firstOut, rows - Outputs);
     const int b = Inputs == 1 ? firstIn : min(firstIn, count - Inputs);
-    constexpr bool nibbles = Bits != 4 && Bits != 6; // the four-bit formats of mxfp4.cuh by their GGML type
-    if (!nibbles) w += (size_t)r * (cols / 256) * (Bits == 4 ? 144 : 210);
+    constexpr int low = Bits == 10 ? 2 : Bits == 11 ? 3 : 0; // Q2_K, Q3_K
+    constexpr int block = Bits == 4 ? 144 : Bits == 6 ? 210 : low ? low_k_bytes<low>() : 0;
+    w += (size_t)r * (cols / 256) * block; // the others find row r themselves
     x += (size_t)b * cols;
     float sum[Inputs][Outputs] = {};
 #ifdef CODEBOOK
@@ -175,8 +214,9 @@ __device__ __forceinline__ void matmul_k_rows(const u8* w, const float* x, float
     } else
 #endif
     if constexpr (Bits == 4) q4_k_rows(w, x, cols, sum);
-    else if constexpr (nibbles) nib_rows<Bits>(w, r, x, cols, sum);
-    else q6_k_rows(w, x, cols, sum);
+    else if constexpr (Bits == 6) q6_k_rows(w, x, cols, sum);
+    else if constexpr (low != 0) low_k_rows_fp32<low>(w, x, cols, sum);
+    else nib_rows<Bits>(w, r, x, cols, sum);
     #pragma unroll
     for (int t = 0; t < Inputs; t++) {
         #pragma unroll

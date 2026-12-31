@@ -40,14 +40,14 @@ class ParkedStatesSuite extends munit.FunSuite with TinyRecurrentFiles:
               made
             val (gone, stays) = (begun(), begun())
             val stood = prompt ++ said(6, 3)
-            assertEquals(rows.places(gone, 1), Seq(at, stood.length))
-            assertEquals(rows.places(gone, at + 1), Seq(stood.length))
+            assertEquals(rows.markPositions(gone, 1), Seq(at, stood.length))
+            assertEquals(rows.markPositions(gone, at + 1), Seq(stood.length))
             val pages = (0 until stood.length / KvPages.BlockSize).map { page =>
               val to = rows.via.allocate().get
               rows.out(gone, page, to)
               to
             }
-            val states = rows.places(gone, 1).map { place =>
+            val states = rows.markPositions(gone, 1).map { place =>
               val to = IndexedSeq.fill(rows.via.pages(place))(rows.via.allocate().get)
               rows.out(gone, place, to)
               place -> to

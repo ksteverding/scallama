@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
-import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvWanted, KvWrites, Loudness, MambaShape, MambaWeights, MemoryUse, Preparing, RopePairing, Rotation, Span, SquaredExperts, StablePass}
+import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvFormatNeeds, KvWrites, Loudness, MambaShape, MambaWeights, MemoryUse, StartProgress, RopePairing, Rotation, Span, SquaredExperts, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.annotation.unroll
 
@@ -71,8 +71,8 @@ final class CudaBackend(
     val deviceIndex: Int = 0, exact: Boolean = false, gemmMinBatch: Int = 9, expertCacheBytes: Option[Long] = None, tiledMaxRows: Option[Int] = None,
     largerTilesFrom: Option[Int] = None, productsBy: Option[String] = None, attentionBy: Option[String] = None, rowWarps: Option[Int] = None, rowTiles: Option[Int] = None,
     foresight: Boolean = true, powerThrottled: Option[Boolean] = None, @unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unroll pagedAttentionBy: Option[String] = None,
-    @unroll stableBatching: Boolean = false, @unroll preparing: Preparing = Preparing.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
-    @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvWanted] = None, @unroll halfRows: Option[Boolean] = None,
+    @unroll stableBatching: Boolean = false, @unroll preparing: StartProgress = StartProgress.Silent, @unroll model: Option[String] = None, @unroll footprint: Option[Footprint] = None,
+    @unroll adapting: Boolean = true, @unroll kvWanted: Option[KvFormatNeeds] = None, @unroll halfRows: Option[Boolean] = None,
     @unroll expertsBy: Option[String] = None, @unroll expertFiles: Seq[scallama.gguf.GgufFile | java.nio.file.Path] = Nil, @unroll dense: Option[DenseRequest] = None, @unroll encoderOnly: Boolean = false, @unroll scoreCap: Option[Float] = None,
     @unroll addedGroups: Option[Set[KernelRows.Added]] = None, @unroll pagedPrepareBy: Option[String] = None, @unroll situ: Option[Activation.Situ] = None, @unroll reporting: Boolean = false,
 )
@@ -100,10 +100,10 @@ final class CudaBackend(
     val checking = sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1")
     val meter = if checking || !exact then take(Nvml.meter(driver))(_.foreach(_.close())) else None
     /** What is kept on disk between runs is the compiled kernels and what was measured on
-      * this device with them (`Kept`). `SCALLAMA_CACHE_DIR` says where. If it is empty,
+      * this device with them (`FileStore`). `SCALLAMA_CACHE_DIR` says where. If it is empty,
       * nothing is kept.
       */
-    val kept       = Kept.byDefault.reporting(preparing)
+    val kept       = FileStore.byDefault.reporting(preparing)
     val packedKv = choice.format == KvCacheType.Q8
     val pagedMode = named("paged_attention", pagedAttentionBy, Overrides.pagedAttentionWays)(identity)
     val attentionWay = named("attention", attentionBy, AttentionPlan.Way.values)(_.name)
@@ -116,7 +116,7 @@ final class CudaBackend(
     // another card of the same name, measures everything anew, including what was found
     // while serving. That takes a second or two.
     val calibration = EncoderImages.Keys(driver, kernels, exact, gemmMinBatch, rowWarps, rowTiles, halfRows)
-    private val measurements = if driver.tuningDevice.isDefined then trialStore.orElse(kept) else Kept(None, preparing)
+    private val measurements = if driver.tuningDevice.isDefined then trialStore.orElse(kept) else FileStore(None, preparing)
     // What was seen of the card while serving belongs to the card together with the model,
     // independently of the kernels. When the card is stated to be throttled or free, nothing an earlier run tried while
     // serving is taken either. The start then makes the choice of a start that knows nothing.
@@ -135,7 +135,7 @@ final class CudaBackend(
 
     val remembered = calibration.remembered(measurements, encoderOnly, packedKv, blas, powerLimit.exists(_.throttled))
     dense.foreach(d => EncoderAttention.checkWhole(d.config, exact, blas.isDefined, kernels.attendBatch.keySet))
-    private val attentionStore = if encoderOnly || exact then remembered else Remembered(measurements, s"${calibration.source}|attention|q8=$packedKv|cuBLAS=${blas.map(_.version)}")
+    private val attentionStore = if encoderOnly || exact then remembered else MeasureStore(measurements, s"${calibration.source}|attention|q8=$packedKv|cuBLAS=${blas.map(_.version)}")
     val decodedWeights = DecodedWeights(arena, () => !expertStore.registered)
     val products       = Products(
       driver, arena, kernels, blas, gemmMinBatch, tiledMaxRows, largerTilesFrom, decodedWeights, named("products", productsBy, Calibration.Route.values)(_.name),
@@ -146,7 +146,7 @@ final class CudaBackend(
     val attending = Attention(driver, arena, kernels, exact, blas, gemmMinBatch, attentionWay, Some(attentionStore), () => products.pass.apart, q8 = packedKv)
     val target = DenseTarget(split, r => DenseDevice(r,
       DensePlan(arena, kernels, stable = stableBatching, format = choice.format, autoKv = kvCacheType == KvCacheType.Auto, deviceKey = calibration.source, reporting = reporting),
-      products, admission, () => trialReading, DensePartner.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
+      products, admission, () => trialReading, DraftPlacement.draftStep(deviceIndex, exact = exact, stable = stableBatching, format = choice.format, gemmMinBatch = gemmMinBatch)))
 
     val caches = CacheStorage(driver, arena, kernels, exact, packedKv, direct = attentionWay.forall(_ == AttentionPlan.Way.Rows), pagedMode.contains("gather"))
 
@@ -169,7 +169,7 @@ final class CudaBackend(
   private[cuda] val arena = setup.arena
   private[cuda] val remembered = setup.remembered
   override private[scallama] lazy val encoderOps: CudaEncoderOps = CudaEncoderOps(driver, arena, kernels, products, blas.isDefined, workspace, stableBatching, () => trialReading)
-  override private[scallama] lazy val overRows: Option[HeldAttention] = Some(HeldAttention(driver, caches, attending, exact, capsScoresAt, gainOf))
+  override private[scallama] lazy val overRows: Option[HostAttention] = Some(HostAttention(driver, caches, attending, exact, capsScoresAt, gainOf))
   override val kvChoice = setup.choice
   override private[scallama] def splitting: Boolean = split.nonEmpty
   override private[scallama] def moreDenseLayers: Option[Int] = dense.flatMap(target.more)
@@ -215,10 +215,12 @@ final class CudaBackend(
 
   private val foreseeing = !splitting && foresight && !sys.env.get("SCALLAMA_FORESIGHT").contains("0")
   private val decode = DecodePasses(driver, products, pageReads, expertStore, remembering, powerLimit, adaptive, foreseeing)
-  override def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A = decode.foreseen(of, sequences, meanwhile)(pass)
-  override private[scallama] def foreseen[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit, memories: Seq[Recurrent.State])(pass: => A): A = decode.foreseen(of, sequences, meanwhile, memories)(pass)
+  override def launchEarly[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit)(pass: => A): A = decode.foreseen(of, sequences, meanwhile)(pass)
+  override private[scallama] def launchEarly[A](of: Any, sequences: Seq[(DevKv, Int)], meanwhile: () => Unit, memories: Seq[Recurrent.State])(pass: => A): A = decode.foreseen(of, sequences, meanwhile, memories)(pass)
 
   def weight(stored: TensorInfo): Weight = target.weight(stored)(WeightUpload.checked(stored, kernels, driver, slabs, preparing, _))
+
+  override private[scallama] def uncapped(w: Weight): Weight = w.copy(uncapped = true)
 
   override private[scallama] def imageStage(total: Long, largest: Long, temporary: Boolean, buffers: Long): Option[TensorInfo => Weight] =
     Option.when(total > largest && residentKvRoom(0, 0, Nil).exists(_ < WeightSlabs.atMost(total) + buffers))(WeightUpload.imageStage(largest, kernels, driver, slabs, temporary))
@@ -272,8 +274,8 @@ final class CudaBackend(
     val MemoryUse(free, total) = driver.memory
     val device = f"$name: compute capability ${driver.capabilityDescribed}, ${driver.multiprocessors} multiprocessors, " +
       f"${total / 1e9}%.1f GB of memory (${free / 1e9}%.1f GB free)"
-    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.singletonReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches (keys left in Q8 for the Q8-K kernel)") ++ attending.describe)
-  override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.singletonReport) ++ adaptive.toSeq.flatMap(_.afterWork) ++
+    device +: (powerLimit.toSeq.map(_.described) ++ adaptive.flatMap(_.described) ++ Option.unless(exact)(products.oneRowReport) ++ (if exact then Seq("products: fixed float32 row reductions") else products.describe) ++ Option.when(packedKv)("KV cache: Q8 blocks, FP16 gathered attention for prompt batches (keys left in Q8 for the Q8-K kernel)") ++ attending.describe)
+  override def afterWork: Seq[String] = powerLimit.toSeq.flatMap(_.afterWork) ++ Option.unless(exact)(products.oneRowReport) ++ adaptive.toSeq.flatMap(_.afterWork) ++
     Option.when(arena.mostScratch > 0)(f"scratch: passes held at most ${arena.mostScratch / 1e6}%.0f MB at once")
   override private[scallama] def servingReady(): Unit = if expertStore.prepareServing() || splitting then
     val _ = decodedWeights.room
@@ -325,7 +327,7 @@ final class CudaBackend(
   private val rotationOnDevice = CudaRotation(driver, arena, axisPlaces)
 
   def rope(x: Buf, span: Span, heads: Int, headDim: Int, frequencies: Array[Double], pairing: RopePairing, positions: Option[AxisPositions]): Unit =
-    if headDim >= 2 then rotationOnDevice.turn(kernels.rope, x.ptr, span, heads, headDim, Rotation(frequencies, pairing, positions))
+    if headDim >= 2 then rotationOnDevice.rotateHeads(kernels.rope, x.ptr, span, heads, headDim, Rotation(frequencies, pairing, positions))
 
   // ---- steps of a layer in one launch each ----
 
@@ -425,7 +427,7 @@ final class CudaBackend(
 
   override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
     val set = expertStore.registerUngated(up, down, used, Some(DevExperts.Choice.of(choice, weight(choice))))
-    (x, router, n, out) => mixtures(x.ptr, n, router, set, used, Activation.Relu, out.ptr, routing)
+    (x, by, router, n, out) => mixtures(x.ptr, n, router, set, used, Activation.Relu, out.ptr, routing, routerInput = Some(by.ptr))
 
   def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights, shape: DeltaShape, eps: Float, out: Buf): Unit =
     import weights.*
@@ -572,12 +574,13 @@ final class CudaBackend(
 
 object CudaBackend:
   // A first-start test needs an empty store of measurements.
-  private[cuda] val trialStore: ScopedValue[Kept] = ScopedValue.newInstance()
+  private[cuda] val trialStore: ScopedValue[FileStore] = ScopedValue.newInstance()
   // Pressure tests can limit just one arena without filling the device.
   private[cuda] val arenaDriver: ScopedValue[DeviceBlocks => DeviceBlocks] = ScopedValue.newInstance()
 
   final case class DevBuf(ptr: DevPtr, length: Option[Long] = None)
-  final case class DevWeight(ptr: DevPtr, tpe: GgmlType, rows: Int, cols: Int, staged: Boolean = false, rowOnly: Boolean = false)
+  /** @param uncapped whether its inputs have no bound (`Backend.uncapped`) */
+  final case class DevWeight(ptr: DevPtr, tpe: GgmlType, rows: Int, cols: Int, staged: Boolean = false, rowOnly: Boolean = false, uncapped: Boolean = false)
 
   /** Keys and values of all layers in one block each; layer `l` starts at byte `offsets(l)`. */
   final case class DevKv(k: DevPtr, v: DevPtr, layout: KvLayout, offsets: IndexedSeq[Long], @unroll paging: Option[CudaKvPages] = None) extends KvWrites:

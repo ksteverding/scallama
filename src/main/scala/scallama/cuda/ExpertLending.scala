@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.withValue
-import scallama.backend.{Closing, LendingWorth}
+import scallama.backend.{Closing, LendingBenefit}
 import java.util.Arrays
 import scala.collection.mutable
 import scala.util.control.NoStackTrace
@@ -70,14 +70,14 @@ private[cuda] final class ExpertLending(workspace: ExpertWorkspace, tiers: Seq[E
     * asked for.
     */
   private var gains = Option.empty[Gains]
-  def worth(bytes: Long, link: Double)(each: => Seq[(Long, Double)]): LendingWorth =
+  def worth(bytes: Long, link: Double)(each: => Seq[(Long, Double)]): LendingBenefit =
     val now = gains.getOrElse {
       val best = each.sortBy((size, saved) => -saved / size)
       Gains(best.scanLeft(0L)(_ + _._1).toArray, best.scanLeft(0.0)(_ + _._2).toArray)
     }
     gains = Some(now)
     val at = Arrays.binarySearch(now.bytes, bytes)
-    LendingWorth(now.nanos(if at >= 0 then at else -at - 2), 1 / link)
+    LendingBenefit(now.nanos(if at >= 0 then at else -at - 2), 1 / link)
 
 private[cuda] object ExpertLending:
   /** Expert slots of one size for the experts of some layers, some of which are lent. */

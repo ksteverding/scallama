@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.{Engine, EngineOptions}
-import scallama.backend.{EncoderLayout, Footprint, KvCacheType, KvWanted}
+import scallama.backend.{EncoderLayout, Footprint, KvCacheType, KvFormatNeeds}
 
 class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
   test("decoder startup gets the weights-only placement, KV choice and slot context") {
@@ -12,7 +12,7 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
     val operand = encoder.scratch(replace = true)
     val ws = EncoderWorkspace(encoder, () => operand.discard(), Some(shared))
     val native = Footprint(Nil, 2L << 30, Seq(Footprint.Cached(65536, Int.MaxValue)), 8192)
-    val wanted = KvWanted(8192, 1, native, native.copy(layers = Seq(Footprint.Cached(32768, Int.MaxValue))), Set(128), None)
+    val wanted = KvFormatNeeds(8192, 1, native, native.copy(layers = Seq(Footprint.Cached(32768, Int.MaxValue))), Set(128), None)
     def startup() =
       val decoder = DeviceMemory(driver, Some(shared))
       val kv = Fits.choice(Some(wanted), KvCacheType.Auto, decoder)

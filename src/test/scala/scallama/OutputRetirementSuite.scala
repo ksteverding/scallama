@@ -188,9 +188,9 @@ class OutputRetirementSuite extends munit.FunSuite:
   test("a failed shared decoder pass gives each claim back before its caller sees the refusal") {
     SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
       val cpu = new CpuBackend():
-        override def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+        override def launchEarly[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
           if sequences.size == 2 then throw scallama.model.ContextOverflow(65, 64)
-          super.foreseen(of, sequences, meanwhile)(pass)
+          super.launchEarly(of, sequences, meanwhile)(pass)
       Using.resource(cpu) { backend =>
         val model = Transformer(backend, file, maxBatch = 4)
         val tokenizer = Tokenizer.fromGguf(file)
@@ -223,9 +223,9 @@ class OutputRetirementSuite extends munit.FunSuite:
   test("a refusal can flush a partial stop string even when the response budget is exhausted") {
     SlidingWindowFixture.modelFile(52, everywhere = true, assistant = true, constantOutput = true, eos = 16) { file =>
       val cpu = new CpuBackend():
-        override def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+        override def launchEarly[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
           if sequences.head._2 == 2 then throw scallama.model.ContextOverflow(65, 64)
-          super.foreseen(of, sequences, meanwhile)(pass)
+          super.launchEarly(of, sequences, meanwhile)(pass)
       Using.resource(cpu) { backend =>
         val model = Transformer(backend, file, maxBatch = 4)
         val tokenizer = Tokenizer.fromGguf(file)

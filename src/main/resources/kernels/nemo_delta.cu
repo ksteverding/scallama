@@ -30,9 +30,11 @@ __device__ __forceinline__ double nemo_warp_total(double x) {
 // A block per (head, token). The four warps have the query and the three keys
 // respectively. Keys, values and beta in the GGUF put all heads of a step together.
 // Keep the decay and three sigmoid weights together for the value rows to share.
-extern "C" __global__ void nemo_delta_prepare(float* mixed, const float* alpha, const float* beta,
-                                                const float* a, const float* bias, float* coeff,
-                                                int heads, int keys, int values) {
+// With Bounded = false (Nano, decayMin == 0), the clamp disappears at compile time.
+template<bool Bounded>
+__device__ __forceinline__ void nemo_delta_prepare_body(float* mixed, const float* alpha, const float* beta,
+                                                        const float* a, const float* bias, float* coeff,
+                                                        int heads, int keys, int values, float decayMin) {
     const int h = blockIdx.x, group = threadIdx.x / WARP, lane = threadIdx.x % WARP;
     const size_t t = blockIdx.y, index = t * heads + h;
     float* vector = mixed + t * heads * (4 * keys + 3 * values) + (group * heads + h) * keys;
@@ -44,12 +46,26 @@ extern "C" __global__ void nemo_delta_prepare(float* mixed, const float* alpha, 
     if (lane == 0) {
         if (group == 0) {
             const float lift = alpha[index] + bias[h];
-            coeff[4 * index] = expf(a[h] * (lift > 20.0f ? lift : log1pf(expf(lift))));
+            float logDecay = a[h] * (lift > 20.0f ? lift : log1pf(expf(lift)));
+            if (Bounded) logDecay = logDecay < decayMin ? decayMin : logDecay;
+            coeff[4 * index] = expf(logDecay);
         } else {
             const float b = beta[(3 * t + group - 1) * heads + h];
             coeff[4 * index + group] = 1.0f / (1.0f + expf(-b));
         }
     }
+}
+
+extern "C" __global__ void nemo_delta_prepare(float* mixed, const float* alpha, const float* beta,
+                                                const float* a, const float* bias, float* coeff,
+                                                int heads, int keys, int values) {
+    nemo_delta_prepare_body<false>(mixed, alpha, beta, a, bias, coeff, heads, keys, values, 0.0f);
+}
+
+extern "C" __global__ void nemo_delta_prepare_bounded(float* mixed, const float* alpha, const float* beta,
+                                                        const float* a, const float* bias, float* coeff,
+                                                        int heads, int keys, int values, float decayMin) {
+    nemo_delta_prepare_body<true>(mixed, alpha, beta, a, bias, coeff, heads, keys, values, decayMin);
 }
 
 // Each warp keeps one value row of the rectangular matrix T[head, value, key].

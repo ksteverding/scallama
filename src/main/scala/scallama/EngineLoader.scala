@@ -69,7 +69,7 @@ private[scallama] object EngineLoader:
           case "auto" => PairedDecoder.asked(modelRef).fold(msg => throw IllegalArgumentException(msg), identity)
           case ref    => resolve(ref)
         }).orElse(Option.when(Speculation.choosesPaired(options, pagesRequired))(modelRef).flatMap(PairedDecoder.of).collect {
-          case (path, kind) if kind.usable && Speculation.takesPaired(options, pagesRequired, kind == PairedDecoder.Assistant) => path
+          case (path, kind) if kind.usable && Speculation.takesPaired(options, pagesRequired, kind.together) => path
         }).map(open)
       // Gemma's embedding route takes text. Its packaged media tower can be larger than the
       // text model itself. Other model families may carry their encoder inside the GGUF file.
@@ -77,9 +77,12 @@ private[scallama] object EngineLoader:
       val named    = options.projector.map(p => open(Path.of(p)))
       val packaged = Option.when(eyes && named.isEmpty && !textOnly)(ModelStore.projector(modelRef).map(open)).flatten
       val media = named.orElse(packaged).orElse(Option.when(eyes && !textOnly)(gguf))
+      def optionalVision = media.filter(_ => named.isEmpty).flatMap(LoadParts.vision(_, gguf, options)).exists { input =>
+        input.dispensable || gguf.get[String]("general.architecture").contains(Architecture.Qwen35.id)
+      }
       val engine =
         try new Engine(modelRef, gguf, draft, media, options, withoutEyes = !eyes)
-        catch case NonFatal(error) if refusedByCard(error) && media.filter(_ => named.isEmpty).flatMap(LoadParts.vision(_, gguf, options)).exists(_.dispensable) => throw NoRoomForEyes(error)
+        catch case NonFatal(error) if refusedByCard(error) && optionalVision => throw NoRoomForEyes(error)
       opened.clear() // the engine now owns the files
       engine
     finally opened.foreach(_.close())
@@ -90,13 +93,17 @@ private[scallama] object EngineLoader:
     case Gemma4 extends DraftMode("gemma4-assistant")
     case Qwen4 extends DraftMode("qwen4-nextn")
     case Qwen35 extends DraftMode("qwen35-nextn")
+    case Lightning extends DraftMode("lightning-nextn")
+    case DFlash2 extends DraftMode("dflash2")
 
-    def allowsLogProbs(parallel: Int): Boolean = this == Off || this == Qwen4 || this == Qwen35 || parallel > 1
+    def allowsLogProbs(parallel: Int): Boolean = this match
+      case Standalone | Gemma4 => parallel > 1
+      case Off | Qwen4 | Qwen35 | Lightning | DFlash2 => true
 
   object DraftMode:
-    def of(assistant: Option[Assisting[?]], draft: Option[LoadParts.Draft], head: Option[NextToken[?]], layer: Option[PredictionLayer[?]]): DraftMode =
+    def of(assistant: Option[Assisting[?]], draft: Option[LoadParts.Draft], head: Option[NextToken[?]], ahead: LoadParts.PredictionLoad[?]): DraftMode =
       if head.nonEmpty then Qwen4
-      else if layer.nonEmpty then Qwen35
+      else if ahead.proposer.nonEmpty then ahead.mode
       else if assistant.nonEmpty then Gemma4
       else if draft.nonEmpty then Standalone
       else Off
@@ -105,11 +112,11 @@ private[scallama] object EngineLoader:
     * chose. It also carries the backend, to ask what it has found out since, while serving.
     */
   final case class Described(lines: Seq[String], model: Transformer | EncoderService, slotContext: Int, mode: DraftMode, experts: Option[String],
-      parkedIn: Option[Either[String, Long]], promptLookup: Boolean, leftOut: Option[String], layout: PrefixSharing, recovery: Option[DecoderRecovery] = None, goesOn: Boolean = false,
+      parkedIn: Option[Either[String, Long]], promptLookup: Boolean, leftOut: Option[String], layout: PrefixSharing, recovery: Option[DecoderRecovery] = None, beyondContext: Boolean = false,
       drafts: () => Boolean = () => true):
     /** What drafts now: a prediction layer can have given its memory back. */
     def assistantMode: String = if drafts() then mode.label else DraftMode.Off.label
-    def speculating: Boolean = mode != DraftMode.Off
+    def speculating: Boolean = mode != DraftMode.Off && (mode != DraftMode.Qwen4 || drafts())
     def deviceError: Option[String] = model match
       case e: EncoderService => e.deviceFault
       case _: Transformer => recovery.flatMap(_.reason)

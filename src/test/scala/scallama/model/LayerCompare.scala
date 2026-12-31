@@ -2,7 +2,7 @@ package scallama.model
 
 import java.nio.file.Path
 import scala.util.Using
-import scallama.backend.{Backend, CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{Backend, CpuBackend, KvCacheType, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 
@@ -15,7 +15,7 @@ object LayerCompare:
     val config = ModelConfig.fromGguf(file)
     mode match
       case "cpu" | "cpu-layers" | "cpu-residuals" =>
-        CpuBackend.forModel(config.architecture, file, KvCacheType.Native, Preparing.Silent)
+        CpuBackend.forModel(config.architecture, file, KvCacheType.Native, StartProgress.Silent)
       case "cuda" | "exact" =>
         CudaBackend(exact = mode == "exact", kvCacheType = KvCacheType.Native, foresight = false,
           scoreCap = config.attentionSoftCap, situ = config.looping.map(_.activation))

@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, ToolCall, Utf8Assembler}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader, SampledText, ToolCall, Utf8Assembler}
 import java.nio.charset.StandardCharsets.UTF_8
 
 class GemmaToolGrammarSuite extends munit.FunSuite:
@@ -44,9 +44,9 @@ class GemmaToolGrammarSuite extends munit.FunSuite:
       val reader = ResponseReader(ChatTemplate.Gemma4, false, offered, SampledText(prefix)).automatic
       val utf = Utf8Assembler()
       val events = chunks.flatMap(b => reader.feed(utf.feed(b))) ++ reader.feed(utf.flush()) ++ reader.finish()
-      assertEquals(events.collect { case Piece.CallStart(n) => n }, Seq(fn))
-      assertEquals(events.collect { case Piece.CallEnd(valid) => valid }, Seq(true))
-      val json = events.collect { case Piece.Arguments(s) => s }.mkString
+      assertEquals(events.collect { case ResponseEvent.CallStart(n) => n }, Seq(fn))
+      assertEquals(events.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true))
+      val json = events.collect { case ResponseEvent.Arguments(s) => s }.mkString
       assert(json.contains("-" + digits), json)
       assertEquals(ujson.read(json)("label").str, raw)
   }
@@ -152,7 +152,7 @@ class GemmaToolGrammarSuite extends munit.FunSuite:
       val wire = call("save", body)
       for chunks <- cuts(wire) do assert(feed(state, chunks).exists(_.closed), body)
       val reader = ResponseReader(ChatTemplate.Gemma4, false, offered)
-      assertEquals((reader.feed(wire) ++ reader.finish()).collect { case Piece.Calls(calls) => calls }.flatten,
+      assertEquals((reader.feed(wire) ++ reader.finish()).collect { case ResponseEvent.Calls(calls) => calls }.flatten,
         Seq(ToolCall("save", args)))
     for bad <- Seq("one:1.5", "one:true", "one:None") do
       assertEquals(state.step(bytes(call("save", bad))), None, bad)

@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.Measuring
+import scallama.backend.MeasureMode
 import scallama.cuda.RowSharing.{Candidates, Chosen, Way}
 import scallama.gguf.GgmlType
 import scala.collection.mutable
@@ -31,7 +31,7 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
         case _ if independent                  => Way.Rows(1)
         case other                             => other
 
-  def calibrate(tpe: GgmlType, cols: Int, most: Int, candidates: Candidates, known: Option[Remembered], measuring: Measuring, sampleRows: Option[Int] = None)(
+  def calibrate(tpe: GgmlType, cols: Int, most: Int, candidates: Candidates, known: Option[MeasureStore], measuring: MeasureMode, sampleRows: Option[Int] = None)(
       measure: (Seq[Boolean], Map[Boolean, Chosen], Boolean) => Map[Boolean, Chosen],
   ): Unit =
     val kind = (tpe, cols)
@@ -54,8 +54,8 @@ private final class RowPlans(throttled: Boolean, adaptive: Option[Adaptive], fix
 
     // A disturbed trial leaves the saved choice in use. One available profile serves both ways.
     install(kept)
-    if measuring == Measuring.ForReport || kept.size != wanted.size || kept.get(true).exists(candidates.needsSingleton) then
-      val made = measure(wanted, kept, measuring == Measuring.ForReport)
+    if measuring == MeasureMode.ForReport || kept.size != wanted.size || kept.get(true).exists(candidates.needsSingleton) then
+      val made = measure(wanted, kept, measuring == MeasureMode.ForReport)
       for r <- wanted if !kept.get(r).contains(made(r)); store <- known do store(record(r)) = made(r).written
       install(made)
 

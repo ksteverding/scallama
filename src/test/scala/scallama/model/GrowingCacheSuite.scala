@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, IdleMemory, Job, Metrics, Prompt, Scheduler}
-import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingWorth, PageAllocation, Stowed}
+import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingBenefit, PageAllocation, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
@@ -118,8 +118,8 @@ class GrowingCacheSuite extends munit.FunSuite:
         finally session.release()
       }
       val lending = new CpuBackend():
-        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
-        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1.0, 1.0))
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Spilled[KvLayout, KvCache]:
           def bytes = 0L
           def back(size: KvLayout) = kvCache(size)
           def close() = ())
@@ -147,7 +147,7 @@ class GrowingCacheSuite extends munit.FunSuite:
       val closed = ArrayBuffer.empty[Int]
       val lending = new CpuBackend:
         override private[scallama] def expertsBorrow: Boolean = true
-        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Spilled[KvLayout, KvCache]:
           def bytes = kvCacheBytes(cache.layout)
           def back(size: KvLayout): KvCache =
             attempts += rows
@@ -188,8 +188,8 @@ class GrowingCacheSuite extends munit.FunSuite:
             growth ++= wanted.map(_.positions)
             val fit = wanted.filter(_.positions <= 700)
             if fit.isEmpty then GrownKv(cache, None) else super.grownKv(cache, fit, rows)
-        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(bytes.toDouble, 1.0))
-        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(bytes.toDouble, 1.0))
+        override private[scallama] def stowKv(cache: KvCache, rows: Int) = Some(new Spilled[KvLayout, KvCache]:
           def bytes = kvCacheBytes(cache.layout)
           def back(size: KvLayout): KvCache =
             assert(!closed.get())
@@ -227,7 +227,7 @@ class GrowingCacheSuite extends munit.FunSuite:
     modelFile(17, everywhere = true, trained = 8192, assistant = true) { file =>
       val grown = ArrayBuffer.empty[Int]
       val backend = new CpuBackend():
-        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+        override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1.0, 1.0))
         override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
           val res = super.grownKv(cache, wanted, rows)
           res.layout.foreach(grown += _.positions)

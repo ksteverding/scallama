@@ -15,7 +15,7 @@ class MuseGlimmerRequestSuite extends munit.FunSuite:
 
   private val clock = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "get_time"))
 
-  private def parse(tools: Seq[ujson.Value], extra: (String, ujson.Value)*): Either[Refusal, Parsed] =
+  private def parse(tools: Seq[ujson.Value], extra: (String, ujson.Value)*): Either[HttpError, Parsed] =
     val fields = Seq("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Weather?"))) ++
       (if tools.nonEmpty then Seq("tools" -> ujson.Arr.from(tools)) else Nil) ++ extra
     parser.parse(ujson.write(ujson.Obj.from(fields)).getBytes(UTF_8), chat = true)
@@ -49,7 +49,7 @@ class MuseGlimmerRequestSuite extends munit.FunSuite:
       case other => fail(s"unexpected prompt $other")
   }
 
-  private def request(result: Either[Refusal, Parsed]) = result.fold(refusal => fail(refusal.message), _.request)
+  private def request(result: Either[HttpError, Parsed]) = result.fold(refusal => fail(refusal.message), _.request)
 
   test("a strict tool holds the calls of a turn to one, or to several where the request allows them") {
     for (extra, several) <- Seq(Nil -> false, Seq("parallel_tool_calls" -> ujson.True) -> true, Seq("parallel_tool_calls" -> ujson.False) -> false) do
@@ -85,8 +85,8 @@ class MuseGlimmerRequestSuite extends munit.FunSuite:
   }
 
   test("a demanded call names its function where only one is possible, and parallel_tool_calls false keeps one call") {
-    def asked(result: Either[Refusal, Parsed]) = result.fold(refusal => fail(refusal.message), _.request)
-    def choice(result: Either[Refusal, Parsed]) = asked(result).prompt match
+    def asked(result: Either[HttpError, Parsed]) = result.fold(refusal => fail(refusal.message), _.request)
+    def choice(result: Either[HttpError, Parsed]) = asked(result).prompt match
       case chat: Prompt.Chat => chat.choice
       case other             => fail(s"unexpected prompt $other")
     val other = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "get_time"))

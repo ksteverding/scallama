@@ -234,6 +234,7 @@ extern "C" __global__ void matmul_q8_0(const u8* w, const float* x, float* y, in
     MATMUL_EPILOGUE
 }
 
+#include "low_k_values.cuh"
 #include "quant_k_rows.cuh"
 
 extern "C" __global__ void matmul_q4_k(const u8* w, const float* x, float* y, int rows, int cols) {
@@ -274,6 +275,15 @@ extern "C" __global__ void matmul_q6_k(const u8* w, const float* x, float* y, in
 
 extern "C" __global__ void matmul_q6_k_pairs(const u8* w, const float* x, float* y, int rows, int cols, int n) {
     matmul_k_rows<6, 2, 4>(w, x, y, rows, cols, n);
+}
+
+// block_q2_K (84 bytes) and block_q3_K (110 bytes) are described in low_k_values.cuh.
+extern "C" __global__ void matmul_q2_k(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<10, 1, 1>(w, x, y, rows, cols, gridDim.y);
+}
+
+extern "C" __global__ void matmul_q3_k(const u8* w, const float* x, float* y, int rows, int cols) {
+    matmul_k_rows<11, 1, 1>(w, x, y, rows, cols, gridDim.y);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -879,34 +889,6 @@ NAMED_GROUPED(iq2_xxs) NAMED_GROUPED(iq2_xs) NAMED_GROUPED(iq3_xxs) NAMED_GROUPE
 #undef FEW_FOUR_BLOCKS
 #endif
 
-// One or two consecutive slots per group. The table supplies the input
-// offset normally taken from grid.y. Keep the exact FP32 reduction order.
-template<int Bits>
-__device__ __forceinline__ void expert_pairs(const ExpertGroup* groups, size_t offset, const float* x,
-                                              float* y, int rows, int cols) {
-    const ExpertGroup group = groups[blockIdx.y];
-    if (!group.count) return; // Padding from expert_tiles can start beyond the final slot.
-    const u8* w = group.base + offset;
-    x += (size_t)group.first * cols;
-    y += (size_t)group.first * rows;
-    // The 17-byte MXFP4 blocks scatter reads when a warp switches
-    // between four adjacent weight rows on every 32 columns.
-    constexpr int outputs = Bits == 39 ? 1 : 4;
-    if (group.count == 1) matmul_k_rows<Bits, 1, outputs, true>(w, x, y, rows, cols, 1);
-    else matmul_k_rows<Bits, 2, outputs, true>(w, x, y, rows, cols, 2);
-}
-
-#define EXPERT_PAIRS(NAME, BITS) \
-    extern "C" __global__ void NAME(const ExpertGroup* groups, size_t offset, const float* x, \
-                                      float* y, int rows, int cols) { \
-        expert_pairs<BITS>(groups, offset, x, y, rows, cols); \
-    }
-EXPERT_PAIRS(expert_pairs_q4_k, 4)
-EXPERT_PAIRS(expert_pairs_q6_k, 6)
-EXPERT_PAIRS(expert_pairs_mxfp4, 39)
-EXPERT_PAIRS(expert_pairs_q4_0, 2)
-#undef EXPERT_PAIRS
-
 // out[slot] = x[rows[slot]], rows of width `dim`: the input rows in the order the expert groups
 // take them. grid = (ceil(dim / blockDim), slots).
 extern "C" __global__ void expert_gather(const float* x, const int* rows, float* out, int dim) {
@@ -919,72 +901,7 @@ extern "C" __global__ void expert_gather(const float* x, const int* rows, float*
 // reads back scores and uploads four tables. On an RTX A4000 the time per layer for
 // expert computation fell from 123 to 82 microseconds for one row and from 345 to 270
 // for four rows (research/experiments/engines/moe_route.cu).
-#define ROUTE_MAX 1024 // most experts of a layer
-#define ROUTE_USED 32  // most experts a row uses
-
-// Select the top `used` experts from `count` scores per row, highest first. Each thread
-// ranks an expert by counting how many precede it. Treat NaN as negative infinity and
-// break ties by lower index so each rank has a unique writer.
-// Apply softmax or sigmoid to the selected scores in double precision to get routing
-// weights, as in `Routing.select` on the host. For choice k, write the ID, weight and address
-// (from `where` to `bases`) at slot `row * used + k`. The ordered form can omit both
-// address tables when the host places weights. Inkling 2 adds the per-expert bias
-// `pick` to the sigmoid for ranking only. It leaves the routing weights unchanged.
-// grid = (1, n), a block of whole warps, at least `used` threads; `scores` is [n x count].
-template<bool Ordered, bool Sigmoid = false>
-__device__ __forceinline__ void route_experts(const float* __restrict__ scores, const u8* const* __restrict__ where,
-                                               const u8** __restrict__ bases, float* __restrict__ shares,
-                                               int* __restrict__ ids, int count, int used, const float* __restrict__ bias,
-                                               bool normalize = true, float scale = 1.0f, const float* __restrict__ pick = nullptr) {
-    __shared__ float s[ROUTE_MAX];
-    __shared__ float chosenBy[Sigmoid ? ROUTE_MAX : 1];
-    __shared__ int chosen[ROUTE_USED];
-    const size_t t = blockIdx.y;
-    const float* rank = Sigmoid && pick ? chosenBy : s;
-    for (int j = threadIdx.x; j < count; j += blockDim.x) {
-        float v = scores[t * count + j];
-        if (bias) v += bias[j];
-        s[j] = v == v ? v : __int_as_float(0xff800000);
-        if (Sigmoid && pick) chosenBy[j] = (float)(1.0 / (1.0 + exp(-(double)s[j]))) + pick[j];
-    }
-    __syncthreads();
-    for (int e = threadIdx.x; e < count; e += blockDim.x) {
-        const float mine = rank[e];
-        int before = 0;
-        // Evaluate both comparisons together so equal scores cost no branch within the warp.
-        #pragma unroll 32
-        for (int j = 0; j < count; j++) before += (rank[j] > mine) | ((rank[j] == mine) & (j < e));
-        if (before < used) chosen[before] = e;
-    }
-    __syncthreads();
-    if (threadIdx.x < WARP) {
-        const float best = s[chosen[0]];
-        const bool active = threadIdx.x < used;
-        const int e = active ? chosen[threadIdx.x] : 0;
-        // Softmax gives tied maxima unit weight, avoiding infinity - infinity.
-        const double w = !active ? 0.0
-                       : Sigmoid ? 1.0 / (1.0 + exp(-(double)s[e]))
-                       : s[e] == best ? 1.0 : exp((double)(s[e] - best));
-        double sum = w;
-        if (Ordered && normalize) {
-            // Match Routing.select's addition order. At a float midpoint
-            // the last bit of the double sum can change a routing weight.
-            sum = 0.0;
-            for (int i = 0; i < used; ++i) sum += __shfl_sync(0xffffffffu, w, i);
-        } else if (!Ordered) {
-            #pragma unroll
-            for (int o = WARP / 2; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-        }
-        if (active) {
-            const size_t slot = t * used + threadIdx.x;
-            // A partial exact pool needs the choices before it can place weights.
-            if (!Ordered || where) bases[slot] = where[e];
-            const double share = !normalize ? w : w / (Sigmoid ? sum + 1e-20 : sum);
-            shares[slot] = (float)(share * scale);
-            ids[slot] = e;
-        }
-    }
-}
+#include "expert_route.cuh"
 
 #define EXPERT_ROUTE(NAME, ORDERED)                                                                        \
     extern "C" __global__ void NAME(const float* scores, const u8* const* where, const u8** bases,           \

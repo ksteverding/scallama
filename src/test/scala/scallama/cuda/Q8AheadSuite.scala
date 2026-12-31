@@ -1,10 +1,10 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{Foreseen, KvCacheType, KvLayout, KvPages, RopePairing, Span}
+import scallama.backend.{EarlyLaunches, KvCacheType, KvLayout, KvPages, RopePairing, Span}
 
 /** Steps of sequences whose caches are 8 bits, given to the device ahead of the host's walk
-  * (`CudaBackend.foreseen`): what comes out is what comes out walked launch by launch, bit for
+  * (`CudaBackend.launchEarly`): what comes out is what comes out walked launch by launch, bit for
   * bit, across the steps at which attention takes more slices; and a pass that gathers the rows
   * into scratch, which grows with them, is never given ahead. The same for 8-bit caches in
   * shared pages, including page changes with and without physical page addresses.
@@ -42,7 +42,7 @@ class Q8AheadSuite extends munit.FunSuite:
       val at = lengths.map(_ + step)
       // A page is made before the pass that writes its first row, as a session does.
       for (cache, row) <- caches.zip(at) do b.prepareKvAppend(cache, row, row + 1)
-      b.foreseen("steps over 8 bits", caches.zip(at), () => ())(attended(at, seed + step, caches, q, k, v, out))
+      b.launchEarly("steps over 8 bits", caches.zip(at), () => ())(attended(at, seed + step, caches, q, k, v, out))
     }
     // Allocate multi-slot scratch outside the first counted pass. The
     // first step will write these same keys and values again.
@@ -60,7 +60,7 @@ class Q8AheadSuite extends munit.FunSuite:
     // Every row the steps stored is read once more, by a pass of its own.
     for (cache, length) <- caches.zip(lengths) do b.prepareKvAppend(cache, length + steps, length + steps + 1)
     val after = attended(lengths.map(_ + steps), 399, caches, q, k, v, out)
-    val seen = b.foreseenPasses.getOrElse(Foreseen(0L, 0L))
+    val seen = b.foreseenPasses.getOrElse(EarlyLaunches(0L, 0L))
     (during ++ branch :+ after, (seen.launched, seen.repeated))
 
   private def both(way: Option[String])(run: CudaBackend => (Seq[Seq[Float]], (Long, Long))): ((Seq[Seq[Float]], (Long, Long)), (Seq[Seq[Float]], (Long, Long))) =
@@ -138,13 +138,13 @@ class Q8AheadSuite extends munit.FunSuite:
         // Exercise the graph guard with a harmless launch. A real batched
         // store here would dereference a missing page or overwrite a shared one.
         def step(pos: Int) =
-          b.foreseen("guard", Seq(cache -> pos), () => ())(b.scale(x, 1f, 1))
+          b.launchEarly("guard", Seq(cache -> pos), () => ())(b.scale(x, 1f, 1))
         val before = b.foreseenPasses.get.launched
         (first until first + 4).foreach(step)
-        assertEquals(b.foreseenPasses.get, Foreseen(before + 1L, 0L))
+        assertEquals(b.foreseenPasses.get, EarlyLaunches(before + 1L, 0L))
         if shared then b.shareKvPrefix(cache, other, page)
         step(first + 4)
-        assertEquals(b.foreseenPasses.get, Foreseen(before + 1L, 0L), clues(shared))
+        assertEquals(b.foreseenPasses.get, EarlyLaunches(before + 1L, 0L), clues(shared))
     finally b.close()
   }
 
@@ -210,10 +210,10 @@ class Q8AheadSuite extends munit.FunSuite:
         val rows = caches.indices.map(i => b.Sequence(caches(i), Span(i, 1, position), None))
         b.attend(q, k, v, out, 0, rows, 2, 1, d, frequencies, RopePairing.SplitHalf, None, None, None, 1e-6f, 0.1f, Int.MaxValue)
       def step(position: Int): Unit =
-        b.foreseen("batched page", caches.map(_ -> position), () => ())(store(position))
+        b.launchEarly("batched page", caches.map(_ -> position), () => ())(store(position))
       store(page - 6)
       (page - 5 until page - 1).foreach(step)
-      assertEquals(b.foreseenPasses.get, Foreseen(1L, 0L))
+      assertEquals(b.foreseenPasses.get, EarlyLaunches(1L, 0L))
 
       // The donor's table still points to the same storage. It now has two owners.
       b.shareKvPrefix(caches.head, held, page)

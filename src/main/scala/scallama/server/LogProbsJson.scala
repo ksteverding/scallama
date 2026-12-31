@@ -3,7 +3,7 @@ package scallama.server
 import scallama.{Alternative, TokenLogProb}
 
 /** The OpenAI chat-completions logprobs format for one delivery of generated tokens, including reasoning. */
-private[server] object LogProbsJson:
+private[scallama] object LogProbsJson:
   def content(entries: Seq[TokenLogProb]): ujson.Obj =
     ujson.Obj("content" -> ujson.Arr.from(entries.map(entry)))
 
@@ -20,8 +20,8 @@ private[server] object LogProbsJson:
     "bytes"   -> bytes(a.bytes),
   )
 
-  private def bytes(of: Array[Byte]): ujson.Arr =
+  private[scallama] def bytes(of: Array[Byte]): ujson.Arr =
     ujson.Arr.from(of.map(b => ujson.Num((b & 0xff).toDouble)))
 
-  private def finite(value: Double): Double =
+  private[server] def finite(value: Double): Double =
     if value.isFinite then value else -1.0e30

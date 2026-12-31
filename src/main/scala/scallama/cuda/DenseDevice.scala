@@ -1,8 +1,8 @@
 package scallama.cuda
 
-import scallama.median
-import scallama.backend.TrialReading.Result
-import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass, TrialReading}
+import scallama.{DenseLoading, HeapRestart, LoadParts, median}
+import scallama.backend.TrialConditions.Result
+import scallama.backend.{Closing, CpuBackend, HostMemory, KvCacheType, StablePass, TrialConditions}
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, DenseWeights}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgufFile, TensorInfo}
@@ -20,13 +20,13 @@ import scala.collection.mutable
   *  - The stage serves layers of the prefix on the card: their weights are uploaded into `slot`
   *    for the pass that needs them. Without a slot the processor computes the whole prefix.
   *  - A `singleton` is a pass of one row, as in decoding for one request.
-  *  - The `contest` times complete passes with a stage and without one. The two are loaded one
+  *  - The `boundaryChoice` times complete passes with a stage and without one. The two are loaded one
   *    after the other, and later loads keep the faster one (`DenseBoundary`).
   *  - The `rival` is the draft model on the card, timed while the chosen side for it is still the
-  *    processor (`DensePartner`).
+  *    processor (`DraftPlacement`).
   */
 private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, products: Products,
-    target: Fits.Target, read: () => TrialReading, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
+    target: Fits.Target, read: () => TrialConditions, draftStep: (GgufFile, Int) => Result[Double]) extends AutoCloseable:
   import plan.{arena, deviceKey, format}
   import DenseBudget.Pick
   import DensePlan.Selection
@@ -36,8 +36,11 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private val clock = DenseLoadTimes()
   private val memory = arena.admitting(DenseBudget.snapshot(driver.reportedMemory, driver.integrated))
   private val DenseBudget.Snapshot(free, hostRoom) = memory
-  scallama.DenseLoading.planning(candidate)
-  private val admission = DensePartner.admit(candidate, target.reusePlain)(DensePartner(candidate, plan, memory))
+  DenseLoading.planning(candidate)
+  private val admission =
+    if candidate.splitPrediction && format == KvCacheType.Q8 then
+      DraftPlacement.Admission(candidate.copy(predictionMode = DenseRequest.Prediction.Off), None, Some("the prediction layer needs native KV"))
+    else DraftPlacement.admit(candidate, target.reusePlain)(DraftPlacement(candidate, plan, memory))
   private val partner = admission.choice
   private val request = partner.fold(admission.request)(p => candidate.withProposer(p.side.proposer))
   private val route = plan.route(request)
@@ -45,19 +48,23 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private def select(at: DenseRequest): Selection =
     def tryFormats(hosts: Seq[KvCacheType]): Selection =
       try plan.select(hosts.head, at, memory, target.alone.format)
-      catch case _: DenseHostShortage | _: scallama.LoadParts.WithoutPartner | _: scallama.HeapRestart.Requirement if hosts.sizeIs > 1 => tryFormats(hosts.tail)
+      catch case _: DenseHostShortage | _: LoadParts.WithoutPartner | _: HeapRestart.Requirement if hosts.sizeIs > 1 => tryFormats(hosts.tail)
     try tryFormats(plan.hosts)
     catch
-      case e: scallama.LoadParts.WithoutPartner =>
+      case e: LoadParts.WithoutPartner =>
         partner.foreach(_.failed(e.getMessage))
         throw e
+      case e: (DenseHostShortage | DenseLoading.Capacity | HeapRestart.Requirement) if request.splitPrediction =>
+        throw LoadParts.WithoutPartner(e)
       case e: DenseHostShortage if request.hostDraft =>
         partner.foreach(_.failed(e.getMessage))
-        throw scallama.LoadParts.WithoutPartner(e)
-      case e: DenseHostShortage => throw scallama.DenseLoading.Capacity(e)
-  private val Selection(Pick(size, split), context, alone, contest, serial) =
-    if request.explicitContext then scallama.DenseLoading.explicit(request.positions, request.slots)(n => select(request.copy(positions = n)))
+        throw LoadParts.WithoutPartner(e)
+      case e: DenseHostShortage => throw DenseLoading.Capacity(e)
+  private val Selection(Pick(size, split), context, alone, boundaryChoice, serial) =
+    if request.explicitContext then DenseLoading.explicit(request.positions, request.slots)(n => select(request.copy(positions = n)))
     else select(request)
+  if request.splitPrediction && request.automaticContext && context < alone.size.context(alone.split, free) then
+    throw LoadParts.WithoutPartner(IllegalArgumentException("the prediction layer would shorten the target context"))
   DenseBudget.denseSelected(split.count, context)
   private val residualRows = size.residualRows(split, context, free)
   private val requiredHost = size.hostNeed(split, context, residualRows)
@@ -74,7 +81,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   // Compare only the same host format, batch geometry and eligible CPU layouts. Where
   // another boundary was compared, or memory limits the layout, the times have to be measured anew.
   private val rival = for
-    p <- partner if p.comparingRival && contest.forall(!_.checking)
+    p <- partner if p.comparingRival && boundaryChoice.forall(!_.checking)
     g <- p.rival if g.host == size.hostFormat && g.batch == size.batch && (g.split.stage > 0) == (split.stage > 0)
     if g.prepared == DenseLayout.Room(available(), requiredHost)
       .fits(DenseWeights.bytes(size.matrices.take(count).flatten))
@@ -118,7 +125,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   // affected rate and keep its rejection with the other placement inputs.
   private val rejected = mutable.Set.empty[String]
   private def sampleTime(run: => Unit): Long =
-    val time = TrialReading.assessed(read)(Seq.fill(3)(elapsed(run)).median)(_ => false)
+    val time = TrialConditions.assessed(read)(Seq.fill(3)(elapsed(run)).median)(_ => false)
     rejected ++= time.reason
     time.value
 
@@ -138,7 +145,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
 
   private lazy val routeRecord = history.filter(_ => request.draft.isEmpty && route.isEmpty && request.overlap.isEmpty)
     .map(_.routes(trial, context, split.layerSlabs, count, Batches.residualRows(size.batch)))
-  private lazy val previous = routeRecord.filter(_ => contest.forall(!_.checking)).flatMap(_.read())
+  private lazy val previous = routeRecord.filter(_ => boundaryChoice.forall(!_.checking)).flatMap(_.read())
 
   private def canOverlap = !exact && !stable && !route.contains(false) && !request.overlap.contains(false)
   private def overlap(to: DevPtr, card: DenseTimes, crossing: Double, attention: IndexedSeq[Double]): Option[Joint] =
@@ -186,7 +193,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       sampleTime(run()).toDouble / bytes
     val widths = (1 to DenseTrial.Batch.min(size.batch)).map(n => n -> measure(n)).toMap
     def cost(n: Int): Double = (n / widths.size) * widths(widths.size) + widths.getOrElse(n % widths.size, 0.0)
-    DenseTimes(cost(1), cost(2), cost(DenseTrial.Batch), DenseTrial.Batch, Some(cost(DenseTrial.Burst)), widths)
+    DenseTimes(cost(1), cost(2), cost(DenseTrial.Batch), DenseTrial.Batch, Some(cost(DenseTrial.BatchRows)), widths)
 
   private def onResident(sample: Seq[(TensorInfo, DevWeight)]): DenseTimes =
     val n = size.batch.min(DenseTrial.Batch)
@@ -196,7 +203,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       val out = arena.alloc(4L * n * sample.map(_._1.rows).max)
       try
         driver.upload(x, input, input.length)
-        cardTimes(sample, x, out, if request.draft.nonEmpty then StablePass.Decode else StablePass.Prefill)
+        cardTimes(sample, x, out, if (request.draft.nonEmpty && request.lanes == 1) || request.splitPrediction then StablePass.Decode else StablePass.Prefill)
       finally arena.release(out)
     finally arena.release(x)
   private lazy val vocabulary = residentSample.iterator.find((t, _) => size.isOutput(t)).map { entry => onResident(Seq(entry)) }
@@ -255,7 +262,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       override def checking = check.exists(!_.complete)
       override def measured = check.filter(_.complete).map(c => if c.mixed then c.times._2 else c.times._1)
       override def overlap: Vector[Int] = if check.forall(_.mixed) then picked else Vector.empty
-      override def singleton[A](run: => A): A = check.filterNot(_.complete).fold(run)(_.time(run))
+      override def singleRow[A](run: => A): A = check.filterNot(_.complete).fold(run)(_.time(run))
       override def restart(): Unit = check.foreach(_.reset())
       override def disturbed: Boolean = check.exists(_.disturbed)
       override def finish(result: Result[?], accepted: Boolean): Unit = for trial <- check if trial.complete do
@@ -295,7 +302,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       else "An all-card load exceeded the estimated temporary workspace"
     f"Dense split uses ${split.weights / 1e9}%.2f GB of weights on the card, $count of ${request.config.layers} layers on the processor, " +
       f"${trial.layout.id} (${loaded.reason}), ${trial.rate.workers} workers, ${trial.chunk} rows per claim, CPU ${trial.rate.bandwidth}%.1f GB/s (one row), " +
-      f"${1 / trial.times(DenseTrial.Burst)}%.1f GB/s (${DenseTrial.Burst} rows), ${1 / trial.times.many}%.1f GB/s (${trial.times.rows} rows), $link, KV $hostKv on the host and $cardKv on the card. $gain at ${request.positions} positions and ${request.slots} slot(s). $overlap. " +
+      f"${1 / trial.times(DenseTrial.BatchRows)}%.1f GB/s (${DenseTrial.BatchRows} rows), ${1 / trial.times.many}%.1f GB/s (${trial.times.rows} rows), $link, KV $hostKv on the host and $cardKv on the card. $gain at ${request.positions} positions and ${request.slots} slot(s). $overlap. " +
       f"Host matrices ${bytes / 1e9}%.3f GB, prepared ${(if trial.prepared then packedBytes else 0L) / 1e9}%.3f GB, pinned host copies ${copies.map(_.pinned).sum / 1e9}%.3f GB, processor mappings needed ${(bytes - replaced) / 1e9}%.3f GB.$budget " +
       size.ledger(split, free, residualRows) + f" Driver granule ${arena.granule}%d bytes, free at ready ${arena.free / 1e9}%.3f GB." + draftLine + loadLine
 
@@ -303,7 +310,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private def calibrateCard(): Unit =
     val _ = card
     val _ = vocabulary
-    for c <- contest; plain <- serial; gpu <- card do
+    for c <- boundaryChoice; plain <- serial; gpu <- card do
       c.predict(DenseBoundary.Prices(targetTime(plain.split, plain.size.batch, gpu)(1), targetTime(split, size.batch, gpu)(1)))
   private def residentTime(s: DenseBudget.Split, batch: Int, gpu: DenseTimes, n: Int): Double =
     (s.weights - size.outputBytes) * DenseTrial.work(n, batch, gpu) + size.outputBytes * DenseTrial.work(n, batch, vocabulary.getOrElse(gpu))
@@ -335,9 +342,12 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
 
   private def sameFamily = request.draft.exists(_.get[String]("general.architecture").contains(request.config.architecture.id))
   private lazy val verifyCard = rates.map(_.decode).orElse(card)
-  private lazy val drafting = for gpu <- verifyCard if request.draft.nonEmpty yield
-    DenseDraftCost(targetTime(split, size.batch, gpu), targetTime(alone.split, alone.size.batch, gpu)(1), size.draftWeights * gpu.one,
-      sameFamily)
+  private lazy val drafting = for gpu <- verifyCard if request.draft.nonEmpty || request.splitPrediction yield
+    val lanes = request.lanes
+    def each(s: DenseBudget.Split, batch: Int)(rows: Int) =
+      targetTime(s, batch, gpu)((rows * lanes).min(Transformer.MaxLogitRows)) / lanes
+    DenseDraftCost(each(split, size.batch), each(alone.split, alone.size.batch)(1), size.draftWeights * gpu.one,
+      request.splitPrediction || sameFamily, lanes)
 
   private def price(cost: DenseDraftCost, paired: DenseBudget.Split, plain: DenseBudget.Split, limit: Int): String =
     val moved = paired.count - plain.count
@@ -346,13 +356,13 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
       f" Drafting is estimated to beat the unpaired placement above ${100 * p}%.0f%% conditional acceptance."
     }
 
-  private def draftLine = partner.fold(if request.draft.nonEmpty then " Draft on CUDA." else "")(_.said) + drafting.fold("")(cost => f" Draft step ${cost.draftNanos / 1e6}%.2f ms. With this pair, " + price(cost, split, alone.split, request.draftLimit))
+  private def draftLine = partner.fold(if request.draft.nonEmpty then " Draft on CUDA." else "")(_.said) + drafting.fold("")(cost => f" Draft step ${cost.draftNanos / 1e6}%.2f ms. With this pair, " + price(cost, split, alone.split, request.verificationLimit))
 
   /** Estimate the cost of a local candidate from its header and the original load budget. This
     * hint does not allocate device weights or pin anything for a draft the user has not named.
     */
   private def hint(file: GgufFile, limit: Int): Option[String] = card.map { gpu =>
-    if scallama.model.ModelConfig.fromGguf(file).experts.nonEmpty then scallama.LoadParts.RoutedDraft
+    if scallama.model.ModelConfig.fromGguf(file).experts.nonEmpty then LoadParts.RoutedDraft
     else
       val sizes = plan.sizes(request.copy(draft = Some(file)), size.hostFormat, hostRoom)
       plan.best(sizes, free, route) match
@@ -372,7 +382,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   // the draft, of the layers on the card and of the uploads settle it later (`DensePair`).
   private def initialLayout(curves: Map[DenseLayout, DenseTimes]): DenseLayout =
     partner.flatMap(_.layout).filter(curves.contains).getOrElse {
-      if request.draft.isEmpty || request.verificationLimit < 1 then DenseLayout.plain(curves) else
+      if request.draft.isEmpty || request.lanes > 1 || request.verificationLimit < 1 then DenseLayout.plain(curves) else
         DenseLayout.drafting(curves.map((l, t) => l -> DenseDraftCost(n => bytes * t(n), bytes * t.one, 0, sameFamily)), request.verificationLimit)
     }
   private val loaded =
@@ -383,7 +393,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     if partnerBytes > 0 && work.result.prepared && !DenseLayout.Room(free, requiredHost).fits(packedBytes) then
       work.products.close()
       partner.foreach(_.failed("the host proposer would displace the target’s prepared weights"))
-      throw scallama.LoadParts.WithoutPartner(IllegalArgumentException("the host draft would displace the target's measured prepared layout"))
+      throw LoadParts.WithoutPartner(IllegalArgumentException("the host draft would displace the target's measured prepared layout"))
     work
   private val trial = loaded.result
   private val host = loaded.products
@@ -393,7 +403,7 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
   private val afterHost = System.nanoTime()
   private def loadLine =
     val rss = HostMemory.resident.fold("unknown")(b => f"${b / 1e9}%.3f GB")
-    contest.fold("")(c => s" Placement ${c.reason}.") + f" Load seconds: prepare ${loaded.prepareNs / 1e9}%.2f, prefault ${loaded.touchNs / 1e9}%.2f, CPU trial/warmup ${loaded.trialNs / 1e9}%.2f, " +
+    boundaryChoice.fold("")(c => s" Placement ${c.reason}.") + f" Load seconds: prepare ${loaded.prepareNs / 1e9}%.2f, prefault ${loaded.touchNs / 1e9}%.2f, CPU trial/warmup ${loaded.trialNs / 1e9}%.2f, " +
       clock.describe(System.nanoTime() - afterHost) + s". Process RSS $rss."
   private val partners = mutable.ArrayBuffer.empty[CpuBackend]
   private def proposer = size.hostDraft.map { h =>
@@ -407,17 +417,17 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     }
   }
   private val cpu = timing.fold(CpuBackend(size.hostFormat, products = Some(host), parallelGateFrom = trial.activationFrom))(_.processor(size.hostFormat, host, trial.activationFrom))
-  private def confirm(passes: Result[Seq[Long]]): Unit = for c <- contest do
+  private def confirm(passes: Result[Seq[Long]]): Unit = for c <- boundaryChoice do
     try c.confirm(passes, stage.flatMap(_.measured))
     catch case retry: DenseBoundary.Reopen =>
       Console.err.println(s"Dense boundary trial: $count processor layers, ${trial.layout.id} (${loaded.reason})." + loadLine)
       throw retry
   private def chooseLayout(cost: DenseDraftCost): Unit = for p <- partner; gpu <- verifyCard do
     if !cost.reliable then p.rejectTrial()
-    p.useLayout(trial.layout)(DensePartner.forecast(loaded.curves, cost, cost.draftNanos, request.verificationLimit)(targetTime(split, size.batch, gpu, _)).layout)
+    p.useLayout(trial.layout)(if request.lanes > 1 then trial.layout else DraftPlacement.forecast(loaded.curves, cost, cost.draftNanos, request.verificationLimit)(targetTime(split, size.batch, gpu, _)).layout)
   private def confirmDraft(cost: DenseDraftCost): Unit = partner.foreach { p =>
     val alternate = for (g, step) <- rival; gpu <- verifyCard yield
-      DensePartner.forecast(loaded.curves, cost, step, request.verificationLimit)(targetTime(g.split, g.batch, gpu, _))
+      DraftPlacement.forecast(loaded.curves, cost, step, request.verificationLimit)(targetTime(g.split, g.batch, gpu, _))
     p.confirm(trial.layout, cost, alternate)
   }
   private def checkPair(model: Transformer, positions: Int, inputs: Result[?]): Boolean =
@@ -429,12 +439,12 @@ private[cuda] final class DenseDevice(candidate: DenseRequest, plan: DensePlan, 
     times.separate
   private def inputs =
     val missing = canOverlap && rates.exists(_.joint.forall(_.plan.layers.isEmpty)) && previous.forall(_.prefetch.nonEmpty)
-    if missing || contest.exists(!_.reliable) then Result((), Some("no reliable overlap comparison")) else loaded.measured.basedOn(Result((), rejected.headOption))
+    if missing || boundaryChoice.exists(!_.reliable) then Result((), Some("no reliable overlap comparison")) else loaded.measured.basedOn(Result((), rejected.headOption))
   val placement =
-    val workCheck = contest.map(c => (ns: Long) => c.atWork(ns, reporting = plan.reporting))
-    val widths = Option.when(partner.exists(_.measuring))(request.verificationLimit)
+    val workCheck = boundaryChoice.map(c => (ns: Long) => c.whileServing(ns, reporting = plan.reporting))
+    val widths = Option.when(request.splitPrediction || request.lanes > 1 || partner.exists(_.measuring))(request.verificationLimit)
     val trials = DensePlacement.Trials(
-      resident = calibrateCard, boundaryCheck = contest.exists(_.checking), confirm = confirm, workCheck = workCheck, inputs = inputs,
+      resident = calibrateCard, boundaryCheck = boundaryChoice.exists(_.checking), confirm = confirm, workCheck = workCheck, inputs = inputs,
       pair = Option.when(request.slots >= 2 && route.isEmpty && request.config.causal)(checkPair))
     val draft = DensePlacement.Draft(
       cost = drafting, host = proposer, pricedHint = hint, declinedDraft = admission.leftOut,

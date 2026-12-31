@@ -1,0 +1,538 @@
+{
+  "publisher_hello": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|user|>hello<|assistant|><think>"
+  },
+  "publisher_zh": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "你好"
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|user|>你好<|assistant|><think>"
+  },
+  "hello_no_thinking": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hello"
+        }
+      ],
+      "enable_thinking": false,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|user|>hello<|assistant|></think>"
+  },
+  "system_and_user": {
+    "request": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be brief."
+        },
+        {
+          "role": "user",
+          "content": "What is 6 * 7?"
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>Be brief.<|user|>What is 6 * 7?<|assistant|><think>"
+  },
+  "publisher_tools_turn1": {
+    "request": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "请你调用工具，用中文回答问题。"
+        },
+        {
+          "role": "user",
+          "content": "请帮我查询一下北京的天气。"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Get current temperature for a given location.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string",
+                  "description": "City and country e.g. Bogotá, Colombia"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "return_delivered_order_items",
+            "description": "Return items from a delivered order",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string",
+                  "description": "The order ID, e.g. #W4794911"
+                },
+                "item_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "List of item IDs to return"
+                },
+                "payment_method_id": {
+                  "type": "string",
+                  "description": "Payment method ID for processing the return, e.g. paypal_7503218"
+                }
+              },
+              "required": [
+                "order_id",
+                "item_ids",
+                "payment_method_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get current temperature for a given location.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"location\": {\"type\": \"string\", \"description\": \"City and country e.g. Bogotá, Colombia\"}}, \"required\": [\"location\"], \"additionalProperties\": false}}}\n{\"type\": \"function\", \"function\": {\"name\": \"return_delivered_order_items\", \"description\": \"Return items from a delivered order\", \"parameters\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\", \"description\": \"The order ID, e.g. #W4794911\"}, \"item_ids\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"description\": \"List of item IDs to return\"}, \"payment_method_id\": {\"type\": \"string\", \"description\": \"Payment method ID for processing the return, e.g. paypal_7503218\"}}, \"required\": [\"order_id\", \"item_ids\", \"payment_method_id\"], \"additionalProperties\": false}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|system|>请你调用工具，用中文回答问题。<|user|>请帮我查询一下北京的天气。<|assistant|><think>"
+  },
+  "publisher_tools_turn2": {
+    "request": {
+      "messages": [
+        {
+          "role": "system",
+          "content": "请你调用工具，用中文回答问题。"
+        },
+        {
+          "role": "user",
+          "content": "请帮我查询一下北京的天气。"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "用户想查询北京天气，调用 get_weather。",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": {
+                  "location": "北京"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "{\"city\": \"北京\", \"date\": \"2024-06-27\", \"weather\": \"晴\", \"temperature\": \"26C\"}"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Get current temperature for a given location.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string",
+                  "description": "City and country e.g. Bogotá, Colombia"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "return_delivered_order_items",
+            "description": "Return items from a delivered order",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string",
+                  "description": "The order ID, e.g. #W4794911"
+                },
+                "item_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "List of item IDs to return"
+                },
+                "payment_method_id": {
+                  "type": "string",
+                  "description": "Payment method ID for processing the return, e.g. paypal_7503218"
+                }
+              },
+              "required": [
+                "order_id",
+                "item_ids",
+                "payment_method_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "enable_thinking": false,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get current temperature for a given location.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"location\": {\"type\": \"string\", \"description\": \"City and country e.g. Bogotá, Colombia\"}}, \"required\": [\"location\"], \"additionalProperties\": false}}}\n{\"type\": \"function\", \"function\": {\"name\": \"return_delivered_order_items\", \"description\": \"Return items from a delivered order\", \"parameters\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\", \"description\": \"The order ID, e.g. #W4794911\"}, \"item_ids\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"description\": \"List of item IDs to return\"}, \"payment_method_id\": {\"type\": \"string\", \"description\": \"Payment method ID for processing the return, e.g. paypal_7503218\"}}, \"required\": [\"order_id\", \"item_ids\", \"payment_method_id\"], \"additionalProperties\": false}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|system|>请你调用工具，用中文回答问题。<|user|>请帮我查询一下北京的天气。<|assistant|><think>用户想查询北京天气，调用 get_weather。</think><tool_call>get_weather<arg_key>location</arg_key><arg_value>北京</arg_value></tool_call><|observation|><tool_response>{\"city\": \"北京\", \"date\": \"2024-06-27\", \"weather\": \"晴\", \"temperature\": \"26C\"}</tool_response><|assistant|></think>"
+  },
+  "parallel_calls_and_observations": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Weather in Paris and 2 + 3?"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "  Call both tools.  ",
+          "content": "  Checking now. ",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": {
+                  "location": "Paris"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": {
+                  "a": 2,
+                  "b": 3
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "18C"
+        },
+        {
+          "role": "tool",
+          "content": "5"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Get current temperature for a given location.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string",
+                  "description": "City and country e.g. Bogotá, Colombia"
+                }
+              },
+              "required": [
+                "location"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "add",
+            "description": "Add two numbers",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer"
+                },
+                "b": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get current temperature for a given location.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"location\": {\"type\": \"string\", \"description\": \"City and country e.g. Bogotá, Colombia\"}}, \"required\": [\"location\"], \"additionalProperties\": false}}}\n{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Add two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}, \"b\": {\"type\": \"integer\"}}, \"required\": [\"a\", \"b\"]}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Weather in Paris and 2 + 3?<|assistant|><think>Call both tools.</think>Checking now.<tool_call>get_weather<arg_key>location</arg_key><arg_value>Paris</arg_value></tool_call><tool_call>add<arg_key>a</arg_key><arg_value>2</arg_value><arg_key>b</arg_key><arg_value>3</arg_value></tool_call><|observation|><tool_response>18C</tool_response><tool_response>5</tool_response><|assistant|><think>"
+  },
+  "typed_tool_arguments": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Return items"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "return_delivered_order_items",
+                "arguments": {
+                  "order_id": "#W4794911",
+                  "item_ids": [
+                    "101",
+                    "102"
+                  ],
+                  "payment_method_id": "paypal_7503218",
+                  "urgent": true,
+                  "count": 2,
+                  "note": null,
+                  "meta": {
+                    "city": "北京"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "ok"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "return_delivered_order_items",
+            "description": "Return items from a delivered order",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "order_id": {
+                  "type": "string",
+                  "description": "The order ID, e.g. #W4794911"
+                },
+                "item_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "List of item IDs to return"
+                },
+                "payment_method_id": {
+                  "type": "string",
+                  "description": "Payment method ID for processing the return, e.g. paypal_7503218"
+                }
+              },
+              "required": [
+                "order_id",
+                "item_ids",
+                "payment_method_id"
+              ],
+              "additionalProperties": false
+            }
+          }
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"return_delivered_order_items\", \"description\": \"Return items from a delivered order\", \"parameters\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\", \"description\": \"The order ID, e.g. #W4794911\"}, \"item_ids\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}, \"description\": \"List of item IDs to return\"}, \"payment_method_id\": {\"type\": \"string\", \"description\": \"Payment method ID for processing the return, e.g. paypal_7503218\"}}, \"required\": [\"order_id\", \"item_ids\", \"payment_method_id\"], \"additionalProperties\": false}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>Return items<|assistant|></think><tool_call>return_delivered_order_items<arg_key>order_id</arg_key><arg_value>#W4794911</arg_value><arg_key>item_ids</arg_key><arg_value>[\"101\", \"102\"]</arg_value><arg_key>payment_method_id</arg_key><arg_value>paypal_7503218</arg_value><arg_key>urgent</arg_key><arg_value>true</arg_value><arg_key>count</arg_key><arg_value>2</arg_value><arg_key>note</arg_key><arg_value>null</arg_value><arg_key>meta</arg_key><arg_value>{\"city\": \"北京\"}</arg_value></tool_call><|observation|><tool_response>ok</tool_response><|assistant|><think>"
+  },
+  "multi_turn_clear_thinking": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "First question"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "first thought",
+          "content": "First answer"
+        },
+        {
+          "role": "user",
+          "content": "Second question"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "tool thought",
+          "content": "",
+          "tool_calls": [
+            {
+              "type": "function",
+              "function": {
+                "name": "add",
+                "arguments": {
+                  "a": 1,
+                  "b": 2
+                }
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "3"
+        }
+      ],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "add",
+            "description": "Add two numbers",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer"
+                },
+                "b": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Add two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}, \"b\": {\"type\": \"integer\"}}, \"required\": [\"a\", \"b\"]}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|user|>First question<|assistant|></think>First answer<|user|>Second question<|assistant|><think>tool thought</think><tool_call>add<arg_key>a</arg_key><arg_value>1</arg_value><arg_key>b</arg_key><arg_value>2</arg_value></tool_call><|observation|><tool_response>3</tool_response><|assistant|><think>"
+  },
+  "multi_turn_preserved_thinking": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "First question"
+        },
+        {
+          "role": "assistant",
+          "reasoning_content": "first thought",
+          "content": "First answer"
+        },
+        {
+          "role": "user",
+          "content": "Second question"
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": false
+    },
+    "prompt": "[gMASK]<sop><|user|>First question<|assistant|><think>first thought</think>First answer<|user|>Second question<|assistant|><think>"
+  },
+  "inline_think_cleared_and_kept": {
+    "request": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "Q1"
+        },
+        {
+          "role": "assistant",
+          "content": "<think>\nold plan\n</think>\nA1"
+        },
+        {
+          "role": "user",
+          "content": "Q2"
+        },
+        {
+          "role": "assistant",
+          "content": "<think>\nnew plan\n</think>\nA2"
+        }
+      ],
+      "enable_thinking": true,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|user|>Q1<|assistant|></think>A1<|user|>Q2<|assistant|><think>new plan</think>A2<|assistant|><think>"
+  },
+  "empty_history_with_tools": {
+    "request": {
+      "messages": [],
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "add",
+            "description": "Add two numbers",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "integer"
+                },
+                "b": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ]
+            }
+          }
+        }
+      ],
+      "enable_thinking": false,
+      "clear_thinking": true
+    },
+    "prompt": "[gMASK]<sop><|system|>\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"add\", \"description\": \"Add two numbers\", \"parameters\": {\"type\": \"object\", \"properties\": {\"a\": {\"type\": \"integer\"}, \"b\": {\"type\": \"integer\"}}, \"required\": [\"a\", \"b\"]}}}\n</tools>\n\nFor each function call, output the function name and arguments within the following XML format:\n<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value><arg_key>{arg-key-2}</arg_key><arg_value>{arg-value-2}</arg_value>...</tool_call><|assistant|></think>"
+  }
+}

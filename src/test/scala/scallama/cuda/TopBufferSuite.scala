@@ -10,7 +10,7 @@ class TopBufferSuite extends munit.FunSuite:
       val driver = use(Driver())
       val arena = DeviceMemory(driver)
       val _ = use[AutoCloseable](() => arena.release())
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, arena)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, arena)
       val _ = use[AutoCloseable](() => kernels.unload())
       val rows = 2
       val chunks = 129

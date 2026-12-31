@@ -18,7 +18,7 @@ class AutomaticToolServerSuite extends munit.FunSuite:
     ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "parameters" -> schema, "strict" -> strict))
   private def candidates = ujson.Arr(tool("lookup", "city", literal), tool("lookup_gate", "flight", "AZ123"))
   private val families = Seq(ChatTemplate.Qwen3, ChatTemplate.Llama3)
-  private def request(tools: ujson.Arr): Either[Refusal, Parsed] = request(tools, true)
+  private def request(tools: ujson.Arr): Either[HttpError, Parsed] = request(tools, true)
   private def request(tools: ujson.Arr, eligible: Boolean, fields: (String, ujson.Value)*) =
     parse(RequestParser("test", true, false, false, toolFormat = if eligible then StrictToolFormat.LlamaJson else StrictToolFormat.Unsupported), tools, fields*)
   private def parse(parser: RequestParser, tools: ujson.Arr, fields: (String, ujson.Value)*) =

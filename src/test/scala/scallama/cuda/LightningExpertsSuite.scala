@@ -2,10 +2,11 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
-import scallama.{loop, Fixtures}
-import scallama.backend.{Backend, CpuBackend, ExpertGating, ExpertRouting, Routes}
+import scallama.{loop, ExpertFixture, Fixtures}
+import scallama.backend.{Activation, Backend, CpuBackend, ExpertGating, ExpertRouting, Footprint, Routes, Routing}
 import scallama.cpu.{ExpertKernel, ExpertSplit}
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, TensorInfo}
+import scallama.model.{BigHeaders, DeviceNeeds, ModelConfig, Transformer}
 
 class LightningExpertsSuite extends munit.FunSuite:
   // Several backends, each of which compiles its kernels on a machine that never ran them.
@@ -95,6 +96,49 @@ class LightningExpertsSuite extends munit.FunSuite:
           assertEqualsDouble(actual(row * dim + j), expected(j), Math.max(1e-8, expected(j) * 1e-6), clues(row, j))
     }
 
+  test("the processor's Q5_0 up and Q8_0 down Lightning experts agree with sums in Double") {
+    Using.resource(Arena.ofShared()) { arena =>
+      val up = ExpertFixture.quantized("ffn_up_exps.weight", IArray(count, hidden, dim), GgmlType.Q5_0, 31, arena)
+      val down = ExpertFixture.quantized("ffn_down_exps.weight", IArray(count, dim, hidden), GgmlType.Q8_0, 47, arena)
+      val selected = Seq(0, 1, 2, 3, 4, 6)
+      Using.resource(CpuBackend()) { cpu =>
+        val f = cpu.squaredExperts(up, down, bias, used, policy)
+        val router = cpu.weight(routing)
+        val x = Fixtures.upload(cpu, input)
+        val y = Fixtures.upload(cpu, Array.fill(rows * dim)(Float.NaN))
+        cpu.prefetch(0L)
+        cpu.expertPass(false)(f(x, router, rows, y))
+        val actual = new Array[Float](rows * dim)
+        cpu.read(y, 0, actual)
+        val upValues = Dequant.all(up)
+        val downValues = Dequant.all(down)
+        for row <- 0 until rows do
+          def score(e: Int) = 1.0 / (1.0 + Math.exp(-scores(row * count + e).toDouble))
+          val denominator = selected.map(score).sum + Routing.ShareEps
+          val expected = new Array[Double](dim)
+          val scale = new Array[Double](dim)
+          for e <- selected do
+            val share = score(e) / denominator * policy.scale
+            val inner = Array.tabulate(hidden) { h =>
+              val dot = (0 until dim).foldLeft(0.0) { (sum, i) =>
+                sum + upValues((e * hidden + h) * dim + i).toDouble * input(row * dim + i).toDouble
+              }
+              val positive = Math.max(0.0, dot)
+              positive * positive
+            }
+            for j <- 0 until dim do
+              val term = (0 until hidden).foldLeft(0.0) { (sum, k) =>
+                sum + downValues((e * dim + j) * hidden + k).toDouble * inner(k)
+              } * share
+              expected(j) += term
+              scale(j) += Math.abs(term)
+          for j <- 0 until dim do
+            val tolerance = Math.max(1e-6, scale(j) * 1e-4)
+            assertEqualsDouble(actual(row * dim + j).toDouble, expected(j), tolerance, clues(row, j))
+      }
+    }
+  }
+
   test("pinned and mapped Q4_0 misses preserve the uncapped products in cold slot order"):
     Using.resource(Arena.ofShared()) { arena =>
       val layer = Layer(arena)
@@ -136,6 +180,41 @@ class LightningExpertsSuite extends munit.FunSuite:
         }
     }
 
+  for downType <- Seq(GgmlType.Q5_0, GgmlType.Q8_0) do
+    test(s"resident and split Lightning experts with Q5_0 up and $downType down agree with the processor"):
+      assume(Fixtures.hasCuda, "needs CUDA")
+      Using.resource(Arena.ofShared()) { arena =>
+        val up = ExpertFixture.quantized("ffn_up_exps.weight", IArray(count, hidden, dim), GgmlType.Q5_0, 31, arena)
+        val down = ExpertFixture.quantized("ffn_down_exps.weight", IArray(count, dim, hidden), downType, 47, arena)
+        val bytes = (DeviceNeeds.onDevice(up) + DeviceNeeds.onDevice(down)) / count
+        // Keep the input and its router coordinate exact when the card rounds to signed bytes.
+        val values = input.map(x => if Math.abs(x) > 1f then Math.copySign(127f, x) else x)
+        def run(b: Backend): Array[Float] =
+          val f = b.squaredExperts(up, down, bias, used, policy)
+          val router = b.weight(routing)
+          val x = Fixtures.upload(b, values)
+          val y = Fixtures.upload(b, Array.fill(values.length)(Float.NaN))
+          b.prefetch(0L)
+          b.expertPass(false)(f(x, router, rows, y))
+          b.readArray(y, 0, values.length)
+        val expected = Using.resource(CpuBackend())(run)
+        for capacity <- Seq(count, 2) do
+          val way = if capacity == count then "" else "float"
+          Using.resource(CudaBackend(expertCacheBytes = Some(bytes * capacity), expertsBy = Some(way))) { gpu =>
+            val actual = run(gpu)
+            val use = gpu.expertCache.get
+            assertEquals(use.cachedBytes, bytes * capacity)
+            if capacity < count then
+              assertEquals(use.residentUses, rows.toLong * capacity)
+              assertEquals(use.cpuUses, rows.toLong * (used - capacity))
+            else assertEquals(use.cpuUses, 0L)
+            for (got, want) <- actual.grouped(dim).zip(expected.grouped(dim)) do
+              assert(want.exists(_ != 0f) && want.forall(_.isFinite) && got.forall(_.isFinite))
+              val error = Fixtures.relativeError(got, want)
+              assert(error < 0.02, clues(downType, capacity, error))
+          }
+      }
+
   test("a prompt's rows take the wider tiles, resident and beside the processor's share"):
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Arena.ofShared()) { arena =>
@@ -165,4 +244,80 @@ class LightningExpertsSuite extends munit.FunSuite:
           val want = expected(i)
           assertEqualsDouble(actual(i), want, Math.max(1e-8, want * 1e-6), clues(i, copies))
       }
+    }
+
+  test("ungated experts rewrite Q5_1 down matrices to Q8_0 on the card and plan the largest layer stage"):
+    Using.resource(Arena.ofShared()) { arena =>
+      val (w, h) = (256, 288)
+      val up = ExpertFixture.quantized("ffn_up_exps.weight", IArray(count, h, w), GgmlType.Q4_K, 41, arena)
+      val down = ExpertFixture.quantized("ffn_down_exps.weight", IArray(count, w, h), GgmlType.Q5_1, 42, arena)
+      val set = DevExperts(0, up, up, down, used, ungated = true, uncapped = true)
+      val rewritten = set.rewritten.getOrElse(fail("expected DownRewrite for Q5_1"))
+      assert(rewritten.onCard)
+      assertEquals(set.down.tpe, GgmlType.Q8_0)
+      val upBytes = GgmlType.Q4_K.byteSize(w.toLong * h)
+      val q51Bytes = GgmlType.Q5_1.byteSize(w.toLong * h)
+      val q80Bytes = GgmlType.Q8_0.byteSize(w.toLong * h)
+      assertEquals(set.upAt, 0L)
+      assertEquals(set.downAt, upBytes)
+      assertEquals(set.sentBytes, upBytes + q51Bytes)
+      assertEquals(set.slotBytes, upBytes + q80Bytes)
+      val slot = arena.allocate(set.slotBytes)
+      set.copyTo(2, 0L, slot.asSlice(0L, upBytes - 3))
+      set.copyTo(2, upBytes - 3, slot.asSlice(upBytes - 3, q51Bytes + 3))
+      assertEquals(slot.asSlice(0L, upBytes).mismatch(up.data.asSlice(2L * upBytes, upBytes)), -1L)
+      assertEquals(slot.asSlice(upBytes, q51Bytes).mismatch(down.data.asSlice(2L * q51Bytes, q51Bytes)), -1L)
+      val x = Fixtures.randomVector(w, 43, 0.25f)
+      val weights = Fixtures.f32Tensor("ffn_gate_inp.weight", count, w, Fixtures.randomVector(count * w, 44, 0.25f))
+      val cpu = Using.resource(CpuBackend()) { b =>
+        val f = b.squaredExperts(up, down, bias, used, policy)
+        val out = new Array[Float](w)
+        f(x, b.weight(weights), 1, out)
+        out
+      }
+      val routerOut = new Array[Float](count)
+      Using.resource(CpuBackend())(b => b.matmul(x, 1)(b.weight(weights) -> routerOut))
+      val routes = Routing.select(routerOut, 1, count, used, policy, Some(IArray.unsafeFromArray(Dequant.all(bias))))
+      val hostOut = new Array[Float](w)
+      Using.resource(ExpertKernel(set.onHost, 1, used, threads = 1)) { k =>
+        k.layer(set.onHost, x, 1, routes, Activation.Relu, hostOut)
+      }
+      assert(Fixtures.relativeError(hostOut, cpu) < 1e-5, clues(Fixtures.relativeError(hostOut, cpu)))
+    }
+    BigHeaders.open("super3") { file =>
+      val fp = DeviceNeeds(file, None, ModelConfig.fromGguf(file), Transformer.DefaultBatch, 32768, _ * 2L)
+      val stage = fp.recurrent.get.reserve - Footprint.ScratchReserve
+      assertEquals(stage, 512L * (GgmlType.Q4_K.byteSize(2688L * 1024) + GgmlType.Q8_0.byteSize(1024L * 2688)))
+    }
+    BigHeaders.open("ultra3") { file =>
+      val fp = DeviceNeeds(file, None, ModelConfig.fromGguf(file), Transformer.DefaultBatch, 32768, _ * 2L)
+      val stage = fp.recurrent.get.reserve - Footprint.ScratchReserve
+      assertEquals(stage, 512L * (GgmlType.Q4_K.byteSize(5120L * 2048) + GgmlType.Q6_K.byteSize(2048L * 5120)))
+    }
+
+  test("ungated experts with rewritten Q5_1 down matrices agree with the processor on CUDA"):
+    assume(Fixtures.hasCuda, "needs CUDA")
+    Using.resource(Arena.ofShared()) { arena =>
+      val (w, h, n) = (256, 288, 12)
+      val up = ExpertFixture.quantized("ffn_up_exps.weight", IArray(count, h, w), GgmlType.Q4_K, 51, arena)
+      val down = ExpertFixture.quantized("ffn_down_exps.weight", IArray(count, w, h), GgmlType.Q5_1, 52, arena)
+      val router = Fixtures.f32Tensor("ffn_gate_inp.weight", count, w, Fixtures.randomVector(count * w, 53, 0.25f))
+      val x = Fixtures.randomVector(n * w, 54, 0.25f)
+      def runOn(b: Backend): Array[Float] =
+        val f = b.squaredExperts(up, down, bias, used, policy)
+        val in = Fixtures.upload(b, x)
+        val out = Fixtures.upload(b, Array.fill(n * w)(Float.NaN))
+        b.prefetch(0L)
+        b.expertPass(false)(f(in, b.weight(router), n, out))
+        val y = new Array[Float](n * w)
+        b.read(out, 0, y)
+        y
+      val expected = Using.resource(CpuBackend())(runOn)
+      val slotBytes = DevExperts(0, up, up, down, used, ungated = true, uncapped = true).slotBytes
+      for (exact, capacity, way) <- Seq((true, count, None), (true, 0, None), (false, count, None), (false, 2, Some("float"))) do
+        Using.resource(CudaBackend(exact = exact, expertCacheBytes = Some(slotBytes * capacity), expertsBy = way.orElse(Some("")))) { gpu =>
+          val actual = runOn(gpu)
+          val err = Fixtures.relativeError(actual, expected)
+          assert(err < (if exact then 1e-2 else 5e-2), clues(exact, capacity, way, err))
+        }
     }

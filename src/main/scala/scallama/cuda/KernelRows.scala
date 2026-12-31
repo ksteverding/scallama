@@ -97,6 +97,16 @@ private[cuda] object KernelRows:
   val HalfFormats: Map[GgmlType, Map[String, String]] =
     Map(GgmlType.Q4_K -> "Q4K", GgmlType.Q5_K -> "Q5K", GgmlType.Q6_K -> "Q6K", GgmlType.IQ4_XS -> "IQ4XS").map((t, name) => t -> Map("EXPERT_WEIGHTS" -> name)) ++
       Added.Codebook.formats.map(t => t -> Map("EXPERT_WEIGHTS" -> s"Codebook<${t.id}>", Added.Codebook.define -> "1"))
+
+  /** The formats whose expert groups of one or two rows have an FP32 product, and the defines
+    * `expert_pairs.cu` is compiled with for each.
+    */
+  val PairFormats: Map[GgmlType, Map[String, String]] =
+    val coded = Added.Codebook.formats
+    (Set(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q4_K, GgmlType.Q6_K) ++ LowBitK ++ coded).map { t =>
+      t -> (Map("FORMAT" -> t.id.toString) ++ Option.when(coded(t))(Added.Codebook.define -> "1"))
+    }.toMap
+
   /** Capacity of the float16 expert tile used without a trial (chosen, not measured). */
   inline val DefaultHalfTile = 64
 
@@ -128,8 +138,8 @@ private[cuda] object KernelRows:
       tpe -> IntegerKernels(byRows, grouped)
     }
 
-  def standard[K: ClassTag](kernel: String => K, stackedModule: Option[String => K], q4Singleton: Kernels.Q4Singleton, added: Set[GgmlType]): Map[GgmlType, IntegerKernels[K]] =
-    import Kernels.{Q4Singleton, StackedRows}
+  def standard[K: ClassTag](kernel: String => K, stackedModule: Option[String => K], q4Singleton: Kernels.Q4SingleRow, added: Set[GgmlType]): Map[GgmlType, IntegerKernels[K]] =
+    import Kernels.{Q4SingleRow, StackedRows}
     (TiledFormats ++ added ++ LowBitK).iterator.map { tpe =>
       val name = s"matmul_${symbol(tpe)}_i8"
       // There is one kernel for each number of input rows, and each is compiled for exactly that
@@ -137,13 +147,13 @@ private[cuda] object KernelRows:
       // The canonical one used by stable batching reduces in double. On a GPU without fast
       // float64 that cost 4 to 10 % of the speed (docs/internal/speed/every-model.md).
       val single = (tpe, q4Singleton) match
-        case (GgmlType.Q4_K, Q4Singleton.Stock) => "matmul_q4_stock_i8"
-        case (GgmlType.Q6_K, Q4Singleton.Stock) => "matmul_q6_stock_i8"
+        case (GgmlType.Q4_K, Q4SingleRow.Stock) => "matmul_q4_stock_i8"
+        case (GgmlType.Q6_K, Q4SingleRow.Stock) => "matmul_q6_stock_i8"
         case _                                  => name
       val byRows = IArray.tabulate(MaxRowsPerPass)(i => kernel(s"${if i == 0 then single else name}_n${i + 1}"))
       val singletonGroups = tpe match
-        case GgmlType.Q4_K if q4Singleton == Q4Singleton.Canonical => Some(kernel("matmul_q4_groups_i8_n1"))
-        case GgmlType.Q6_K if q4Singleton == Q4Singleton.Canonical => Some(kernel("matmul_q6_groups_i8_n1"))
+        case GgmlType.Q4_K if q4Singleton == Q4SingleRow.Canonical => Some(kernel("matmul_q4_groups_i8_n1"))
+        case GgmlType.Q6_K if q4Singleton == Q4SingleRow.Canonical => Some(kernel("matmul_q6_groups_i8_n1"))
         case _             => None
       // Q4_K, Q6_K, MXFP4 and Q4_0 also take several weight rows at once for two or more input
       // rows, where those kernels were compiled.

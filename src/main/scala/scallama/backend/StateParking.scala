@@ -42,14 +42,14 @@ trait StateParking[C, M] extends KvParking[StateParking.Rows[C, M]]:
     * returns what it has taken since the last call. Any page it has not taken is asked for
     * by `allocate`.
     */
-  def ahead(pages: Int, share: Double): StateParking.Ahead[Page] = StateParking.Ahead(Nil, 0L)
+  def reservePages(pages: Int, share: Double): StateParking.ReservedPages[Page] = StateParking.ReservedPages(Nil, 0L)
 
   /** Stops the work that runs during the passes. */
   def close(): Unit = ()
 
 object StateParking:
   /** Memory for pages that was reserved in advance, and the nanoseconds that took. */
-  final case class Ahead[P](pages: Seq[P], nanos: Long)
+  final case class ReservedPages[P](pages: Seq[P], nanos: Long)
 
   /** What a sequence holds at each position: its keys and values, and the keys of its indexer
     * where the model has one.

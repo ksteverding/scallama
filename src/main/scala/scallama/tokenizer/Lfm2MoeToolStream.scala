@@ -213,20 +213,20 @@ private[tokenizer] object Lfm2MoeToolStream:
     val json = VObject(args).json
     BoundedJson.generated(json).filter(_.objOpt.isDefined).map(value => ParsedCall(name, json, ToolCall(name, value)))
 
-  private def pieces(calls: Seq[ParsedCall], streaming: Boolean): Seq[Piece] =
-    if !streaming then Seq(Piece.Calls(calls.map(_.call)))
-    else calls.flatMap(call => Seq(Piece.CallStart(call.name), Piece.Arguments(call.argumentsJson), Piece.CallEnd(true)))
+  private def pieces(calls: Seq[ParsedCall], streaming: Boolean): Seq[ResponseEvent] =
+    if !streaming then Seq(ResponseEvent.Calls(calls.map(_.call)))
+    else calls.flatMap(call => Seq(ResponseEvent.CallStart(call.name), ResponseEvent.Arguments(call.argumentsJson), ResponseEvent.CallEnd(true)))
 
   final class Cursor private[Lfm2MoeToolStream] (streaming: Boolean, depth: Int, markers: Markers[String]):
     // The first closing marker ends the block. Only then can we parse it or give it back as text.
     private val payload = new StringBuilder
 
     /** None means the closing marker was read. */
-    def read(input: StringBuilder): (Option[Cursor], Seq[Piece]) =
+    def read(input: StringBuilder): (Option[Cursor], Seq[ResponseEvent]) =
       val close = markers.close
       val n = input.length
       val length = close.length
-      @tailrec def scan(at: Int): (Option[Cursor], Seq[Piece]) =
+      @tailrec def scan(at: Int): (Option[Cursor], Seq[ResponseEvent]) =
         if at == n || n - at < length && close.startsWith(input.substring(at)) then
           payload ++= input.substring(0, at)
           input.delete(0, at)
@@ -238,13 +238,13 @@ private[tokenizer] object Lfm2MoeToolStream:
           val calls = BoundedJson.atDepth(depth) { parseCalls(text) }
           val out =
             if calls.nonEmpty then pieces(calls, streaming)
-            else Seq(Piece.Content(markers.open + text + close))
+            else Seq(ResponseEvent.Content(markers.open + text + close))
           (None, out)
         else scan(at + 1)
       scan(0)
 
-    def unfinished(pending: String): Seq[Piece] =
-      Seq(Piece.Content(markers.open + payload.result() + pending)) ++ Option.when(streaming)(Piece.CallEnd(false))
+    def unfinished(pending: String): Seq[ResponseEvent] =
+      Seq(ResponseEvent.Content(markers.open + payload.result() + pending)) ++ Option.when(streaming)(ResponseEvent.CallEnd(false))
 
   def begin(streaming: Boolean, depth: Int, markers: Markers[String]): Cursor =
     new Cursor(streaming, depth, markers)

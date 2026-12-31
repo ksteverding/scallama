@@ -66,7 +66,7 @@ final class Spectrogram(val size: Int, val hop: Int, val window: Array[Float], v
   def frames(samples: Int): Int = if samples < size then 0 else (samples - size) / hop + 1
 
   /** This spectrogram as `backend` makes it. */
-  def on(backend: Backend): Spectrogram.On = Spectrogram.On(this, backend)
+  def on(backend: Backend): Spectrogram.OnBackend = Spectrogram.OnBackend(this, backend)
 
 object Spectrogram:
   /** All three encoders advance by 10 ms at `AudioInput.SampleRate`. D1 Omni and LFM3 take
@@ -84,7 +84,7 @@ object Spectrogram:
   private val AtATime = 3000
 
   /** A spectrogram on a backend, which computes a segment of frames at a time. */
-  final class On(of: Spectrogram, backend: Backend):
+  final class OnBackend(of: Spectrogram, backend: Backend):
     import of.{bands, hop, size}
     private val window  = WeightLoader.matrix(backend)("window", IArray(size), of.window)
     private val filters = WeightLoader.matrix(backend)("bands", IArray(bands, of.bins), of.filters)

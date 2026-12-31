@@ -1,7 +1,7 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.backend.{CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, KvCacheType, StartProgress}
 
 class LightningSessionSuite extends munit.FunSuite:
   private val ids = Array(1, 7, 11, 23, 5, 41, 13, 7)
@@ -9,7 +9,7 @@ class LightningSessionSuite extends munit.FunSuite:
 
   test("the mapped processor reads interleaved sequences and forks from a marked boundary") {
     LightningFiles.tiny { file =>
-      Using.resource(CpuBackend.forModel(Architecture.NemotronHMoe, file.tensors.values, KvCacheType.Native, Preparing.Silent)) { cpu =>
+      Using.resource(CpuBackend.forModel(Architecture.NemotronHMoe, file.tensors.values, KvCacheType.Native, StartProgress.Silent)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 3)
         val expected = Using.resource(model.newSession(64))(_.evalEach(ids).map(_.clone()))
         def check(row: Array[Float], at: Int): Unit =
@@ -55,7 +55,7 @@ class LightningSessionSuite extends munit.FunSuite:
   for kv <- Seq(KvCacheType.Native, KvCacheType.Q8) do
     test(s"the mapped processor restores a Lightning mark and its partial $kv page after the source closes") {
       LightningFiles.tiny { file =>
-        Using.resource(CpuBackend.forModel(Architecture.NemotronHMoe, file.tensors.values, kv, Preparing.Silent)) { cpu =>
+        Using.resource(CpuBackend.forModel(Architecture.NemotronHMoe, file.tensors.values, kv, StartProgress.Silent)) { cpu =>
           val model = Transformer(cpu, file, maxBatch = 3)
           val at = 5
           val saved = ParkedStates[model.type](model)(model.backend.stateParking(ParkedStates.shape(model, 64),

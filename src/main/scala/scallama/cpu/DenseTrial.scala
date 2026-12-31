@@ -4,7 +4,7 @@ import scallama.median
 import java.lang.foreign.Arena
 import scala.util.Using
 import scallama.VectorModule
-import scallama.backend.{Activation, TrialReading}
+import scallama.backend.{Activation, TrialConditions}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{ModelConfig, Transformer}
 
@@ -32,7 +32,7 @@ private[scallama] final case class DenseTimes(one: Double, two: Double, many: Do
     else end + slope.max(0.0) * (n - hi)
 
 private[scallama] object DenseTrial:
-  val Burst = DenseDots.Rows
+  val BatchRows = DenseDots.Rows
   val Batch = Transformer.MaxLogitRows
 
   // Compare worker counts at `DenseProducts.DefaultChunk`, then try the other sizes on the two
@@ -51,7 +51,7 @@ private[scallama] object DenseTrial:
     def read(eligible: Seq[DenseLayout], capacity: Int): Option[Seq[Result]]
     def save(eligible: Seq[DenseLayout], results: Seq[Result], capacity: Int): Unit
 
-  final case class Loaded(measured: TrialReading.Result[Result], products: DenseProducts, curves: Map[DenseLayout, DenseTimes], reason: String, prepareNs: Long, trialNs: Long, touchNs: Long):
+  final case class Loaded(measured: TrialConditions.Result[Result], products: DenseProducts, curves: Map[DenseLayout, DenseTimes], reason: String, prepareNs: Long, trialNs: Long, touchNs: Long):
     def result: Result = measured.value
   private type Weights = Map[TensorInfo, TensorInfo]
   private final case class Schedule(layout: DenseLayout, workers: Int, chunk: Int)
@@ -90,7 +90,7 @@ private[scallama] object DenseTrial:
 
     def team(s: Schedule, rows: Weights, repeatable: Boolean, owner: Option[Arena] = None): DenseProducts =
       val prepared = s.layout == DenseLayout.Prepared
-      val tile = if repeatable || prepared then Batch else Burst
+      val tile = if repeatable || prepared then Batch else BatchRows
       DenseProducts(widest, s.workers, s.layout.arithmetic, repeatable, DenseProducts.bursts,
         if s.layout == DenseLayout.Q8 then DenseProducts.bursts else Set.empty,
         DenseProducts.Layout(s.chunk, if prepared then rows else Map.empty, if prepared then (2 to Batch).toSet else Set.empty, owner, tile))
@@ -108,7 +108,7 @@ private[scallama] object DenseTrial:
       select: Map[DenseLayout, DenseTimes] => DenseLayout = DenseLayout.plain): Loaded =
     // Preparing the prefix's matrices and pricing the draft on the processor is the first work
     // for its vector kernels. A JVM started without them asks for them here, before the reading.
-    VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
+    VectorModule.demand(VectorModule.ComputePlace.ProcessorLayers, "this model")
     val sample = Sample(layers)
     val bytes = DenseWeights.bytes(sample.all)
     val integers = !repeatable && bytes > 0
@@ -138,12 +138,12 @@ private[scallama] object DenseTrial:
         sample.all.filterNot(t => onlyPrepared && weights.contains(t)).foreach(t => if t.data.isMapped then t.data.load(): Unit)
         val touched = System.nanoTime()
         val measurement = saved.fold {
-          val attempt = TrialReading.assessed(() => TrialReading.host) {
+          val attempt = TrialConditions.assessed(() => TrialConditions.host) {
             measure(sample, choices, weights, repeatable, activation, proposerOnly)
           }(_ => false)
           if attempt.keep then history.foreach(_.save(choices, attempt.value._1, capacity))
           attempt.map((results, why) => pick(results) -> (why + attempt.reason.fold("")(reason => s", unsaved because $reason")))
-        }(picked => TrialReading.Result(picked -> "saved whole-prefix timings"))
+        }(picked => TrialConditions.Result(picked -> "saved whole-prefix timings"))
         val ((result, curves), outcome) = measurement.value
         val team = sample.team(Schedule(result.layout, result.rate.workers, result.chunk), weights, repeatable, Option.when(result.prepared)(scope))
         try
@@ -208,12 +208,12 @@ private[scallama] object DenseTrial:
       type Curve = Map[Int, DenseWidthTrial.Time]
       val complete = candidates.foldLeft(Map.empty[DenseLayout, Curve]) { (prior, l) =>
         val one = singlesByLayout(l)
-        val canWin = prior.forall { (other, curve) => DenseLayout.tryWidths(one, singlesByLayout(other), curve(Burst).cost) }
+        val canWin = prior.forall { (other, curve) => DenseLayout.tryWidths(one, singlesByLayout(other), curve(BatchRows).cost) }
         if !canWin then
           Console.err.println(s"Dense CPU trial: skipping ${l.id} widths, one row already exceeds the time budget.")
           prior
         else
-          val widths = Seq(Burst) ++ (2 until Burst) ++ Seq(16, Batch)
+          val widths = Seq(BatchRows) ++ (2 until BatchRows) ++ Seq(16, Batch)
           val curve = Using.resource(sample.team(best(l), sampleRows.copies, repeatable)) { team =>
             widths.foldLeft(Option(Map.empty[Int, DenseWidthTrial.Time])) { (soFar, n) =>
               soFar.flatMap { times =>
@@ -230,12 +230,12 @@ private[scallama] object DenseTrial:
         val sched = best(l)
         val one = singlesByLayout(l)
         val measured = complete(l).view.mapValues(_.cost).toMap + (1 -> one)
-        val times = DenseTimes(one, measured(2), measured(Batch), Batch, Some(measured(Burst)), measured)
+        val times = DenseTimes(one, measured(2), measured(Batch), Batch, Some(measured(BatchRows)), measured)
         val rate = ExpertTrial.Rate(l.arithmetic, sched.workers, 1 / one)
         Result(l, rate, sched.chunk, times, activation.fold(Int.MaxValue)((width, a) => teams(sched).activationFrom(width, a)))
       }
       val singles = layouts.map(l => f"${l.id}=${passes(l).median * sample.bytes / 1e6}%.1f ms/${best(l).workers} workers")
-      val bursts = results.map(r => f"${r.layout.id}=${1 / r.times(Burst)}%.1f GB/s")
+      val bursts = results.map(r => f"${r.layout.id}=${1 / r.times(BatchRows)}%.1f GB/s")
       results -> ("whole-prefix medians " + singles.mkString(", ") + ", eight rows " + bursts.mkString(", "))
     }.get
 

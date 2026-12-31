@@ -391,11 +391,11 @@ class EngineSuite extends GpuEngineFixture:
       val queued = CountDownLatch(requests.size)
       val widths = scala.collection.mutable.ArrayBuffer.empty[Int]
       val backend = new scallama.backend.CpuBackend():
-        override def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+        override def launchEarly[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
           // Hold the first single-row-per-sequence pass until every caller has submitted.
           require(queued.await(30, TimeUnit.SECONDS), "requests did not reach the queue")
           widths += sequences.size
-          super.foreseen(of, sequences, meanwhile)(pass)
+          super.launchEarly(of, sequences, meanwhile)(pass)
       val options = EngineOptions(device = Device.Cpu, contextSize = 64, parallel = requests.size, prefixSharing = Some(false))
       Using.resource(new Engine("wide decode", file, _ => None, None, options, Some(() => backend))) { engine =>
         engine.submitHook.set { case "after" => queued.countDown(); case _ => () }

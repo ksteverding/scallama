@@ -9,6 +9,10 @@ import scala.util.Using
   * left. Each is held against a cache that was filled that way from the first.
   */
 abstract class CutKvTests(format: KvCacheType) extends munit.FunSuite:
+  // The first CUDA probe compiles the backend's kernels. Keep it outside the timed tests.
+  override def beforeAll(): Unit =
+    val _ = Fixtures.hasCuda
+
   private val (heads, headDim, rows) = (2, 8, 40)
   private val width       = heads * headDim
   private val frequencies = Array.tabulate(headDim / 2)(i => Math.pow(10000.0, -2.0 * i / headDim))
@@ -76,13 +80,13 @@ abstract class CutKvTests(format: KvCacheType) extends munit.FunSuite:
       val keys = plain.clone()
       for row <- 0 until rows do
         val one = keys.slice(row * width, (row + 1) * width)
-        RotaryTurn(one, 1, heads, headDim, frequencies, RopePairing.SplitHalf, position(row))
+        ApplyRotation(one, 1, heads, headDim, frequencies, RopePairing.SplitHalf, position(row))
         System.arraycopy(one, 0, keys, row * width, width)
       keys
     onBoth { (backend, within) =>
       for (first, by) <- Seq((6, 11), (20, 1000), (30, 50000)) do
         val rotation = Rotation(frequencies, RopePairing.SplitHalf)
-        val on    = attended(backend, turned(identity), values, rows, rows)(backend.turnKv(_, 0, 0, first, heads, headDim, rotation, by))
+        val on    = attended(backend, turned(identity), values, rows, rows)(backend.rotateKv(_, 0, 0, first, heads, headDim, rotation, by))
         val later = attended(backend, turned(row => if row < first then row + by else row), values, rows, rows)(_ => ())
         close(on, later, within)
         // And it is not what it was before, or the test would show nothing.
@@ -162,7 +166,7 @@ class CutKvQ8Suite extends CutKvTests(KvCacheType.Q8):
       val keys = Fixtures.upload(b, Array.tabulate(2 * dim)(i => if i == 0 then 1f else 0f))
       val values = Fixtures.upload(b, Array.tabulate(2 * dim)(i => if i < dim then 1f else 0f))
       b.storeKeysValues(cache, 0, Span(0, 2, 0), keys, values, 1, dim, None, None, 1e-6f, rotation)
-      b.turnKv(cache, 0, 0, 1, 1, dim, rotation, 1)
+      b.rotateKv(cache, 0, 0, 1, 1, dim, rotation, 1)
       val q = Fixtures.upload(b, Array.tabulate(dim)(i => if i == 0 then 1f else 0f))
       val span = Span(0, 1, 1)
       b.prepareQueries(q, span, 1, dim, None, 1e-6f, rotation)

@@ -17,8 +17,8 @@ private final class CudaStateParking(protected val driver: Driver, caches: Cache
   import shape.blocks
 
   def budget: Long     = room.budget
-  private val pinned   = PinnedAhead(() => block((CudaStateParking.Ahead / pageBytes).max(1L).toInt), free)
-  override def ahead(pages: Int, share: Double): StateParking.Ahead[MemorySegment] = pinned(pages, share)
+  private val pinned   = PinnedPrefetch(() => block((CudaStateParking.Ahead / pageBytes).max(1L).toInt), free)
+  override def reservePages(pages: Int, share: Double): StateParking.ReservedPages[MemorySegment] = pinned(pages, share)
   override def close(): Unit = pinned.close()
   private val rowBytes = caches.parkedBytes(shape.widths)
   val pageBytes: Long  = CudaStateParking.pageBytes(caches, shape)

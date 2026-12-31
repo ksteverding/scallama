@@ -28,7 +28,7 @@ object Gemma4Bare extends Gemma4Family(prefillsEmptyThinking = false)
 sealed class Gemma4Family(prefillsEmptyThinking: Boolean) extends HistoryTemplate:
   import Gemma4.quoteMarker
   override val imageMarkers: Option[Markers[String]] = Some(Markers("<|image>", "<image|>"))
-  override def sound(withImages: Boolean): Option[SoundPlace] = Some(SoundPlace.Between(Markers("<|audio>", "<audio|>")))
+  override def sound(withImages: Boolean): Option[SoundPosition] = Some(SoundPosition.Between(Markers("<|audio>", "<audio|>")))
   private val Channel = "(?s)<\\|channel>.*?(<channel\\|>|$)".r
 
   /** What the prompt pre-fills when thinking is off. */

@@ -19,10 +19,10 @@ private object CpuModel:
 
 /** How a model's weights are multiplied on the CPU backend. */
 private[backend] trait CpuModel:
-  private[scallama] def forModel(family: Architecture, file: GgufFile, kv: KvCacheType, preparing: Preparing): CpuBackend =
+  private[scallama] def forModel(family: Architecture, file: GgufFile, kv: KvCacheType, preparing: StartProgress): CpuBackend =
     forModel(family, file.tensors.values, kv, preparing, grouped = GroupedValues.enabled(file))
 
-  private[scallama] def forModel(family: Architecture, tensors: Iterable[TensorInfo], kv: KvCacheType, preparing: Preparing,
+  private[scallama] def forModel(family: Architecture, tensors: Iterable[TensorInfo], kv: KvCacheType, preparing: StartProgress,
       grouped: Boolean = false): CpuBackend =
     // GPT-OSS's dense products are written to use the vector module. A plain dense model
     // on the reference backend is not. Experts are checked where they are registered, with
@@ -30,7 +30,7 @@ private[backend] trait CpuModel:
     // module. Decoding the whole of Bonsai 2.5 27B or a large mixture of experts would take
     // many gigabytes of heap.
     val mapped = grouped || CpuModel.Mapped(family)
-    VectorModule.demand(VectorModule.Place.Processor(products = mapped, experts = false), "this model")
+    VectorModule.demand(VectorModule.ComputePlace.Processor(products = mapped, experts = false), "this model")
     val products = Option.when(mapped)(DenseProducts.mapped(tensors))
     if !CpuModel.WithStates(family) then CpuBackend(kv, preparing, products)
     else new CpuBackend(kv, preparing, products):

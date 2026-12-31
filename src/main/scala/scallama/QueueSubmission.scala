@@ -28,7 +28,7 @@ private[scallama] final class QueueSubmission(inbox: BlockingQueue[Command], def
           if !reply.isDone then
             // A command without a lease belongs to the worker once dequeued. A caller that leaves first withdraws it.
             entry match
-              case _: Command.Aside => inbox.remove(entry): Unit
+              case _: Command.BetweenPasses => inbox.remove(entry): Unit
               case _ => ()
             reply.cancel(false): Unit
           entry match

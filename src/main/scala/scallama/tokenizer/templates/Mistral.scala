@@ -25,9 +25,9 @@ import scallama.tokenizer.PromptText.*
   * calls an id (`[CALL_ID]`), and Small 3 writes them as a JSON list. A file that does not show
   * its form is refused when tools are used.
   *
-  * The space in front of a text that follows a control token belongs to the tokenizer
-  * (SentencePiece puts one there, Tekken puts none), so none is written here. Written out as
-  * well, it would be a token the model never saw. Templates of model files and of other engines
+  * SentencePiece puts a space before the text after each control token, and Tekken puts none. The
+  * file of a SentencePiece model can leave that space to its template, as those of Large 2411 do. Then
+  * it is written here (`spaced`). Templates of model files
   * differ from this in spaces, in where the system text goes, and in the end-of-text token
   * after an answer in the history (`docs/models.md`). `MistralReferenceSuite` holds each
   * generation to the library's token ids.
@@ -39,11 +39,15 @@ import scallama.tokenizer.PromptText.*
   * (`defaultSystem`).
   */
 final case class Mistral(generation: Mistral.Generation, tools: Boolean, separate: Boolean = false,
-    format: Mistral.Format = Mistral.Format.Plain, reasoning: Boolean = false, defaultSystem: Option[String] = None) extends ChatTemplate:
+    format: Mistral.Format = Mistral.Format.Plain, reasoning: Boolean = false, defaultSystem: Option[String] = None, spaced: Boolean = false) extends ChatTemplate:
   import Mistral.Generation.*
   import Mistral.Format.*
   import PromptText.*
   val stops: Seq[String] = Seq("</s>")
+
+  // The forms of the tools have not been checked with such a file.
+  override private[scallama] def writtenFor(tokenizer: Tokenizer): Mistral =
+    copy(spaced = generation == V7 && !tools && tokenizer.unprefixedSentencePiece)
 
   override def thinksUnasked: Boolean = reasoning
   override def reasoningMarkers: Markers[String] =
@@ -106,6 +110,9 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
       else if format != Plain then turns.lastIndexWhere(_.role == Role.User)
       else turns.indexWhere(_.role == Role.User)
     val out      = PromptBuilder()
+    // A group of adjacent messages gets one prefix, even if the caller already wrote a space.
+    def body(text: PromptText): PromptText =
+      if spaced && text.nonEmpty then template(" ") ++ text else text
     if thinking && !ordered.headOption.exists(_.role == Role.System) then
       defaultSystem.foreach(text => out ++= s"[SYSTEM_PROMPT]$text[/SYSTEM_PROMPT]")
     turns.zipWithIndex.foreach { (turn, i) =>
@@ -113,7 +120,7 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
       turn.role match
         case Role.System =>
           out ++= "[SYSTEM_PROMPT]"
-          out.add(turn.text)
+          out.add(body(turn.text))
           out ++= "[/SYSTEM_PROMPT]"
         case Role.User | Role.Developer =>
           // V1 reads every instruction as a text of its own. When one instruction follows
@@ -125,7 +132,7 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
             out.add(system.text)
             out ++= "\n\n"
           }
-          out.add(turn.text)
+          out.add(body(turn.text))
           out ++= (if generation == V1 then " [/INST]" else "[/INST]")
         case Role.Assistant =>
           // V1 reads an answer as a text of its own, with a space in front. The later
@@ -134,7 +141,7 @@ final case class Mistral(generation: Mistral.Generation, tools: Boolean, separat
           val last = !separate && !turn.afterCall && i == turns.length - 1
           if generation == V1 then out ++= " "
           val text = if separate || last || generation == V1 then turn.text else Mistral.withoutTrailingSpaces(turn.text)
-          out.add(text)
+          out.add(body(text))
           if !last then out ++= "</s>"
         case Role.Tool =>
           out ++= "[TOOL_RESULTS]"

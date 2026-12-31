@@ -18,7 +18,7 @@ private[scallama] final class ParkedStates[M <: Transformer & Singleton](val mod
     * `least` inputs or more behind the one kept before it, and the mark where the session
     * stands. A mark nearer than that saves less than reading on from the one before.
     */
-  def places(session: model.Session, least: Int): Seq[Int] =
+  def markPositions(session: model.Session, least: Int): Seq[Int] =
     val marked = session.recurrentState.places.foldLeft(Vector.empty[Int])((kept, at) => if at - kept.lastOption.getOrElse(0) >= least then kept :+ at else kept)
     val here   = session.position
     if here > 0 && !marked.contains(here) && session.recurrentState.at(here, here).isDefined then marked :+ here else marked
@@ -31,7 +31,7 @@ private[scallama] final class ParkedStates[M <: Transformer & Singleton](val mod
     require(page >= 0 && (page + 1) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions")
     via.out(rows(session), page, to)
 
-  /** Copies the state of `session` at one of the marks `places` returns to `to`. */
+  /** Copies the state of `session` at one of the marks `markPositions` returns to `to`. */
   def out(session: model.Session, position: Int, to: IndexedSeq[via.Page]): Unit =
     val state = session.recurrentState.at(position, session.position).getOrElse(throw IllegalArgumentException(s"no state at $position"))
     via.out(rows(session), state, position, to)
@@ -56,8 +56,8 @@ private[scallama] final class ParkedStates[M <: Transformer & Singleton](val mod
         via.abandon(error)
         session.recurrentState.keepMarks(from)
         throw error
-      // Text is at its position on every axis (`Place.text`), where a model has several.
-      if model.config.ropeAxes.nonEmpty then session.places ++= (from until position).map(Place.text)
+      // Text is at its position on every axis (`InputPosition.text`), where a model has several.
+      if model.config.ropeAxes.nonEmpty then session.places ++= (from until position).map(InputPosition.text)
       session.history.append(prompt.slice(from, position))
       session.rewindToMark()
     session.position
@@ -82,4 +82,4 @@ private[scallama] object ParkedStates:
     */
   def reading(model: Transformer): Long =
     val looked = model.gguf.tensors.values.filter(t => !t.name.startsWith("blk.") && !t.name.startsWith("output")).map(_.data.byteSize()).sum
-    looked + model.backend.expertCache.fold(0L)(use => use.totalBytes - use.cachedBytes)
+    looked + model.backend.expertCache.fold(0L)(_.awayBytes)

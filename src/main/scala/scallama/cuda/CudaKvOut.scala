@@ -76,7 +76,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
   private final case class State(kept: Int = 0, hostBytes: Long = 0L, sumPages: Int = 0,
       open: Boolean = true, lost: Option[LostSlot] = None)
   private val state = AtomicReference(State())
-  private val beside = driver.beside(layout.layers.length)
+  private val beside = driver.copyStream(layout.layers.length)
   private def sumPages: Int = state.get().sumPages
 
   private def checkUsable(): Unit = state.get().lost.foreach(slot => throw slot.failure)

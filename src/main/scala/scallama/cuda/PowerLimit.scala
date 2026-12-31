@@ -56,7 +56,7 @@ import scala.util.Try
   * @param said     what to take in place of what was seen, for a comparison: nothing is
   *                 looked at then
   */
-private final class PowerLimit(pciBusId: String, kept: Option[Remembered], said: Option[Boolean]) extends AutoCloseable:
+private final class PowerLimit(pciBusId: String, kept: Option[MeasureStore], said: Option[Boolean]) extends AutoCloseable:
   import PowerLimit.*
   import NvmlCadence.{Interval, Pause, PerStretch}
 
@@ -195,7 +195,7 @@ private object PowerLimit:
   // Keep the power and heat keys, store name and saved values byte for byte compatible.
   val What = "power limit"
   private val HeatVerdict = "singleton thermal slowdown"
-  def wasHot(kept: Option[Remembered]): Boolean = kept.flatMap(_(HeatVerdict)).contains("seen")
+  def wasHot(kept: Option[MeasureStore]): Boolean = kept.flatMap(_(HeatVerdict)).contains("seen")
 
   /** What the engine saw of the card `device` under load with `model` (its tensors as
     * text) is kept in `kept`. Every card and model gets a store of its own. A model that is
@@ -205,8 +205,8 @@ private object PowerLimit:
     * 110 W an RTX A4000 kept the set that had won four requests at its 140 W and lost 21% of
     * them to the rules (96.1 against 122.3 tokens a second, 15 December 2026).
     */
-  def store(kept: Kept, device: String, model: Option[String], setLimit: Option[Int] = None, reporting: Boolean = false): Option[Remembered] =
-    model.map(tensors => Remembered(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}", persist = !reporting))
+  def store(kept: FileStore, device: String, model: Option[String], setLimit: Option[Int] = None, reporting: Boolean = false): Option[MeasureStore] =
+    model.map(tensors => MeasureStore(kept, s"at work|$device|$tensors${setLimit.fold("")(watts => s"|limit of $watts W")}", persist = !reporting))
 
   /** The non-default limit in watts, for the model's power record. */
   def setLimit(driver: Driver): Option[Int] =
@@ -268,7 +268,7 @@ private object PowerLimit:
     def supersedes(previous: Seen): Boolean =
       !previous.throttled && (throttled || (!previous.mayKeep && mayKeep))
 
-    def keep(kept: Option[Remembered], power: Boolean = true): Unit =
+    def keep(kept: Option[MeasureStore], power: Boolean = true): Unit =
       for store <- kept do
         val heat = by match
           case Evidence.Readings(_, _, _) if hot => Some("seen")
@@ -431,8 +431,8 @@ private final class Nvml(pciBusId: String) extends AutoCloseable:
     }
   }
 
-  def reading: scallama.backend.TrialReading = synchronized {
-    scallama.backend.TrialReading.host.copy(other = other, sm = mhz(Nvml.Sm), memory = mhz(Nvml.Memory))
+  def reading: scallama.backend.TrialConditions = synchronized {
+    scallama.backend.TrialConditions.host.copy(other = other, sm = mhz(Nvml.Sm), memory = mhz(Nvml.Memory))
   }
 
   private val capacity = 64

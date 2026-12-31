@@ -5,7 +5,7 @@ import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
 import scallama.{ListCommand, ModelKind, Support}
 import scallama.MadeUpGguf.{Meta, Tensor, meta, withFile}
-import scallama.backend.{CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, KvCacheType, StartProgress, RouterBiasSpace}
 import scallama.gguf.GgufFile
 import scallama.gguf.GgmlType.{BF16, F32, MXFP4, Q8_0}
 
@@ -34,6 +34,11 @@ class NemoHeaderSuite extends munit.FunSuite:
     "attention.layer_norm_rms_epsilon" -> Meta.Real(Math.nextUp(1e-5f)),
     "attention.layer_norm_epsilon" -> Meta.Real(Math.nextUp(1e-6f)),
     "ssm.decay_min" -> Meta.Real(-1f),
+    "ssm.decay_min" -> Meta.Real(-10f),
+    "ssm.decay_min" -> Meta.Real(1f),
+    "ssm.decay_min" -> Meta.Str("-20"),
+    "router_bias_space" -> Meta.Str("other"),
+    "router_bias_space" -> Meta.Str(""),
     "attention.scale" -> Meta.Real(1f),
     // Synthetic extensions to the fixed activation, routing and normalization rules.
     "activation_limit" -> Meta.Real(0f),
@@ -61,9 +66,12 @@ class NemoHeaderSuite extends munit.FunSuite:
           Tensor(t.name, t.shape.toIndexedSeq, f32 = values)
         }
         withFile(original.metadata.map((k, v) => k -> meta(v)).toSeq, tensors.toSeq) { file =>
-          Using.resource(CpuBackend()) { cpu =>
+          val counting = new CpuBackend():
+            override def weight(t: scallama.gguf.TensorInfo): Weight = fail(s"started to load $t")
+          Using.resource(counting) { cpu =>
             val error = intercept[IllegalArgumentException](Transformer(cpu, file, maxBatch = 1))
             assert(error.getMessage.contains("exp_probs_b.bias"), error.getMessage)
+            assert(error.getMessage.contains("F32"), error.getMessage)
           }
         }
       }
@@ -76,9 +84,31 @@ class NemoHeaderSuite extends munit.FunSuite:
     }
   }
 
-  test("an explicit zero leaves the decay unclipped") {
+  test("the loader refuses unsupported decay floors and bias spaces naming key and value") {
+    for (field, value, expected) <- Seq(
+      ("ssm.decay_min", Meta.Real(-1f), "-1.0"),
+      ("ssm.decay_min", Meta.Real(-10f), "-10.0"),
+      ("ssm.decay_min", Meta.Real(1f), "1.0"),
+      ("ssm.decay_min", Meta.Str("-20"), "-20"),
+      ("router_bias_space", Meta.Str("other"), "other"),
+    ) do
+      val name = s"nemochonk.$field"
+      changed(name, value) { file =>
+        val error = intercept[IllegalArgumentException](ModelConfig.fromGguf(file))
+        assert(error.getMessage.contains(name) && error.getMessage.contains(expected), error.getMessage)
+      }
+  }
+
+  test("an explicit zero leaves the decay unclipped and Flash settings load cleanly") {
     changed("nemochonk.ssm.decay_min", Meta.Real(0f)) { file =>
       assertEquals(ModelConfig.fromGguf(file).delta.get.decayMin, 0f)
+    }
+    for value <- Seq(Meta.Real(-20f), Meta.Real64(-20.0)) do
+      changed("nemochonk.ssm.decay_min", value) { file =>
+        assertEquals(ModelConfig.fromGguf(file).delta.get.decayMin, -20f)
+      }
+    changed("nemochonk.router_bias_space", Meta.Str("logit")) { file =>
+      assertEquals(ModelConfig.fromGguf(file).expertRouting.biasSpace, RouterBiasSpace.Logit)
     }
   }
 
@@ -137,7 +167,7 @@ class NemoHeaderSuite extends munit.FunSuite:
       assertEquals(c.nemo.get.routed.count(_ > 0), 28)
       assertEquals(c.statePlanes(2048).sum, 31653888L)
       assertEquals(c.statePlanes(1048576).sum, 31653888L + 4096L * 1048576)
-      Using.resource(CpuBackend.forModel(c.architecture, tensors, KvCacheType.Native, Preparing.Silent)) { cpu =>
+      Using.resource(CpuBackend.forModel(c.architecture, tensors, KvCacheType.Native, StartProgress.Silent)) { cpu =>
         // Check a small projection before the loader reaches the two vocabulary matrices.
         val projection = file.tensor("blk.3.indexer.attn_k.weight")
         assertEquals(cpu.weight(projection).stored, Some(projection))

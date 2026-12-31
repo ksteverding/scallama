@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CpuBackend, Preparing}
+import scallama.backend.{Backend, CpuBackend, StartProgress}
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
 import scallama.model.SlidingWindowFixture
@@ -38,7 +38,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
 
   private def between(engine: Engine)(work: => Unit): Unit =
     val reply = CompletableFuture[Either[Rejection, Unit]]()
-    engine.submit(Command.Aside(() => work, reply), reply).ok
+    engine.submit(Command.BetweenPasses(() => work, reply), reply).ok
 
   private def fork[A](work: => A): (Thread, FutureTask[A]) =
     val result = new FutureTask[A](() => work)
@@ -79,11 +79,11 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
   test("a rejected decision checkpoint leaves no engine worker") {
     SlidingWindowFixture.modelFile(83, decision = true, everywhere = true, assistant = true) { file =>
       val owner = new AtomicReference[Thread]()
-      val preparing = new Preparing:
-        def started(step: Preparing.Step, total: Option[Long]): Unit =
-          if step == Preparing.Step.Weights then owner.set(Thread.currentThread())
-        def advanced(step: Preparing.Step, by: Long): Unit = ()
-        def finished(step: Preparing.Step): Unit = ()
+      val preparing = new StartProgress:
+        def started(step: StartProgress.Step, total: Option[Long]): Unit =
+          if step == StartProgress.Step.Weights then owner.set(Thread.currentThread())
+        def advanced(step: StartProgress.Step, by: Long): Unit = ()
+        def finished(step: StartProgress.Step): Unit = ()
       try
         intercept[IllegalArgumentException] {
           val options = EngineOptions(device = Device.Cpu, contextSize = 64, preparing = preparing)
@@ -447,7 +447,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
               val refusal = Await.result(caller, Duration(30, "s")).swap.toOption.get
               assertEquals(refusal.code, "out_of_memory")
               assertEquals(refusal.message, Messages.outOfMemory(oom, Runtime.getRuntime.maxMemory))
-              assertEquals(scallama.server.Refusal.of(refusal).status, 503)
+              assertEquals(scallama.server.HttpError.of(refusal).status, 503)
               assertEquals(engine.state, EngineState.Failed)
             assert(engine.awaitWorker(30000))
           finally release.countDown()
@@ -547,11 +547,11 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
   test("a preparation callback can close the engine that is waiting for the load") {
     SlidingWindowFixture.modelFile(92, everywhere = true, assistant = true, constantOutput = true) { file =>
       val a = engineAt(GgufFile.open(file.path), CpuBackend())
-      val preparing = new Preparing:
-        def started(step: Preparing.Step, total: Option[Long]): Unit =
-          if step == Preparing.Step.Weights then a.close()
-        def advanced(step: Preparing.Step, by: Long): Unit = ()
-        def finished(step: Preparing.Step): Unit = ()
+      val preparing = new StartProgress:
+        def started(step: StartProgress.Step, total: Option[Long]): Unit =
+          if step == StartProgress.Step.Weights then a.close()
+        def advanced(step: StartProgress.Step, by: Long): Unit = ()
+        def finished(step: StartProgress.Step): Unit = ()
       val first = AtomicBoolean(true)
       val (_, answer) = fork {
         a.complete(callbackRequest) { _ =>

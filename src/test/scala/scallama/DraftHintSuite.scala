@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.backend.KvCacheType
-import scallama.model.ModelStore
+import scallama.model.{ModelStore, StoredModel}
 import java.nio.file.Path
 
 /** The model that may draft for another, looked for in a store that is made up here. */
@@ -57,6 +57,18 @@ class DraftHintSuite extends MadeUpStore:
     val first = part(0, 1, "general.architecture" -> "qwen3", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.tokens" -> words(300), "tokenizer.ggml.eos_token_id" -> 2)
     part(1, 40)
     assertEquals(DraftHint.candidate(first, ModelStore.stored(Seq(root))), Some("family:0.6b"))
+  }
+
+  store.test("a split draft counts with all its parts") { root =>
+    def part(no: Int, megabytes: Int, more: (String, String | Int | Seq[String])*) =
+      val header = gguf((Seq[(String, String | Int | Seq[String])]("split.no" -> no, "split.count" -> 2, "split.tensors.count" -> 0) ++ more)*)
+      java.nio.file.Files.write(root.resolve(s"small-0000${no + 1}-of-00002.gguf"), java.util.Arrays.copyOf(header, megabytes << 20))
+    put(root, lib("family/14b"), "model" -> model("qwen3", 60))
+    val target = ModelStore.stored(Seq(root)).head.weights
+    val first = part(0, 1, "general.architecture" -> "qwen3", "tokenizer.ggml.model" -> "gpt2", "tokenizer.ggml.tokens" -> words(300), "tokenizer.ggml.eos_token_id" -> 2)
+    for (megabytes, expected) <- Seq(2 -> Some("small"), 12 -> None) do
+      part(1, megabytes)
+      assertEquals(DraftHint.candidate(target, Seq(StoredModel("small", 0L, first, None))), expected, clues(megabytes))
   }
 
   test("withinShare allows exactly the bound and rejects one byte over") {

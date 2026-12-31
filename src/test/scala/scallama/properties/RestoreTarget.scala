@@ -35,10 +35,10 @@ final class RestoreTarget(file: GgufFile, ample: Boolean) extends Target:
       case All              => None
       case Fixed(p)         => Some(n => n / p * p)
       case FixedFrom(_, p)  => Some(n => n / p * p)
-    def take: Parking.Take = this match
-      case All              => Parking.Take.All
-      case Fixed(p)         => Parking.Take.Fixed(n => n / p * p)
-      case FixedFrom(m, p)  => Parking.Take.FixedFrom(m, n => n / p * p)
+    def take: Parking.RestoreLimit = this match
+      case All              => Parking.RestoreLimit.All
+      case Fixed(p)         => Parking.RestoreLimit.Fixed(n => n / p * p)
+      case FixedFrom(m, p)  => Parking.RestoreLimit.FixedFrom(m, n => n / p * p)
     def boundary(certified: Int, sibling: Boolean): Option[Int => Int] = this match
       case FixedFrom(m, _) => if sibling && certified >= m then round else None
       case _               => round

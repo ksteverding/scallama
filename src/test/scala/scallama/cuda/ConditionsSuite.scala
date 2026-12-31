@@ -2,10 +2,10 @@ package scallama.cuda
 
 class ConditionsSuite extends munit.FunSuite:
   test("a winning time is specific to the power limit, driver and available processors") {
-    val kept = Kept(None)
+    val kept = FileStore(None)
     val here = TimingDevice("device|driver1", Some(140000), 8, "max")
-    val records = scala.collection.mutable.Map.empty[String, Remembered]
-    def store(d: TimingDevice) = records.getOrElseUpdate(d.key, Remembered(kept, d.key))
+    val records = scala.collection.mutable.Map.empty[String, MeasureStore]
+    def store(d: TimingDevice) = records.getOrElseUpdate(d.key, MeasureStore(kept, d.key))
     val times = Seq(Trials.Timing("wide", 1.0), Trials.Timing("narrow", 1.2))
     store(here)("route") = Trials.preferred(times).way
     assertEquals(store(here)("route"), Some("wide"))
@@ -41,7 +41,7 @@ class ConditionsSuite extends munit.FunSuite:
   }
 
   test("one processor can time an undisturbed comparison") {
-    val reading = scallama.backend.TrialReading(processors = 1)
+    val reading = scallama.backend.TrialConditions(processors = 1)
     assertEquals(reading.disturbance(reading), None)
   }
 

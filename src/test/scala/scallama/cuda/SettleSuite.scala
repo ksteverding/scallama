@@ -44,18 +44,18 @@ class SettleSuite extends munit.FunSuite:
   directory.test("a first start, whose trials run, finds the memory for its first slot and for decoded weights that a later start finds") { dir =>
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
     val positions = 4096
-    def started[A](store: Kept)(work: (CudaBackend, Transformer, DeviceBudget) => A): A =
+    def started[A](store: FileStore)(work: (CudaBackend, Transformer, DeviceBudget) => A): A =
       val budget = DeviceBudget()
       CudaBackend.trialStore.withValue(store)(budget.withBackend(gpu => work(gpu, Transformer(gpu, Fixtures.quantized.get), budget)))
     // The weights, the slot and a little more: what the trials took must have come back.
-    started(Kept(None)) { (_, model, budget) =>
+    started(FileStore(None)) { (_, model, budget) =>
       val room = budget.used + model.cacheBytes(positions) + (8L << 20)
       model.calibrate(1, positions)
       budget.leave(room - budget.used)
       assertEquals(model.newSession(positions).reservedPositions, positions)
     }
     // Room for a part of the decoded weights, which take half of what is spare.
-    val store = Kept(Some(dir))
+    val store = FileStore(Some(dir))
     def placed() = started(store) { (gpu, model, budget) =>
       budget.leave(Footprint.ScratchReserve + (400L << 20))
       model.calibrate(1, positions)
@@ -68,7 +68,7 @@ class SettleSuite extends munit.FunSuite:
   test("trials that find no memory for their operands leave the model on the card, which then serves unmeasured") {
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda, "needs CUDA and the small quantized model")
     val budget = DeviceBudget()
-    budget.withBackend(CudaBackend.trialStore.withValue(Kept(None))(CudaBackend())) { gpu =>
+    budget.withBackend(CudaBackend.trialStore.withValue(FileStore(None))(CudaBackend())) { gpu =>
       val model = Transformer(gpu, Fixtures.quantized.get)
       val loaded = budget.used
       // Nothing beside the weights, as on a card that the model only just fits: every trial asks in vain.

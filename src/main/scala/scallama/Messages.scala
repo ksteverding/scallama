@@ -6,7 +6,7 @@ import java.net.UnknownHostException
 /** What `--at-context-end` asks for: whether a sequence continues beyond its context, and whether
   * it keeps in pages outside the card what it cannot hold, where the option says.
   */
-final case class ContextEnd(goesOn: Boolean, pagesOut: Option[Boolean])
+final case class ContextEnd(beyondContext: Boolean, pagesOut: Option[Boolean])
 
 /** What a user is told when a command fails: a plain sentence that says what to do. It never
   * shows a class name or a stack trace.
@@ -89,13 +89,16 @@ object Messages:
     s"$model on $backend, ${context(positions, asked)}.${if assisted then s" ${Messages.assisted.capitalize}." else ""} /help lists the commands; an empty line or Ctrl-D ends."
 
   /** What the first line says when the engine uses the assistant that comes with a model. */
-  val assisted: String = "the model's assistant drafts ahead (--assistant off does without)"
+  val assisted: String = "the model's own drafter drafts ahead (--draft off does without)"
 
-  /** What a server says about a model whose draft model is kept idle when several requests
-    * run together. (A Gemma 4 assistant drafts for all of them, so it is not kept idle.)
+  /** What is said once where a command line has the earlier name of `--draft`. */
+  val assistantRenamed: String = "--assistant is now --draft on|off|FILE; the earlier name still works."
+
+  /** What a server with several slots says about a model that comes with a draft model. With one slot
+    * the engine takes it by itself. (It also takes a Gemma 4 assistant with several.)
     */
   def assistantIdle(model: String, parallel: Int): String =
-    s"$model comes with a draft model that drafts ahead for one request at a time, and up to $parallel are served together here, so it is not used: --parallel 1 would use it."
+    s"$model comes with a draft model, which is not used: with $parallel slots it needs memory for each of them. --draft on drafts for up to $parallel requests together, --parallel 1 for one at a time."
 
   /** What a user is told once about a model that has no assistant but could have a draft model.
     * When a draft model is named, the engine finds out at load whether it has the same vocabulary.
@@ -125,7 +128,7 @@ object Messages:
 
   /** What is said about a model whose package has a decoder that is neither a Gemma 4 assistant
     * nor an ordinary model of the same vocabulary. It is said at load, where the model runs
-    * without the decoder, and as the refusal of `--assistant auto`, which asked for it.
+    * without the decoder, and as the refusal of `--draft on`, which asked for it.
     */
   def unknownDecoder(model: String, asked: Boolean): String =
     s"$model comes with a decoder of a kind this engine does not know: ${runsWithoutIt(asked)}"
@@ -136,7 +139,7 @@ object Messages:
       runsWithoutIt(asked)
 
   private def runsWithoutIt(asked: Boolean): String =
-    if asked then "--assistant auto has nothing to use, and without --assistant the model runs alone." else "it runs without it."
+    if asked then "--draft on has nothing to use, and without --draft the model runs alone." else "it runs without it."
 
   /** What is said about a model that comes with an encoder (for images or sound) or a voice of
     * a kind the engine does not know. It is said once at load, and to a request that needs the
@@ -228,7 +231,7 @@ object Messages:
     * where the option says, whether it keeps what it cannot hold in pages outside the card
     * (`page`) or forgets it (`forget`). `go-on` leaves that choice to the engine.
     */
-  def goesOn(value: String): Either[String, ContextEnd] = value match
+  def beyondContext(value: String): Either[String, ContextEnd] = value match
     case "go-on"  => Right(ContextEnd(true, None))
     case "page"   => Right(ContextEnd(true, Some(true)))
     case "forget" => Right(ContextEnd(true, Some(false)))

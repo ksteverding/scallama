@@ -5,7 +5,7 @@ import scala.util.{Random, Using}
 import scallama.{ExpertFixture, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Activation, CpuBackend, Routes}
-import scallama.gguf.{Dequant, GgmlType, TensorInfo}
+import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 
 /** Gemma 4 26B's layers, made up small: experts whose gate and up matrices are one tensor, a
   * factor per expert of what its down matrix puts out, a router with a scale of its input, a
@@ -110,6 +110,16 @@ class Gemma4ExpertsSuite extends munit.FunSuite:
       val error = intercept[IllegalArgumentException](DecoderLoad.loadDecoder(weights.metadata, changed))
       assert(error.getMessage.contains(name), error.getMessage)
 
+  test("factors beside experts whose gate and up matrices are apart are refused by name, because nothing multiplies by them") {
+    val weights = Fixture(Random(11))
+    val apart = weights.tensors.flatMap { t =>
+      if !t.name.endsWith(".ffn_gate_up_exps.weight") then Seq(t)
+      else Seq("ffn_gate_exps", "ffn_up_exps").map(part => Tensor(t.name.replace("ffn_gate_up_exps", part), Seq(Experts, Hidden, Dim)))
+    }
+    val error = intercept[IllegalArgumentException](DecoderLoad.loadDecoder(weights.metadata, apart))
+    assert(error.getMessage.contains("the file has a factor, blk.0.ffn_"), error.getMessage)
+  }
+
   test("the scratch of a pass counts the experts' own row of the model's width") {
     val weights = Fixture(Random(11))
     MadeUpGguf.withFile(weights.metadata, weights.tensors) { file =>
@@ -167,6 +177,10 @@ class Gemma4ExpertsSuite extends munit.FunSuite:
   }
 
 object Gemma4ExpertsSuite:
+  private[model] def withFile(run: GgufFile => Unit): Unit =
+    val weights = Fixture(Random(11))
+    MadeUpGguf.withFile(weights.metadata, weights.tensors)(run)
+
   private def eightBitted(values: Array[Float], factor: Float): Array[Float] =
     val out = java.lang.foreign.Arena.ofAuto().allocate(GgmlType.Q8_0.byteSize(values.length.toLong), 2)
     scallama.gguf.Recode.eightBit(values, factor, out)

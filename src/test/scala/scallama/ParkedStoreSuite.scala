@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.ParkedStore.{Key, Rows}
-import scallama.backend.{CpuBackend, KvLayout, KvParking, Stowed}
+import scallama.backend.{CpuBackend, KvLayout, KvParking, Spilled}
 import scallama.model.{Input, ParkedRows, Reading, SlidingWindowFixture, SourceId, Transformer}
 import scala.collection.mutable
 import scala.util.Using
@@ -115,8 +115,8 @@ class ParkedStoreSuite extends munit.FunSuite:
     SlidingWindowFixture.modelFile(44, everywhere = true, trained = 4 * Rows) { file =>
       val reclaim = new java.util.concurrent.atomic.AtomicReference[() => Unit](() => fail("unexpected shortage"))
       val backend = new CpuBackend:
-        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
-          Some(new Stowed[KvLayout, KvCache]:
+        override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
+          Some(new Spilled[KvLayout, KvCache]:
             def bytes = 1L
             def back(size: KvLayout): KvCache =
               reclaim.get().apply()
@@ -211,11 +211,11 @@ class ParkedStoreSuite extends munit.FunSuite:
   test("a restored prefix ends on both a page and a complete pass") {
     // With 96-token passes, cutting 320 tokens once gives 288, whose last page is partial.
     val pass = (n: Int) => n / 96 * 96
-    val natural = Parking.Take.FixedFrom(96, pass)
+    val natural = Parking.RestoreLimit.FixedFrom(96, pass)
     assertEquals(Parking.wholePages(5, natural.boundary(192, sibling = true)), 3)
     assertEquals(Parking.wholePages(5, natural.boundary(64, sibling = true)), 5)
     assertEquals(Parking.wholePages(5, natural.boundary(192, sibling = false)), 5)
-    assertEquals(Parking.wholePages(1, Parking.Take.Fixed(pass).boundary(64, sibling = false)), 0)
+    assertEquals(Parking.wholePages(1, Parking.RestoreLimit.Fixed(pass).boundary(64, sibling = false)), 0)
   }
 
   test("with a budget of less than a page nothing is parked and nothing is asked of the host") {

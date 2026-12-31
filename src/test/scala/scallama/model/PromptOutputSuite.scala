@@ -121,7 +121,7 @@ class PromptOutputSuite extends munit.FunSuite:
       val short = Job(again.request, Encoded(inputs.take(1), Nil), _ => (), metrics, tokenizer)
       val split = Job(again.request, Encoded(inputs, Nil), _ => (), metrics, tokenizer, rests = Seq(1))
       val queried = new CompletableFuture[Either[Rejection, Unit]]
-      short.result.whenComplete((_, _) => inbox.put(Command.Aside(() => (), queried))): Unit
+      short.result.whenComplete((_, _) => inbox.put(Command.BetweenPasses(() => (), queried))): Unit
       split.result.whenComplete((_, _) => inbox.put(Command.Generate(again))): Unit
       again.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
       Seq(short, split).foreach(j => inbox.put(Command.Generate(j)))
@@ -144,7 +144,7 @@ class PromptOutputSuite extends munit.FunSuite:
         assertEquals(repeat.cachedTokens, n)
         val reply = CompletableFuture[Either[Rejection, Unit]]()
         val failure = IllegalStateException("failed query")
-        assert(intercept[IllegalStateException](engine.submit(Command.Aside(() => throw failure, reply), reply)) eq failure)
+        assert(intercept[IllegalStateException](engine.submit(Command.BetweenPasses(() => throw failure, reply), reply)) eq failure)
         assertEquals(repeat.cachedTokens, n)
       }
     }

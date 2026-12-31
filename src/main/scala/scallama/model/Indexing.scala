@@ -1,7 +1,7 @@
 package scallama.model
 
 import scala.collection.mutable
-import scallama.backend.{AxisPositions, Backend, BlockChoice, BlockPlaces, BlockTurn, MemorySize, Rotation, Span}
+import scallama.backend.{AxisPositions, Backend, BlockChoice, BlockPlaces, BlockRotation, MemorySize, Rotation, Span}
 
 /** Attention that reads the blocks an indexer chooses (Qwen4), for a sequence that may grow
   * beyond what such attention reads whole. `keys` holds the layer's projection of its input
@@ -22,7 +22,7 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
   val chosen          = backend.alloc(Math.multiplyExact(maxBatch, choice.most))
   // The card keeps a table for each array it gets. Each slot names one layer, so the
   // engine thread can reuse its two frequency arrays and the same axes across passes.
-  private val turns   = mutable.Map.empty[Int, BlockTurn]
+  private val turns   = mutable.Map.empty[Int, BlockRotation]
   private val ownAxes = axes.fold(new Array[Int](shape.headDim / 2))(_.take(shape.headDim / 2))
 
   /** The axis positions the indexer rotates by, where a row of the segment or the first row
@@ -39,9 +39,9 @@ private[model] final class Indexing[B <: Backend & Singleton](val backend: B, sh
       BlockPlaces(AxisPositions(own, ownAxes), AxisPositions(of, ownAxes))
     }
 
-  private def turn(slot: Int, rotation: Rotation): BlockTurn = turns.getOrElseUpdate(slot, {
+  private def turn(slot: Int, rotation: Rotation): BlockRotation = turns.getOrElseUpdate(slot, {
     val rows = rotation.frequencies.take(shape.headDim / 2)
-    BlockTurn(rows, rows.map(_ * shape.block), rotation.pairing)
+    BlockRotation(rows, rows.map(_ * shape.block), rotation.pairing)
   })
 
   /** The pooled keys of a sequence with its open block, which is part of its recurrent state where it has one. */
@@ -93,7 +93,7 @@ private[model] object Indexing:
     * model with an indexer and positions on several axes. `held` gives the positions of the
     * rows the sequence holds, and `coming` those of the rows of the pass after them.
     */
-  def firsts(config: ModelConfig, span: Span, held: collection.IndexedSeq[Place], coming: IndexedSeq[Place]): Option[Array[Int]] =
+  def firsts(config: ModelConfig, span: Span, held: collection.IndexedSeq[InputPosition], coming: IndexedSeq[InputPosition]): Option[Array[Int]] =
     config.indexer.filter(_ => config.ropeAxes.nonEmpty).map { ix =>
       (span.pos0 / ix.block until (span.pos0 + span.n) / ix.block).toArray.flatMap { b =>
         val row = b * ix.block

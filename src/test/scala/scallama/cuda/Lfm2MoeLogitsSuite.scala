@@ -5,7 +5,7 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scallama.{Bench, Fixtures, PredictionDifference}
-import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, Preparing}
+import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, StartProgress}
 import scallama.gguf.GgufFile
 import scallama.model.{DenseRequest, Input, ModelConfig, Transformer}
 import scallama.pull.Digest
@@ -77,7 +77,7 @@ class Lfm2MoeLogitsSuite extends munit.FunSuite:
             val request = DenseRequest(file, config, 64, context, 1)
             Using.resource(CudaBackend(exact = true, dense = Some(request)))(check(file, _, cases, context))
           else
-            Using.resource(CpuBackend.forModel(config.architecture, file.tensors.values, KvCacheType.Native, Preparing.Silent)) { cpu =>
+            Using.resource(CpuBackend.forModel(config.architecture, file.tensors.values, KvCacheType.Native, StartProgress.Silent)) { cpu =>
               assert(cpu.weight(file.tensor("blk.0.ffn_gate.weight")).stored.isDefined)
               check(file, cpu, cases, context)
             }

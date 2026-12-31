@@ -1,11 +1,11 @@
 package scallama.server
 
 import com.sun.net.httpserver.HttpExchange
-import scallama.{Rejection, ResponsePart, Spoken}
+import scallama.{Rejection, ResponsePart, SpeechResult}
 import scallama.audio.Waveform
 
 private[server] object RawSpeech:
-  def stream(ex: HttpExchange, ingress: HttpIngress, format: SpeechFormat, rate: Int)(generate: => Either[Rejection, Spoken]): Unit =
+  def stream(ex: HttpExchange, ingress: HttpIngress, format: SpeechFormat, rate: Int)(generate: => Either[Rejection, SpeechResult]): Unit =
     ingress.streaming(ex) { ring =>
       // A refusal may still replace the audio response until its first block.
       lazy val out =
@@ -23,6 +23,6 @@ private[server] object RawSpeech:
       }(generate) match
         case Left(rejection) =>
           // Once committed, ingress aborts the unfinished body on leaving the handler.
-          if ex.getResponseCode < 0 then ingress.refuse(ex, Refusal.of(rejection))
+          if ex.getResponseCode < 0 then ingress.refuse(ex, HttpError.of(rejection))
         case Right(_) => ingress.finishAudio(out)
     }

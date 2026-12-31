@@ -22,14 +22,14 @@ private[scallama] object Fork:
     * It gives up to the last mark it has within the prefix that both sequences have in common,
     * but stops short of the last input, which is read for its scores.
     */
-  def gives(source: Transformer#Session, prompt: Array[Input], keys: collection.Map[SourceId, String]): Int =
+  def sharedPrefix(source: Transformer#Session, prompt: Array[Input], keys: collection.Map[SourceId, String]): Int =
     if source.position == 0 then 0
     else source.recurrentState.markWithin(source.history.boundPrefix(prompt, keys).min(prompt.length - 1))
 
   /** Brings a stowed source back even where no ring needs its rows until the copy itself. */
   def keeps(source: Transformer#Session, tokens: Int): Boolean =
     source.cache: Unit
-    source.recurrentState.gives(tokens)
+    source.recurrentState.sharesMarks(tokens)
 
   /** How many inputs `session` has read since the last mark it made. */
   def unmarked(session: Transformer#Session): Int = session.position - session.recurrentState.lastMark
@@ -40,7 +40,7 @@ private[scallama] object Fork:
     * leaves `target` empty and lets the error propagate.
     */
   def apply(model: Transformer)(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int, reserved: Boolean = false): Int =
-    require(tokens > 0 && gives(source, prompt, target.history.sourceKeys) >= tokens && source.recurrentState.markWithin(tokens) == tokens, s"$tokens inputs that ${source.position} positions do not give")
+    require(tokens > 0 && sharedPrefix(source, prompt, target.history.sourceKeys) >= tokens && source.recurrentState.markWithin(tokens) == tokens, s"$tokens inputs that ${source.position} positions do not give")
     // A short context has neither pooled keys nor an open block in its marks.
     val compatible = model.config.indexer.forall(ix => (source.contextSize > ix.exactUntil) == (target.contextSize > ix.exactUntil))
     if reserved then

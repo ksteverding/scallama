@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.backend.{Activation, EncoderLayout, EncoderOps, EncoderRegion, EncoderSpans, Measuring, Rotation, Span, TrialReading}
+import scallama.backend.{Activation, EncoderLayout, EncoderOps, EncoderRegion, EncoderSpans, MeasureMode, Rotation, Span, TrialConditions}
 import scallama.cuda.CudaBackend.{code, DevBuf, DevWeight}
 import scallama.gguf.GgmlType
 import scallama.model.Pooling
 import java.util.Arrays
 
 private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, kernels: Kernels, products: Products, batched: Boolean, workspace: EncoderWorkspace,
-    stable: Boolean = false, read: () => TrialReading = () => TrialReading.host)
+    stable: Boolean = false, read: () => TrialConditions = () => TrialConditions.host)
     extends EncoderOps[DevBuf, DevWeight]:
   private val module = kernels.load("encoder.cu")
   private lazy val attend = module.kernel("encoder_attention")
@@ -33,7 +33,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
   override def fullScratch[A](layout: EncoderLayout)(run: (EncoderRegion => DevBuf) => A): A =
     scratch(layout)(view => complete(layout.rows, layout.sentences)(run(view)))
 
-  override def calibrate(groups: Seq[Seq[DevWeight]], rows: Int, measuring: Measuring): Unit =
+  override def calibrate(groups: Seq[Seq[DevWeight]], rows: Int, measuring: MeasureMode): Unit =
     if fast then
       Trials.watching("encoder products", read) {
         workspace.betweenReclaims(workspace.exclusively(arena.trialScratch(products.calibrate(groups.map(_.map(_ -> rows)), measuring))))

@@ -50,16 +50,16 @@ private[server] final case class JsonFields(json: ujson.Obj, path: String = ""):
   private def checked[A](name: String, kind: String)(read: PartialFunction[ujson.Value, A]): Result[Option[A]] =
     get(name) match
       case None        => Right(None)
-      case Some(value) => read.lift(value).map(Some(_)).toRight(Refusal.invalid(s"'${at(name)}' must be $kind"))
+      case Some(value) => read.lift(value).map(Some(_)).toRight(HttpError.invalid(s"'${at(name)}' must be $kind"))
 
 private[server] object JsonFields:
-  type Result[A] = Either[Refusal, A]
+  type Result[A] = Either[HttpError, A]
 
-  def refuse(message: String): Result[Nothing] = Left(Refusal.invalid(message))
+  def refuse(message: String): Result[Nothing] = Left(HttpError.invalid(message))
 
   /** An item of a list, which has to be an object. */
   def required(value: ujson.Value, path: String): Result[JsonFields] =
-    of(value, path).toRight(Refusal.invalid(s"$path must be an object"))
+    of(value, path).toRight(HttpError.invalid(s"$path must be an object"))
 
   /** Reads the items of a list in order, each of which has to be an object. The first that is
     * refused ends the reading.
@@ -69,7 +69,7 @@ private[server] object JsonFields:
 
   /** The whole request. */
   def request(value: ujson.Value): Result[JsonFields] =
-    of(value, path = "").toRight(Refusal.invalid("request body must be a JSON object"))
+    of(value, path = "").toRight(HttpError.invalid("request body must be a JSON object"))
 
   def of(value: ujson.Value, path: String): Option[JsonFields] = value match
     case fields: ujson.Obj => Some(JsonFields(fields, path))

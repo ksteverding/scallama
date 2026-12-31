@@ -5,8 +5,8 @@
 # engine to. Needs Mistral's library with its SentencePiece part, in an environment of its own:
 #   uv venv /tmp/mistral && uv pip install --python /tmp/mistral/bin/python "mistral-common[sentencepiece]==1.13.1"
 #   /tmp/mistral/bin/python tools/measure/mistral_reference.py
-# The tokenizer files are the ones the library ships (v1: Mistral 7B v0.1 and v0.2, Mixtral;
-# v3: Mistral 7B v0.3, Small 22B, Codestral; tekken_240718: NeMo; v7: Mistral Large 2411).
+# The library ships V1 for Mistral 7B v0.1/v0.2 and Mixtral 8x7B, V3 for Mistral 7B v0.3,
+# Mixtral 8x22B, Small 22B and Codestral, tekken_240718 for NeMo and V7 for Mistral Large 2411.
 import json, os, glob, sys
 import mistral_common
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer

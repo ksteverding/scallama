@@ -6,7 +6,7 @@ import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 import scala.util.{Random, Using}
 import scallama.{ExpertFixture, Fixtures}
-import scallama.backend.Measuring
+import scallama.backend.MeasureMode
 import scallama.gguf.GgmlType
 
 class SingletonPassSuite extends munit.FunSuite:
@@ -76,7 +76,7 @@ object SingletonPassProbe:
       gpu.remembered(key + ", at work") = capped.written
       gpu.remembered(key + ", at work for") = "2 3"
     val weight = gpu.weight(ExpertFixture.quantized("projection", IArray(rows, cols), format, 417, host))
-    gpu.calibrate(Seq(Seq(weight -> 1)), Measuring.AsKept)
+    gpu.calibrate(Seq(Seq(weight -> 1)), MeasureMode.AsKept)
     private val x = gpu.alloc(cols)
     private val y = gpu.alloc(rows)
     private val rng = Random(513)
@@ -103,14 +103,14 @@ object SingletonPassProbe:
     val cache = gpu.kvCache(32, Seq(64))
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
     Iterator.from(0).takeWhile(_ => !done && System.nanoTime() < deadline).foreach { i =>
-      gpu.unseededStep(gpu.foreseen("observed work", Seq(cache -> (i % 32)), () => ())(Thread.sleep(10)))
+      gpu.unseededStep(gpu.launchEarly("observed work", Seq(cache -> (i % 32)), () => ())(Thread.sleep(10)))
       gpu.passed(1, 1, 10000000L)
     }
     require(done, gpu.afterWork.mkString("\n"))
 
   def main(args: Array[String]): Unit =
     val (card, limit) = Using.resource(Driver())(driver => (driver.card, PowerLimit.setLimit(driver)))
-    def stored = PowerLimit.store(Kept.byDefault, card, Some(model), limit)
+    def stored = PowerLimit.store(FileStore.byDefault, card, Some(model), limit)
     args.head match
       case "unidentified" =>
         require(card.endsWith("|unidentified"))
@@ -132,7 +132,7 @@ object SingletonPassProbe:
           workUntil(gpu)(PowerLimit.wasHot(stored))
           reports(gpu, "capped (changed from wide during this run)")
           val cache = gpu.kvCache(32, Seq(64))
-          def step(i: Int) = gpu.foreseen("projection", Seq(cache -> i), () => ())(projection.launch())
+          def step(i: Int) = gpu.launchEarly("projection", Seq(cache -> i), () => ())(projection.launch())
           (0 until 5).foreach(step)
           marked("wide graph")(step(5))
           marked("first capped graph")(gpu.unseededStep(step(6)))

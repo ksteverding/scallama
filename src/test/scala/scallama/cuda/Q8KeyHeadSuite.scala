@@ -24,13 +24,13 @@ class Q8KeyHeadSuite extends munit.FunSuite:
       val blas = scala.util.Try(Cublas(driver)).toOption
       assume(blas.isDefined, "needs cuBLAS")
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val window = 128
         val shape = Heads(4, 2, 64, window)
         val (width, outputs) = (shape.kvHeads * shape.headDim, shape.heads * shape.headDim)
         // One row goes row by row on up to 256 positions and by batched products beyond.
-        val store = Remembered(Kept(None), "test device")
+        val store = MeasureStore(FileStore(None), "test device")
         store(AttentionPlan.key(shape, 8192, 1)) = s"1:256:${Way.Rows.name},1:8192:${Way.Products.name}"
         val by = Attention(driver, memory, kernels, false, blas, 9, remembered = Some(store))
         by.calibrate(Seq(shape), 8192, 1)

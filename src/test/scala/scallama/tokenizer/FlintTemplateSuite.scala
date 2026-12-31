@@ -88,9 +88,9 @@ class FlintTemplateSuite extends munit.FunSuite:
     assertEquals(syntax.parse("", Seq(tool)), Seq.empty[ToolCall])
     val reader = ResponseReader(Flint, thinking = false, tools = Seq(tool))
     val pieces = reader.feed("<think>need</think>Hello<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_value></tool_call>") ++ reader.finish()
-    assertEquals(pieces.collect { case Piece.Reasoning(text) => text }.mkString, "need")
-    assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, "Hello")
-    assertEquals(pieces.collect { case Piece.Calls(calls) => calls }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(text) => text }.mkString, "need")
+    assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, "Hello")
+    assertEquals(pieces.collect { case ResponseEvent.Calls(calls) => calls }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
 
   test("an argument that may be a string stays one unless its text is of another declared type") {
     val tool = ujson.read("""{"type":"function","function":{"name":"save","parameters":{"type":"object","properties":{
@@ -107,8 +107,8 @@ class FlintTemplateSuite extends munit.FunSuite:
     val wire = "<tool_call>lookup<arg_key>city</arg_key><arg_value>Paris</arg_value>"
     for reader <- Seq(ResponseReader(Flint, false, Seq(tool)), ResponseReader(Flint, false, Seq(tool)).streaming) do
       val out = reader.feed(wire) ++ reader.finish()
-      assertEquals(out.collect { case Piece.Calls(found) => found }, Nil)
-      assertEquals(out.collect { case Piece.Content(text) => text }.mkString, wire)
+      assertEquals(out.collect { case ResponseEvent.Calls(found) => found }, Nil)
+      assertEquals(out.collect { case ResponseEvent.Content(text) => text }.mkString, wire)
   }
 
   test("a flint call rejects prose before the name and junk between its values") {

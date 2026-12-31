@@ -257,7 +257,7 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
     SlidingWindowFixture.modelFile(13, everywhere = true) { file =>
       val model = Transformer(CpuBackend(), file, maxBatch = 2, longPasses = Some(false))
       val session = model.newSession(64)
-      val ask = decision.Ask(Array.fill(24)(1), decision.Reading.Labels(Seq(Seq(1, 2))), 0)
+      val ask = decision.Ask(Array.fill(24)(1), decision.ScoreSource.Labels(Seq(Seq(1, 2))), 0)
       intercept[java.util.concurrent.CancellationException] {
         EmbeddingCancellation.during(() => session.position >= 2)(decision.Ask.scores(session, Seq(ask)))
       }

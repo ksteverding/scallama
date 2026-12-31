@@ -319,7 +319,7 @@ class CudaPagedKvSuite extends CudaKvFixture:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = true, q8 = false, direct = false)
         val (positions, width) = (400, 16)
@@ -460,7 +460,7 @@ class CudaPagedKvSuite extends CudaKvFixture:
       Array.copy(rawMarks.last, h / group * headDim, split, (2 * heads + h) * headDim, headDim)
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val qPtr = memory.alloc(queries.length * 4L)
         val estPtr = memory.alloc(4L * rows * heads * pages)
@@ -484,7 +484,7 @@ class CudaPagedKvSuite extends CudaKvFixture:
           def check(input: Array[Float]): Unit =
             val got = new Array[Float](pages)
             driver.download(worthPtr, got)
-            val want = KvOut.shares(input, rows, heads, kvHeads, headDim, scale, hostMarks)
+            val want = KvOut.pageScores(input, rows, heads, kvHeads, headDim, scale, hostMarks)
             for p <- 0 until pages do
               assert(got(p).isFinite && math.abs(got(p) - want(p)) <= 1e-4 * math.max(1.0, math.abs(want(p))),
                 clues(half, p, got.toSeq, want.toSeq))

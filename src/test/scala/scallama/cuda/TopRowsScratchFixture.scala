@@ -26,7 +26,7 @@ private[scallama] object TopRowsScratchFixture:
 
       val arena = DeviceMemory(blocks)
       val _ = use[AutoCloseable](() => arena.release())
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, arena)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, arena)
       val _ = use[AutoCloseable](() => kernels.unload())
       val top = TopRows(driver, arena, kernels)
       val width = 512

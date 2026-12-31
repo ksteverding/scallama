@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Stretch
+import scallama.Run
 import java.util.Arrays
 
 /** Groups products by expert and maps them back to the router's expert slot order for the sum.
@@ -31,8 +31,8 @@ private[cuda] final class GroupedSlots(chosen: Array[Int], active: Array[Int], u
     slotRow(slot) = order(slot) / used
     slotOf(order(slot)) = slot
   }
-  val served: IndexedSeq[Stretch[Int]] =
-    (0 until experts).filter(e => starts(e + 1) > starts(e)).map(e => Stretch(e, starts(e), starts(e + 1)))
+  val served: IndexedSeq[Run[Int]] =
+    (0 until experts).filter(e => starts(e + 1) > starts(e)).map(e => Run(e, starts(e), starts(e + 1)))
 
   /** Group descriptors and addresses come before the 32-bit permutation arrays, for alignment.
     * With biases, the addresses are added in both orders, for the activation and for the

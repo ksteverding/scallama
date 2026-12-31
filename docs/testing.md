@@ -1,7 +1,7 @@
 # Tests
 
-Run the tests from the root of the source tree. You need sbt, Java 22 or newer, and Git
-(for the source export checks).
+Run the tests from the root of the source tree. You need sbt, Java 22 or newer, Git
+(for the source export checks) and a C++17 compiler (`c++`).
 
 ```sh
 sbt -batch testFull                      # everything
@@ -37,6 +37,9 @@ that reproduces it. The rules suites check the project rules in [rules.md](rules
 - **CUDA source checks** in `scallama.cuda.KernelNumbersSuite` run without a card. They compare
   launch dimensions, expert table fields, buffer sizes and entry points in the kernel sources with the values Scala
   uses. Run this suite when changing either side. It reads the sources without compiling them.
+- **Expert pairs** in `scallama.cuda.PairDecoderSuite` compile the Q2_K and Q3_K products for
+  the host. Unit vectors pick out each weight for comparison with the processor, for one and two
+  inputs. A card is still needed to check device loads and the sum across a warp.
 - **Card suites** (`BackendSuite` and most of the `scallama.cuda` suites) check the GPU kernels
   against the processor or fixed values. Where a card lacks a kernel or way of computing, the case checks
   what the engine chose instead.
@@ -111,6 +114,16 @@ prompts with pictures. `PixtralVisionSuite` compares the processor, and the card
 ```sh
 OPENBLAS_NUM_THREADS=1 python3 tools/reference/nemo_vision.py target/vision.json
 cmp target/vision.json src/test/resources/nemochonk/vision.json
+```
+
+For Mistral 5 Flash's log-decay floor and logit-space router bias,
+`tools/reference/nemo_flash.py` (needs NumPy) computes both operations in double
+precision from the publisher's formulas into `src/test/resources/nemochonk/flash_math.json`.
+`NemoOpsSuite`, `NemoDeltaSuite` and `NemoExpertsSuite` compare against it.
+
+```sh
+OPENBLAS_NUM_THREADS=1 python3 tools/reference/nemo_flash.py target/flash_math.json
+cmp target/flash_math.json src/test/resources/nemochonk/flash_math.json
 ```
 
 A trace holds one run in execution order. `LayerTrace.compare` reads one pair of

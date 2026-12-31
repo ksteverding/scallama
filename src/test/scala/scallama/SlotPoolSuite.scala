@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CpuBackend, Footprint, KvLayout, KvPages, PageAllocation, Stowed}
+import scallama.backend.{Backend, CpuBackend, Footprint, KvLayout, KvPages, PageAllocation, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.gguf.GgufFile
 import scallama.model.{Input, SessionCache, SessionRoom, SlidingWindowFixture, Transformer}
@@ -93,7 +93,7 @@ class SlotPoolSuite extends munit.FunSuite:
       override private[scallama] def expertsBorrow: Boolean = whole
       // Their rows wait aside as a card's do in host memory: the cache they were written to keeps them, and counts for nothing.
       // A cache without rows goes whatever the host has, as a card's does.
-      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = Option.when(whole && (room || rows == 0) && !lost(cache))(new Stowed[KvLayout, KvCache]:
+      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] = Option.when(whole && (room || rows == 0) && !lost(cache))(new Spilled[KvLayout, KvCache]:
         def back(size: KvLayout): KvCache =
           val to = kvCache(size)
           copyKv(cache, to, rows)

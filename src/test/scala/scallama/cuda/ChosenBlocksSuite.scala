@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.Fixtures
-import scallama.backend.{Backend, BlockChoice, BlockTurn, CpuBackend, KvCacheType, KvLayout, MemorySize, RopePairing, Span}
+import scallama.backend.{Backend, BlockChoice, BlockRotation, CpuBackend, KvCacheType, KvLayout, MemorySize, RopePairing, Span}
 import scala.concurrent.duration.Duration
 import scala.util.Using
 
@@ -41,7 +41,7 @@ class ChosenBlocksSuite extends munit.FunSuite:
       val keyGain   = b.weight(Fixtures.f32Tensor("keyGain", 1, c.dim, c.keyGain))
       val queryGain = b.weight(Fixtures.f32Tensor("queryGain", 1, c.dim, c.queryGain))
       // No turning: every row and block is at its place and the frequencies are zero.
-      val turn = BlockTurn(new Array[Double](c.dim / 2), new Array[Double](c.dim / 2), RopePairing.SplitHalf)
+      val turn = BlockRotation(new Array[Double](c.dim / 2), new Array[Double](c.dim / 2), RopePairing.SplitHalf)
       b.chooseBlocks(keys, queries, b.Continued(memory, Span(0, c.positions, 0)), 0, c.choice, keyGain, queryGain, 1e-6f, turn, chosen)
       val read = new Array[Float](c.positions * c.most)
       if read.nonEmpty then b.read(chosen, 0, read)

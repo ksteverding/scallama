@@ -2,7 +2,7 @@ package scallama.model
 
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
-import scallama.backend.{CpuBackend, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, KvCacheType, StartProgress}
 import scallama.gguf.GgufFile
 
 class NemoChonkSuite extends munit.FunSuite:
@@ -119,7 +119,7 @@ class NemoChonkSuite extends munit.FunSuite:
 
   test("a parked prefix resumes in another session after the original has closed") {
     Using.resource(GgufFile.open(path))(file => Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file.tensors.values,
-      KvCacheType.Native, Preparing.Silent)) { cpu =>
+      KvCacheType.Native, StartProgress.Silent)) { cpu =>
       val model = Transformer(cpu, file, maxBatch = 16)
       val parked = ParkedStates[model.type](model)(model.backend.stateParking(ParkedStates.shape(model, 64), 0L, Some(1L << 20)).fold(fail(_), identity))
       assertEquals(parked.via.pageBytes, 64L * 3 * 32 * 4)
@@ -138,7 +138,7 @@ class NemoChonkSuite extends munit.FunSuite:
   test("a complete page, a partial page and the state round-trip with native and Q8 keys") {
     for format <- Seq(KvCacheType.Native, KvCacheType.Q8) do
       Using.resource(GgufFile.open(path))(file => Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file.tensors.values,
-        format, Preparing.Silent)) { cpu =>
+        format, StartProgress.Silent)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 16)
         val all = Input.tokens(Array.tabulate(75)(i => tokens(i % tokens.length)))
         val original = model.newSession(96)
@@ -163,13 +163,63 @@ class NemoChonkSuite extends munit.FunSuite:
     assert(error.getMessage.contains("NemoChonk") && error.getMessage.contains("--kv-cache q8") && error.getMessage.contains("--backend cpu"))
   }
 
+  test("the directory rejects a Q2_K down matrix with whole blocks but the wrong row width") {
+    import scallama.MadeUpGguf.{Tensor, meta, withFile}
+    import scallama.gguf.GgmlType.Q2_K
+    Using.resource(GgufFile.open(path)) { original =>
+      val down = "blk.3.ffn_down_exps.weight"
+      val tensors = original.tensors.values.map { t =>
+        // Keep the same number of weights per expert.
+        if t.name == down then Tensor(down, Seq(t.shape(0), t.shape(1) * t.cols / Q2_K.blockElems, Q2_K.blockElems), Q2_K)
+        else Tensor(t.name, t.shape.toIndexedSeq)
+      }
+      withFile(original.metadata.map((k, v) => k -> meta(v)).toSeq, tensors.toSeq) { file =>
+        val error = intercept[IllegalArgumentException](ModelConfig.fromGguf(file))
+        assert(error.getMessage.contains(down) && error.getMessage.contains("Q2_K"), error.getMessage)
+      }
+    }
+  }
+
+  test("CUDA refuses an unsupported expert up matrix before loading the first weight") {
+    import scallama.{Device, EngineOptions, NemoFiles}
+    import scallama.MadeUpGguf.{Meta, Tensor, meta, withFile}
+    import scallama.gguf.GgmlType.{MXFP4, Q5_0}
+    Using.resource(GgufFile.open(path)) { original =>
+      val metadata = original.metadata.map((k, v) => k -> meta(v)).updated("nemochonk.moe_latent_size", Meta.Num(32))
+      val up = "blk.3.ffn_up_exps.weight"
+      val down = "blk.3.ffn_down_exps.weight"
+      val tensors = original.tensors.values.map { t =>
+        // Widen the tiny fixture's latent dimension to one full block.
+        val dims = t.shape.toIndexedSeq.map(d => if d == 16 then 32 else d)
+        Tensor(t.name, dims, if t.name.endsWith("_exps.weight") then MXFP4 else t.tpe)
+      }.toSeq
+      for name <- Seq(up, down) do
+        withFile(metadata.toSeq, tensors.map(t => if t.name == name then t.copy(tpe = Q5_0) else t)) { file =>
+          val config = ModelConfig.fromGguf(file)
+          def check(device: Device) = NemoFiles.checked(file, config, None, EngineOptions(device = device))
+          Using.resource(CpuBackend())(cpu => Transformer(cpu, check(Device.Cpu), maxBatch = 1))
+          def refused(load: => Any): Unit =
+            val error = intercept[IllegalArgumentException](load)
+            assert(error.getMessage.contains(name) && error.getMessage.contains("Q5_0"), error.getMessage)
+          if name == up then
+            val card = new CpuBackend():
+              override private[scallama] val cudaOrdinal = Some(0)
+              override def weight(t: scallama.gguf.TensorInfo): Weight = fail(s"started to upload $t")
+            Using.resource(card)(backend => refused(Transformer(backend, file, maxBatch = 1)))
+          for device <- Seq(Device.Auto, Device.Cuda) do
+            if name == down then assert(check(device) eq file)
+            else refused(check(device))
+        }
+    }
+  }
+
   test("the list command and the loader agree on the architecture") {
     import scallama.{ListCommand, ModelKind, Support}
     val tiny = ListCommand.described(StoredModel("tiny", Files.size(path), path, None))
     assertEquals(tiny.kind, ModelKind.Text)
     assertEquals(tiny.support, Some(Support.Untested(Architecture.NemoChonk)))
     Using.resource(GgufFile.open(path))(file => Using.resource(CpuBackend.forModel(Architecture.NemoChonk, file.tensors.values,
-      KvCacheType.Native, Preparing.Silent)) { cpu =>
+      KvCacheType.Native, StartProgress.Silent)) { cpu =>
       checkRows(Transformer(cpu, file, maxBatch = 16).newSession(64).evalEach(tokens))
     })
   }
@@ -221,15 +271,15 @@ class NemoChonkSuite extends munit.FunSuite:
   }
 
   test("forking a marked prefix brings its stowed index back with its KV") {
-    import scallama.backend.{KvLayout, MemorySize, Stowed}
+    import scallama.backend.{KvLayout, MemorySize, Spilled}
     // The arrays themselves stand in for host copies. Both sessions have a fixed capacity here.
     val cpu = new CpuBackend():
-      private def held[S, A](value: A): Stowed[S, A] = new Stowed[S, A]:
+      private def held[S, A](value: A): Spilled[S, A] = new Spilled[S, A]:
         def bytes: Long = 0L
         def back(size: S): A = value
         def close(): Unit = ()
-      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = Some(held(cache))
-      override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = Some(held(memory))
+      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] = Some(held(cache))
+      override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Spilled[MemorySize, Memory]] = Some(held(memory))
     Using.resource(cpu)(processor => Using.resource(GgufFile.open(path)) { file =>
       val model = Transformer(processor, file, maxBatch = 16)
       val source = model.newSession(64)

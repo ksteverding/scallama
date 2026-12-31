@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.{loop, soften, sumOf, VectorModule}
+import scallama.{loop, softmax, sumOf, VectorModule}
 import scallama.cpu.DenseProducts
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.annotation.unroll
@@ -13,7 +13,7 @@ import scala.annotation.unroll
   * With the vector module, batched products keep that reduction order in each vector lane.
   * `preparing` reports the bytes of weights loaded.
   */
-open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unroll preparing: Preparing = Preparing.Silent,
+open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unroll preparing: StartProgress = StartProgress.Silent,
     @unroll products: Option[DenseProducts] = None, @unroll parallelGateFrom: Int = Int.MaxValue) extends Backend:
   override private[scallama] def widthIndependent: Boolean = true
   import CpuBackend.*
@@ -38,7 +38,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   private[backend] def mappedProducts: Boolean = products.nonEmpty
   def alloc(elems: Int): Buf        = new Array[Float](elems)
   def weight(t: TensorInfo): Weight =
-    preparing.advanced(Preparing.Step.Weights, t.data.byteSize())
+    preparing.advanced(StartProgress.Step.Weights, t.data.byteSize())
     if products.nonEmpty && t.shape.length == 2 then Matrix.mapped(t) else Matrix(Dequant.all(t), t.rows, t.cols)
 
   /** The caches hold floats on the CPU unless the 8-bit cache was asked for. For the engine's
@@ -72,7 +72,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   override def outKv(layout: KvLayout): KvOut[KvCache, Buf] = CpuKvOut(layout)
 
-  override def turnKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
+  override def rotateKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
     CpuPlainKv.turn(cache, layer, row0, rows, kvHeads, headDim, rotation, by)
 
   override def kvCacheBytes(layout: KvLayout): Long = kvFormat match
@@ -121,7 +121,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
     */
   private def demandExpertKernel(gate: TensorInfo, bias: Option[ExpertBias[Weight]]): Unit =
     if bias.nonEmpty || gate.tpe == GgmlType.MXFP4 then
-      VectorModule.demand(VectorModule.Place.Processor(products = false, experts = true), "this model")
+      VectorModule.demand(VectorModule.ComputePlace.Processor(products = false, experts = true), "this model")
 
   def write(dst: Buf, src: Array[Float], elems: Int): Unit = System.arraycopy(src, 0, dst, 0, elems)
   override def lookUp(table: TensorInfo, rows: Array[Int], n: Int, out: Buf): Unit = loop(n)(i => Dequant.row(table, rows(i), out, i * table.cols))
@@ -160,8 +160,8 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   def clear(memory: Memory): Unit = memory.planes.foreach(java.util.Arrays.fill(_, 0f))
 
-  def remember(from: Memory, to: Memory): Unit =
-    for (source, target) <- from.planes.zip(to.planes) do System.arraycopy(source, 0, target, 0, source.length)
+  def remember(from: Memory, to: Memory): Unit = from.copyTo(to)
+  override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory = live.copy(after = after)
   private[scallama] def remember(from: Memory, to: Memory, part: MemorySize): Unit = from.copyTo(to, part)
 
   private val streams = CpuStreams((w, x, rows, out) => matmul(x, rows)(w -> out))
@@ -172,9 +172,9 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
     val bias = weight(choice)
-    (x, router, n, out) =>
+    (x, by, router, n, out) =>
       val scores = new Array[Float](n * router.rows)
-      matmul(x, n)(router -> scores)
+      matmul(by, n)(router -> scores)
       nemoOps.get.experts(x, scores, n, up, down, bias, used, routing, out, minimum = 0.0, activate = ExpertSet.squaredRelu)
 
   override private[scallama] val nemoOps: Option[CpuNemo] = Some(CpuNemo(this))
@@ -206,13 +206,13 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   // The CPU backend chooses blocks itself; it does not go through `StreamOps`.
   override def choosesBlocks: Boolean = true
   override private[scallama] def blockIndex(index: Memory, state: Memory): Memory = index.copy(history = state.history)
-  private def turning(choice: BlockChoice, turn: BlockTurn, places: Option[BlockPlaces])(x: Array[Float], span: Span, heads: Int, ofBlocks: Boolean): Unit =
+  private def turning(choice: BlockChoice, turn: BlockRotation, places: Option[BlockPlaces])(x: Array[Float], span: Span, heads: Int, ofBlocks: Boolean): Unit =
     rope(x, span, heads, choice.dim, if ofBlocks && places.isEmpty then turn.blocks else turn.rows, turn.pairing, places.map(p => if ofBlocks then p.firsts else p.rows))
-  override def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockTurn,
+  override def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockRotation,
       places: Option[BlockPlaces]): Unit =
     CpuBlocks.keep(keys, run.memory, slot, run.span, choice, keyGain.data, eps, turning(choice, turn, places))
   override def chooseBlocks(keys: Buf, queries: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, queryGain: Weight, eps: Float,
-      turn: BlockTurn, chosen: Buf, places: Option[BlockPlaces]): Unit =
+      turn: BlockRotation, chosen: Buf, places: Option[BlockPlaces]): Unit =
     CpuBlocks.choose(keys, queries, run.memory, slot, run.span, choice, keyGain.data, queryGain.data, eps, turning(choice, turn, places), chosen)
   override def attendChosen(q: Buf, cache: KvCache, layer: Int, span: Span, heads: Int, kvHeads: Int, headDim: Int, scale: Float, chosen: Buf, choice: BlockChoice, out: Buf): Unit =
     require(cache.paging.isEmpty && !cache.layout.compact, "the processor reads chosen blocks from a cache that holds every position")
@@ -286,7 +286,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
           case None       => score
           case Some(most) => most * Math.tanh(score / most)
       }
-      soften(shares)
+      softmax(shares)
       loop(headDim) { d =>
         val value = sumOf(shares.length)(s => shares(s) * v((first + s) * width + head + d))
         out(at + d) = value.toFloat

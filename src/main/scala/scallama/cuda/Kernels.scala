@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Activation, Closing, EncoderSpans, KvOut, Preparing}
+import scallama.backend.{Activation, Closing, EncoderSpans, KvOut, StartProgress}
 import scallama.cuda.KernelCache.{Input, Prepared}
 import scallama.gguf.GgmlType
 import scallama.model.DeviceNeeds
@@ -20,7 +20,7 @@ import scala.collection.mutable
   * @param situ the bounds of the gate of a model's experts when the model is Inkling 2,
   *             compiled in the same way
   */
-private final class Kernels private(val driver: Driver, val exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], packedKv: Boolean, situ: Option[Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
+private final class Kernels private(val driver: Driver, val exact: Boolean, kept: FileStore, arena: DeviceMemory, stableBatching: Boolean, stacksEverywhere: Boolean, encoder: Boolean, val workspace: Option[DenseWorkspace], val scoreCap: Option[Float], entries: Option[DenseEntries], groups: Option[Set[KernelRows.Added]], packedKv: Boolean, situ: Option[Activation.Situ])(loaded: mutable.ArrayBuffer[driver.Module]):
   import Kernels.*
   type Kernel = driver.Kernel
 
@@ -60,7 +60,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       kept.keep("kernels", prepared.name, code.bytes)
       module
     }
-    kept.preparing.advanced(Preparing.Step.Kernels, 1)
+    kept.preparing.advanced(StartProgress.Step.Kernels, 1)
     module
 
   /** A kernel file loaded when it is first needed. */
@@ -101,7 +101,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
       Option.when(!exact && driver.hasAsyncCopies)(Input("attention.cu"))
     val cache = entries.toSeq.flatMap(_.modules(exact, driver.hasAsyncCopies, q8KeyHeads))
     val attending = if exact then Nil else entries.toSeq.flatMap(_.loopAttention(driver.hasAsyncCopies))
-    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(wideInputs)) ++ attending, kept.preparing)(compilation.prepare)(install)
+    KernelCache.start(files ++ expertFiles.values ++ cache ++ entries.toSeq.flatMap(_.layers(exact, wideInputs)) ++ attending, kept.preparing)(compilation.prepare)(install)
 
   private val (module, tensorModule) = (atStart(main), atStart.get(tiles))
   private[cuda] def kernel(name: String): Kernel = module.kernel(name)
@@ -120,8 +120,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
 
   private val paired: Map[GgmlType, Kernel] = if exact then Map(GgmlType.MXFP4 -> kernel("matmul_mxfp4_pairs"), GgmlType.Q4_0 -> kernel("matmul_q4_0_pairs"), GgmlType.Q4_K -> kernel("matmul_q4_k_pairs"), GgmlType.Q6_K -> kernel("matmul_q6_k_pairs")) else Map.empty
 
-  val expertPairs: Map[GgmlType, Kernel] = paired.keysIterator.map(t => t -> kernel("expert_pairs_" + KernelRows.symbol(t))).toMap
-  lazy val nemoPairs: Kernel = expertPairs.getOrElse(GgmlType.MXFP4, kernel("expert_pairs_mxfp4"))
+  private val pairs = mutable.Map.empty[GgmlType, Kernel]
+  /** The FP32 product of expert groups of one or two rows for a format in `KernelRows.PairFormats`. */
+  def expertPairs(tpe: GgmlType): Kernel = pairs.getOrElseUpdate(tpe, load("expert_pairs.cu", KernelRows.PairFormats(tpe)).kernel("expert_pairs"))
 
   /** Two FP32 input rows share the decoded weights, giving four outputs per warp. Smaller
     * products and formats without this tile use the one-row reduction.
@@ -136,9 +137,9 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     RowMatmul.launchStacked(halfRows, "half-row", w, x, out, rows, cols, n)
   def bf16RowsMatmul(w: DevPtr, x: DevPtr, out: DevPtr, rows: Int, cols: Int, n: Int): Unit = RowMatmul.launchStacked(bf16Rows, "bf16-row", w, x, out, rows, cols, n)
 
-  val q4Singleton: Q4Singleton =
-    if exact then Q4Singleton.Reference else if stableBatching then Q4Singleton.Canonical
-    else if wideInputs then Q4Singleton.Wide else Q4Singleton.Stock
+  val q4Singleton: Q4SingleRow =
+    if exact then Q4SingleRow.Reference else if stableBatching then Q4SingleRow.Canonical
+    else if wideInputs then Q4SingleRow.Wide else Q4SingleRow.Stock
 
   /** Kernels for one to eight rows. Wide rows store two bytes per activation. */
   val integer: Map[GgmlType, IntegerKernels[Kernel]] =
@@ -190,7 +191,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
     else FewNames.filter((tpe, _) => tpe != GgmlType.MXFP4 && compiled(tpe)).flatMap((tpe, name) => fewRows(s"${name}_grouped").map(tpe -> _))
   /** The products of a prompt's rows with their experts in float16. */
   val halfExperts: Map[GgmlType, KernelRows.HalfExperts[Kernel]] = expertFiles.map((tpe, file) => tpe -> KernelRows.halfExperts(atStart(file).kernel))
-  def halves(set: DevExperts): Boolean = set.bias.isEmpty && !set.uncapped && Seq(set.gate, set.up, set.down).forall(t => halfExperts.contains(t.tpe))
+  def usesFloat16(set: DevExperts): Boolean = set.bias.isEmpty && !set.uncapped && Seq(set.gate, set.up, set.down).forall(t => halfExperts.contains(t.tpe))
   val fewHalf: Option[FewRows[Kernel]] = fewRows("few_f16")
   val packedHalf: Option[Kernel] = Option.when(wideInputs && driver.hasAsyncCopies)(kernel("q4_half_tiles"))
 
@@ -353,7 +354,7 @@ private final class Kernels private(val driver: Driver, val exact: Boolean, kept
   private[cuda] lazy val poolSum = poolModule.kernel("score_sum")
 
   /** Adds to `worth` what each of the `pages` pages is worth to the queries of `rows` rows
-    * at `q`, by the rule of `KvOut.shares` (`kernels/kv_pool.cu`). The page fingerprints are
+    * at `q`, by the rule of `KvOut.pageScores` (`kernels/kv_pool.cu`). The page fingerprints are
     * at `marks`: half floats, or floats where `half` is false. `est` holds
     * `rows * heads * pages` floats, and `z` holds two floats per query head and row. A
     * launch takes as many rows as fit in shared memory for a key head's group of queries,
@@ -526,7 +527,7 @@ private object Kernels:
   private def unloadAll(modules: Iterable[Driver#Module]): Unit =
     Closing.inOrder(modules.iterator.map(m => () => m.unload()).toSeq*)
 
-  def apply(driver: Driver, exact: Boolean, kept: Kept, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[Activation.Situ] = None, packedKv: Boolean = false): Kernels =
+  def apply(driver: Driver, exact: Boolean, kept: FileStore, arena: DeviceMemory, stableBatching: Boolean = false, stacksEverywhere: Boolean = false, encoder: Boolean = false, scoreCap: Option[Float] = None, workspace: Option[DenseWorkspace] = None, entries: Option[DenseEntries] = None, groups: Option[Set[KernelRows.Added]] = None, situ: Option[Activation.Situ] = None, packedKv: Boolean = false): Kernels =
     Closing.constructing { take =>
       val modules = take(mutable.ArrayBuffer.empty[driver.Module])(unloadAll)
       val kernels = new Kernels(driver, exact, kept, arena, stableBatching, stacksEverywhere, encoder, workspace, scoreCap, entries, groups, packedKv, situ)(modules)
@@ -544,11 +545,11 @@ private object Kernels:
     forms.init.iterator.flatMap(form => KernelCode.fallback(split)(load(form)).map(form -> _)).nextOption().getOrElse(forms.last -> load(forms.last))
 
   /** Mathematical family of a single-row product. Both canonical layouts share one measured namespace. */
-  enum Q4Singleton(val key: String):
-    case Stock extends Q4Singleton("stock")
-    case Wide extends Q4Singleton("16-bit inputs")
-    case Canonical extends Q4Singleton("canonical")
-    case Reference extends Q4Singleton("reference")
+  enum Q4SingleRow(val key: String):
+    case Stock extends Q4SingleRow("stock")
+    case Wide extends Q4SingleRow("16-bit inputs")
+    case Canonical extends Q4SingleRow("canonical")
+    case Reference extends Q4SingleRow("reference")
 
   export KernelRows.{FewNames, IntegerKernels, LaidColumns, MaxGridY, MaxRowsPerPass}
   export Q8Geometry.{Q8FastHeads, Q8FusedMostWidth, Q8HeadDims, Q8KeyHeadWidths, Q8PagedEntries, Q8PositionChunk, Q8Read, Reads, q8BlockHeads, q8FusedHead, q8KeyHeadChunk, q8MergeStripes, q8Slices}

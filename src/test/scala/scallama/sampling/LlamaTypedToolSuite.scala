@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader}
 import java.nio.charset.StandardCharsets.UTF_8
 
 class LlamaTypedToolSuite extends munit.FunSuite:
@@ -17,7 +17,7 @@ class LlamaTypedToolSuite extends munit.FunSuite:
   private def state(chunks: Seq[String]): Option[OutputState] =
     chunks.foldLeft(Option(initial))((here, chunk) => here.flatMap(_.step(chunk.getBytes(UTF_8))))
 
-  private def pieces(chunks: Seq[String]): Seq[Piece] =
+  private def pieces(chunks: Seq[String]): Seq[ResponseEvent] =
     val reader = ResponseReader(ChatTemplate.Llama3, false, offered).automatic
     chunks.flatMap(reader.feed) ++ reader.finish()
 
@@ -29,10 +29,10 @@ class LlamaTypedToolSuite extends munit.FunSuite:
     for wire <- Seq(typed, spaced, "<think>look it up</think>" + typed); chunks <- splits(wire) do
       assert(state(chunks).exists(s => s.canStop && s.closed), wire)
       val out = pieces(chunks)
-      assertEquals(out.collect { case Piece.CallStart(name) => name }, Seq("find_shipment"))
-      assertEquals(out.collect { case Piece.Arguments(s) => s }.mkString, args)
-      assertEquals(out.collect { case Piece.CallEnd(valid) => valid }, Seq(true))
-      assert(!out.exists { case Piece.Content(_) => true; case _ => false })
+      assertEquals(out.collect { case ResponseEvent.CallStart(name) => name }, Seq("find_shipment"))
+      assertEquals(out.collect { case ResponseEvent.Arguments(s) => s }.mkString, args)
+      assertEquals(out.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true))
+      assert(!out.exists { case ResponseEvent.Content(_) => true; case _ => false })
     assert(state(Seq(typed.replace("find_shipment", "find").replace(args, """{"id":1}"""))).exists(_.closed))
     for bad <- Seq(typed.replace("find_shipment", "lost"), typed.replace("find_shipment", "find"),
         typed.replace(args, "{}"), typed.replace(args, """{"order":17}"""), typed + "More") do
@@ -49,8 +49,8 @@ class LlamaTypedToolSuite extends munit.FunSuite:
     for wire <- ordinary; chunks <- splits(wire) do
       assert(state(chunks).exists(s => s.canStop && !s.closed), wire)
       val out = pieces(chunks)
-      assert(out.forall { case Piece.Content(_) => true; case _ => false }, out)
-      assertEquals(out.collect { case Piece.Content(s) => s }.mkString, wire)
+      assert(out.forall { case ResponseEvent.Content(_) => true; case _ => false }, out)
+      assertEquals(out.collect { case ResponseEvent.Content(s) => s }.mkString, wire)
   }
 
   test("EOS and truncation change classification exactly at the end of the second literal key") {
@@ -64,8 +64,8 @@ class LlamaTypedToolSuite extends munit.FunSuite:
         val text = end < header.length
         assert(state(chunks).exists(s => !s.closed && s.canStop == text), prefix)
         if text then
-          assertEquals(out, if prefix.isEmpty then Nil else Seq(Piece.Content(prefix)), prefix)
+          assertEquals(out, if prefix.isEmpty then Nil else Seq(ResponseEvent.Content(prefix)), prefix)
         else
-          assertEquals(out.collect { case Piece.CallEnd(valid) => valid }, Seq(false), prefix)
-          assert(!out.exists { case Piece.Content(_) => true; case _ => false }, prefix)
+          assertEquals(out.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(false), prefix)
+          assert(!out.exists { case ResponseEvent.Content(_) => true; case _ => false }, prefix)
   }

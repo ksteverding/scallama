@@ -22,7 +22,7 @@ private[cuda] object ExpertTransfer:
     private val pinned = driver.allocPinned(bytes)
     @nowarn("msg=Catching Throwable") // Release the pinned allocation on construction failure.
     private val stream =
-      try driver.beside(0)
+      try driver.copyStream(0)
       catch
         case e: Throwable =>
           driver.freePinned(pinned)

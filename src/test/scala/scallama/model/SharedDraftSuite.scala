@@ -6,7 +6,9 @@ import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, KvLost}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
+import scallama.vision.{Image, PreparedImage}
 import scala.collection.mutable
+import scala.util.Using
 
 class SharedDraftSuite extends munit.FunSuite:
   import SlidingWindowFixture.*
@@ -42,8 +44,8 @@ class SharedDraftSuite extends munit.FunSuite:
         job.drafts.drafted = proposals.size
         job.accept(1): Unit
         if failure == "during pass" then job.handOn()
-        val verdict = if failure == "during pass" then Drafting.Verdict(Vector.empty, Some(5)) else Drafting.Verdict(proposals, None)
-        def consume() = steps.checked(job, session, scores, verdict)
+        val result = if failure == "during pass" then Drafting.CheckResult(Vector.empty, Some(5)) else Drafting.CheckResult(proposals, None)
+        def consume() = steps.checked(job, session, scores, result).ended
         if failure == "during finish" then intercept[IllegalStateException](consume())
         else assert(consume())
         assertEquals(session.position, pending.length)
@@ -69,7 +71,7 @@ class SharedDraftSuite extends munit.FunSuite:
         val req = CompletionRequest(Prompt.Raw("abcd"), SamplingParams.Greedy, maxTokens = 20, pastEnd = true)
         def between(): Unit = mode match
           case "probe"  => inbox.put(Command.Probe(prompt, 1, new CompletableFuture))
-          case "query"  => inbox.put(Command.Aside(() => (), new CompletableFuture))
+          case "query"  => inbox.put(Command.BetweenPasses(() => (), new CompletableFuture))
           case _        => ()
         val draftTimes = mutable.ArrayBuffer.empty[Long]
         lazy val lead: Job = Job(req, prompt, _ => { draftTimes += lead.drafts.draftNanos; between() }, metrics, tokenizer)
@@ -88,8 +90,27 @@ class SharedDraftSuite extends munit.FunSuite:
           assertEquals(results.map(_.draftedTokens.toLong), Seq(passes, passes))
         else
           assertEquals(passes, 0L)
-          // The initial two confidence trials run the assistant. Its timer then stays still.
-          if mode == "confidence gate" then assertEquals(draftTimes.filter(_ > 0).distinct.length, DraftLength.Trials)
+          // The assistant ran, and was never sure enough of its first token.
+          if mode == "confidence gate" then assert(draftTimes.exists(_ > 0) && results.forall(_.draftedTokens == 0))
+    }
+  }
+
+  test("a small draft model reads tokens alone, so a conversation with an image takes plain steps") {
+    modelFile(55, everywhere = true, assistant = true) { file =>
+      val model   = Transformer(CpuBackend(), file, maxBatch = context)
+      val drafter = DraftModel[model.type](model, Transformer(CpuBackend(), file, maxBatch = context), slots = 1, proposals = 2, sure = 0)
+      val ahead   = Drafting[model.type](drafter, EngineOptions(parallel = 2), Set.empty)
+      val source  = SourceId(1, Reading.InOrder)
+      val image   = Prepared.Picture(PreparedImage(Image(1, 1, new Array[Byte](3)), 1, 1, "one row"), 0)
+      val request = CompletionRequest(Prompt.Raw("abc"), SamplingParams.Greedy, maxTokens = 8)
+      def followed(prompt: Encoded): Boolean = Using.resource(model.newSession(context)) { session =>
+        session.eval(prompt.inputs, _ => Rows(new Array[Float](dim))): Unit
+        ahead.follow(Job(request, prompt, _ => (), Metrics(), Tokenizer.fromGguf(file)), session, prompt.inputs.length, first = 0, alone = true)
+        drafter.follows(session)
+      }
+      val words = Input.tokens(tokens(6, 2))
+      assert(followed(Encoded(words, Nil)))
+      assert(!followed(Encoded(words :+ Input.row(source, 0), Seq(source -> image))))
     }
   }
 
@@ -124,5 +145,54 @@ class SharedDraftSuite extends munit.FunSuite:
       assert(ahead.proposed(jobs.head).isEmpty)
       assert(!jobs.last.ended)
       assertEquals(ahead.proposed(jobs.last).toList, List(Input.token(7)))
+    }
+  }
+
+  test("overlapping distributions use a fractional acceptance probability and draw only from the excess") {
+    val p = Top(Array(1, 0), Array(math.log(3).toFloat, 0f))
+    val q = scallama.sampling.Distribution(Array(0, 1), Array(0.75, 0.25))
+    // Token zero is accepted one time in three. On rejection only token one has excess.
+    for seed <- Seq(2L, 4096L) do
+      val params = SamplingParams(1f, 2, 1f, Some(seed))
+      val sampler = scallama.sampling.Sampler(params)
+      val reference = scallama.sampling.Sampler(params)
+      val decision = Drafting.check(sampler, Vector(p, p), 1, known = 0)(_ => 0, _ => Some(q))
+      if reference.uniform() < 1.0 / 3 then assertEquals(decision, Drafting.CheckResult(Vector(0), None))
+      else
+        assertEquals(reference.sample(p), 0) // A fresh target draw would repeat the rejected token.
+        assertEquals(decision, Drafting.CheckResult(Vector.empty, Some(1)))
+      assertEquals(sampler.uniform(), reference.uniform())
+  }
+
+  test("two requests get drafts as long as their remaining answers allow") {
+    modelFile(55, everywhere = true, assistant = true) { file =>
+      val target = Transformer(CpuBackend(), file, maxBatch = context)
+      val tokenizer = Tokenizer.fromGguf(file)
+      val proposer = new Proposer[target.type]:
+        val model: target.type = target
+        override def whole: Boolean = true
+        def draftBatch(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+          for i <- starts.indices do
+            Iterator.continually(propose(i, Top(Array(1, 0), Array(0f, -1000f))))
+              .takeWhile(_.isDefined)
+              .foreach(_ => ())
+      val options = EngineOptions(contextSize = context, parallel = 2, draftLength = 3, assistantMinConfidence = 0)
+      val ahead = Drafting[target.type](proposer, options, Set.empty, DraftLength())
+      def job(max: Int) =
+        val request = CompletionRequest(Prompt.Raw("ab"), SamplingParams.Greedy, maxTokens = max, pastEnd = true)
+        val made = Job(request, Encoded(Input.tokens(Array(1)), Nil), _ => (), Metrics(), tokenizer)
+        made.completionTokens = 1
+        made.pending = Array(Input.token(1))
+        made
+      val shortJob = job(2)
+      val longJob = job(10)
+      val sessions = Seq(shortJob, longJob).map(_ => target.newSession(context))
+      try
+        for (j, session) <- Seq(shortJob, longJob).zip(sessions) do ahead.seed(j, session, 0)
+        ahead.propose(Seq(shortJob, longJob), 2, steps = false, dense = false)
+        // The lane with one token left to write gets 1 draft; the other gets the option's 3.
+        assertEquals(ahead.proposed(shortJob).length, 1)
+        assertEquals(ahead.proposed(longJob).length, 3)
+      finally sessions.foreach(_.release())
     }
   }

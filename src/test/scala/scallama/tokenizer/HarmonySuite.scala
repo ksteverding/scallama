@@ -59,15 +59,15 @@ class HarmonySuite extends GptOssFixture:
     for width <- 1 to text.length do
       val reader = ResponseReader(format, true, Nil, controls = controls)
       val pieces = feed(reader, sampled(text), width) ++ reader.finish()
-      assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString, "  Four.")
-      assertEquals(pieces.collect { case Piece.Commentary(s) => s }.mkString, "Looking.")
-      assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString, "check")
+      assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString, "  Four.")
+      assertEquals(pieces.collect { case ResponseEvent.Commentary(s) => s }.mkString, "Looking.")
+      assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString, "check")
     val truncated = ResponseReader(format, false, Nil)
     assertEquals(truncated.feed("<|channel|>fin") ++ truncated.finish(), Nil)
   }
 
   test("both recipient orders parse, with a delivered or consumed call stop, or a forced call prefix") {
-    val expected = Seq(Piece.Calls(Seq(ToolCall("lookup", ujson.Obj("city" -> "Bern")))))
+    val expected = Seq(ResponseEvent.Calls(Seq(ToolCall("lookup", ujson.Obj("city" -> "Bern")))))
     for header <- Seq("<|channel|>commentary to=functions.lookup <|constrain|>json", " to=functions.lookup<|channel|>commentary json")
         ; end <- Seq("", "<|call|>"); streaming <- Seq(false, true) do
       val reader = ResponseReader(format, true, Seq(tool), streamArguments = streaming, controls = controls)
@@ -76,7 +76,7 @@ class HarmonySuite extends GptOssFixture:
     val forced = ResponseReader(format, false, Seq(tool), sampled(format.toolSyntax.get.opening(Some("lookup"))), controls = controls)
     assertEquals(forced.feed("{\"city\":\"Bern\"}") ++ forced.finish(FinishReason.Stop, Some(ids(Harmony.Call))), expected)
     val broken = ResponseReader(format, false, Seq(tool), sampled(format.toolSyntax.get.opening(Some("lookup"))), controls = controls)
-    assertEquals(broken.feed("{") ++ broken.finish(), Seq(Piece.CallEnd(false)))
+    assertEquals(broken.feed("{") ++ broken.finish(), Seq(ResponseEvent.CallEnd(false)))
   }
 
   test("the embedded template selects recipient-first history and commentary results") {
@@ -99,7 +99,7 @@ class HarmonySuite extends GptOssFixture:
     for channel <- Seq("analysis", "commentary") do
       val reader = ResponseReader(format, false, Seq(browser), controls = controls)
       val wire = s"<|channel|>$channel to=$name <|constrain|>json<|message|>" + call.argumentsJson + "<|call|>"
-      assertEquals(feed(reader, sampled(wire), 1) ++ reader.finish(), Seq(Piece.Calls(Seq(call))))
+      assertEquals(feed(reader, sampled(wire), 1) ++ reader.finish(), Seq(ResponseEvent.Calls(Seq(call))))
   }
 
   test("Ollama declarations sort properties and retain union types") {
@@ -133,7 +133,7 @@ class HarmonySuite extends GptOssFixture:
     assert(opening.startsWith("<|channel|>analysis to=python"))
     val reader = ResponseReader(format, false, tools, controls = controls)
     val wire = " to=python<|channel|>analysis code<|message|>print(2 + 2)<|call|>"
-    assertEquals(reader.feed(sampled(wire)) ++ reader.finish(), Seq(Piece.Calls(Seq(ToolCall("python", ujson.Obj("code" -> "print(2 + 2)"))))))
+    assertEquals(reader.feed(sampled(wire)) ++ reader.finish(), Seq(ResponseEvent.Calls(Seq(ToolCall("python", ujson.Obj("code" -> "print(2 + 2)"))))))
   }
 
   test("a length or context limit releases the literal marker prefix in the last text field") {
@@ -142,9 +142,9 @@ class HarmonySuite extends GptOssFixture:
       val reader = ResponseReader(format, true, Nil, controls = controls).streaming
       val text = " kept " + suffix
       val pieces = feed(reader, sampled(Harmony.Channel + channel + Harmony.Body + text), 1) ++ reader.finish(reason)
-      assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString, if channel == "analysis" then text else "")
-      assertEquals(pieces.collect { case Piece.Commentary(s) => s }.mkString, if channel == "commentary" then text else "")
-      assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString, if channel == "final" then text else "")
+      assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString, if channel == "analysis" then text else "")
+      assertEquals(pieces.collect { case ResponseEvent.Commentary(s) => s }.mkString, if channel == "commentary" then text else "")
+      assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString, if channel == "final" then text else "")
   }
 
   test("a native code recipient and a function named python replay in their respective formats") {
@@ -158,9 +158,9 @@ class HarmonySuite extends GptOssFixture:
       val turns = Seq(Message(Role.User, "Run."), Message(Role.Assistant, "", Seq(call)), Message(Role.Tool, "4"))
       assert(h.render(turns, false, Seq(python)).contains(header + args + Harmony.Call))
       val reader = ResponseReader(h, false, Seq(python), sampled(header), controls = controls)
-      assertEquals(reader.feed(args) ++ reader.finish(FinishReason.Stop, Some(ids(Harmony.Call))), Seq(Piece.Calls(Seq(call))))
+      assertEquals(reader.feed(args) ++ reader.finish(FinishReason.Stop, Some(ids(Harmony.Call))), Seq(ResponseEvent.Calls(Seq(call))))
       val cut = ResponseReader(h, false, Seq(python), sampled(header), controls = controls)
-      assertEquals(cut.feed(if h.recipientFirst then args else "print(") ++ cut.finish(FinishReason.Length), Seq(Piece.CallEnd(false)))
+      assertEquals(cut.feed(if h.recipientFirst then args else "print(") ++ cut.finish(FinishReason.Length), Seq(ResponseEvent.CallEnd(false)))
   }
 
   test("each offered recipient has a complete native header after analysis") {
@@ -177,7 +177,7 @@ class HarmonySuite extends GptOssFixture:
           val header = PromptText.template(Harmony.End + Harmony.Start + "assistant") ++ h.toolSyntax.get.openingParts(Some(name), tools)
           val reader = ResponseReader(h, true, tools, opening, controls = markers)
           val pieces = reader.feed(SampledText.opening(header, tok)) ++ reader.feed("{}") ++ reader.finish(FinishReason.Stop, tok.specialToken(Harmony.Call))
-          pieces.collect { case Piece.Calls(calls) => calls }.flatten.map(_.name)
+          pieces.collect { case ResponseEvent.Calls(calls) => calls }.flatten.map(_.name)
         }
         assertEquals(called, names)
     }
@@ -191,7 +191,7 @@ class HarmonySuite extends GptOssFixture:
       val reader = ResponseReader(format, false, tools, sampled(header), controls = controls)
       assertEquals(code.grouped(1).flatMap(reader.feed).toList, Nil)
       val reason = if stop.isDefined then FinishReason.Stop else FinishReason.Length
-      val expected = stop.fold[Piece](Piece.CallEnd(false))(_ => Piece.Calls(Seq(ToolCall("python", ujson.Obj("code" -> code)))))
+      val expected = stop.fold[ResponseEvent](ResponseEvent.CallEnd(false))(_ => ResponseEvent.Calls(Seq(ToolCall("python", ujson.Obj("code" -> code)))))
       assertEquals(reader.finish(reason, stop), Seq(expected))
   }
 
@@ -203,8 +203,8 @@ class HarmonySuite extends GptOssFixture:
     for between <- Seq("", Start + "user" + header + "{}" + Call, "stray to=nowhere "); width <- Seq(1, 1024) do
       val reader = ResponseReader(format, false, Seq(tool), controls = controls)
       val pieces = feed(reader, sampled(first + between + finalAnswer), width) ++ reader.finish()
-      assertEquals(pieces.collect { case Piece.Calls(cs) => cs }.flatten, Seq(ToolCall("lookup", ujson.Obj())), between)
-      assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString, "Done.", between)
+      assertEquals(pieces.collect { case ResponseEvent.Calls(cs) => cs }.flatten, Seq(ToolCall("lookup", ujson.Obj())), between)
+      assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString, "Done.", between)
   }
 
   test("offered names with overlapping complete headers resolve in either catalog order") {
@@ -219,7 +219,7 @@ class HarmonySuite extends GptOssFixture:
           val wire = HarmonySamples.header(before, name, after + "{}" + Call)
           val reader = ResponseReader(format, false, tools, controls = controls)
           assertEquals(feed(reader, wire, width) ++ reader.finish(),
-            Seq(Piece.Calls(Seq(ToolCall(name, ujson.Obj())))), wire.text)
+            Seq(ResponseEvent.Calls(Seq(ToolCall(name, ujson.Obj())))), wire.text)
   }
 
   test("an offered name containing a marker can be demanded and read under that exact name") {
@@ -234,7 +234,7 @@ class HarmonySuite extends GptOssFixture:
       val reader = ResponseReader(format, false, Seq(ujson.Obj("name" -> name)), if forced then opening else SampledText(""), controls = controls)
       val pieces = if forced then Nil else feed(reader, opening, 1)
       assertEquals(pieces ++ reader.feed("{}") ++ reader.finish(FinishReason.Stop, Some(ids(Harmony.Call))),
-        Seq(Piece.Calls(Seq(ToolCall(name, ujson.Obj())))), header)
+        Seq(ResponseEvent.Calls(Seq(ToolCall(name, ujson.Obj())))), header)
   }
 
   test("the string-only tool syntax cannot authenticate a Harmony call") {

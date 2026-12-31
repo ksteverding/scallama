@@ -69,8 +69,8 @@ class ListenerSuite extends munit.FunSuite:
   }
 
   test("both API envelopes preserve a load or request error and its status") {
-    for refusal <- Seq(Refusal.failure(IllegalStateException("readback failed")), Refusal.invalid("bad input"),
-        Refusal(405, "method_not_allowed", "use POST")) do
+    for refusal <- Seq(HttpError.failure(IllegalStateException("readback failed")), HttpError.invalid("bad input"),
+        HttpError(405, "method_not_allowed", "use POST")) do
       assertEquals(refusal.json(native = true)("error").str, refusal.message)
       val error = refusal.json()("error")
       assertEquals(error("code").str, refusal.code)

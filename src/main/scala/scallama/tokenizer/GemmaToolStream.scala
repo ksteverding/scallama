@@ -39,29 +39,29 @@ private[tokenizer] object GemmaToolStream:
   def parse(payload: String): Seq[ToolCall] =
     val input = StringBuilder(payload + close)
     begin(None, streaming = false, depth = BoundedJson.depth).read(input) match
-      case (None, Seq(Piece.Calls(calls))) if input.isEmpty => calls
+      case (None, Seq(ResponseEvent.Calls(calls))) if input.isEmpty => calls
       case _ => Nil
 
   final class Cursor private[GemmaToolStream] (names: Option[Set[String]], streaming: Boolean, depth: Int, parts: List[Part], name: String,
                                               json: StringBuilder, raw: Option[StringBuilder]):
-    private def completed(fn: String): Option[Piece] = BoundedJson.read(json.result(), depth).toOption.map { args =>
-      if streaming then Piece.CallEnd(true) else Piece.Calls(Seq(ToolCall(fn, args)))
+    private def completed(fn: String): Option[ResponseEvent] = BoundedJson.read(json.result(), depth).toOption.map { args =>
+      if streaming then ResponseEvent.CallEnd(true) else ResponseEvent.Calls(Seq(ToolCall(fn, args)))
     }
 
-    private def invalid(pending: String): Piece = raw.fold[Piece](Piece.CallEnd(false))(s => Piece.Content(s.result() + pending))
+    private def invalid(pending: String): ResponseEvent = raw.fold[ResponseEvent](ResponseEvent.CallEnd(false))(s => ResponseEvent.Content(s.result() + pending))
 
-    def unfinished(pending: String): Seq[Piece] =
+    def unfinished(pending: String): Seq[ResponseEvent] =
       Seq(invalid(pending))
 
     /** The input keeps only a suffix whose meaning is not decided yet. A missing cursor ends the envelope. */
-    def read(input: StringBuilder): (Option[Cursor], Seq[Piece]) =
-      type Reading = (Option[Cursor], Seq[Piece])
-      val out = Vector.newBuilder[Piece]
+    def read(input: StringBuilder): (Option[Cursor], Seq[ResponseEvent]) =
+      type Reading = (Option[Cursor], Seq[ResponseEvent])
+      val out = Vector.newBuilder[ResponseEvent]
       val from = json.length
       def finish(at: Int, rest: List[Part], fn: String, done: Option[Boolean] = None): Reading =
         raw.foreach(_ ++= input.substring(0, at))
         input.delete(0, at)
-        if streaming && json.length > from then out += Piece.Arguments(json.substring(from))
+        if streaming && json.length > from then out += ResponseEvent.Arguments(json.substring(from))
         done match
           case None => (Some(Cursor(names, streaming, depth, rest, fn, json, raw)), out.result())
           case Some(valid) =>
@@ -130,7 +130,7 @@ private[tokenizer] object GemmaToolStream:
               val prefixed = if names.isEmpty then header.trim.startsWith("call:") else header.startsWith("call:")
               if selected.isEmpty || !prefixed || names.exists(offered => !offered(selected)) then reject()
               else
-                if streaming then out += Piece.CallStart(selected)
+                if streaming then out += ResponseEvent.CallStart(selected)
                 json += '{'
                 scan(brace + 1, List(Key(Set.empty, true), End), selected)
 

@@ -1,7 +1,8 @@
 package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt, Rejection, TokenLogProb}
-import scallama.tokenizer.{BoundedJson, Piece, ResponseReader, SampledText}
+import scallama.model.LensReading
+import scallama.tokenizer.{BoundedJson, ResponseEvent, ResponseReader, SampledText}
 import java.util.UUID
 
 /** The OpenAI chat-completions events and whole-answer choices. */
@@ -17,30 +18,31 @@ private[server] object ChatEvents:
       ujson.Obj("id" -> id, "object" -> objectType, "created" -> created, "model" -> model, "choices" -> choices)
 
     /** A piece of a streamed answer: a chat delta, or text for a plain completion. */
-    def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logprobs: Option[ujson.Obj] = None): ujson.Obj =
+    def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logprobs: Option[ujson.Obj] = None, lens: Option[ujson.Obj] = None): ujson.Obj =
       val choice = ujson.Obj("index" -> 0, "finish_reason" -> finish)
       if chat then choice("delta") = delta else choice("text") = text
       logprobs.foreach(lp => if chat then choice("logprobs") = lp)
+      lens.foreach(choice("lens") = _)
       envelope(chunkKind, Seq(choice))
 
   /** The deltas of one answer, and their call indexes. */
   private[server] final class DeltaSink:
     private var sent = 0
 
-    def write(piece: Piece, sink: (ujson.Obj, String) => Unit): Unit = piece match
-      case Piece.Content(text)   => sink(ujson.Obj("content" -> text), text)
-      case Piece.Reasoning(text) => sink(ujson.Obj("reasoning_content" -> text), "")
-      case Piece.Commentary(text) => sink(ujson.Obj("commentary" -> text), "")
-      case Piece.CallStart(name) =>
+    def write(piece: ResponseEvent, sink: (ujson.Obj, String) => Unit): Unit = piece match
+      case ResponseEvent.Content(text)   => sink(ujson.Obj("content" -> text), text)
+      case ResponseEvent.Reasoning(text) => sink(ujson.Obj("reasoning_content" -> text), "")
+      case ResponseEvent.Commentary(text) => sink(ujson.Obj("commentary" -> text), "")
+      case ResponseEvent.CallStart(name) =>
         val call = toolCallJson(name, "")
         call("index") = sent
         sent += 1
         sink(ujson.Obj("tool_calls" -> ujson.Arr(call)), "")
-      case Piece.Arguments(text) =>
+      case ResponseEvent.Arguments(text) =>
         val delta = ujson.Obj("index" -> (sent - 1), "function" -> ujson.Obj("arguments" -> text))
         sink(ujson.Obj("tool_calls" -> ujson.Arr(delta)), "")
-      case Piece.CallEnd(_) => ()
-      case Piece.Calls(found) =>
+      case ResponseEvent.CallEnd(_) => ()
+      case ResponseEvent.Calls(found) =>
         val deltas = found.zipWithIndex.map { (call, i) =>
           val delta = toolCallJson(call.name, call.argumentsJson)
           delta("index") = sent + i
@@ -49,14 +51,16 @@ private[server] object ChatEvents:
         sent += found.length
         sink(ujson.Obj("tool_calls" -> ujson.Arr.from(deltas)), "")
 
-  /** The chat-completions SSE writer. */
-  private[server] final class Writer(reply: Reply) extends AnswerStream.LiveWriter:
+  /** The chat-completions SSE writer. `lens` puts what a lens has read into the shape of the answer, which
+    * takes the model's tokenizer. The last chunk carries it.
+    */
+  private[server] final class Writer(reply: Reply, lens: LensReading => Option[ujson.Obj] = _ => None) extends AnswerStream.LiveWriter:
     override def commentaryApart: Boolean = true
     private val sink = DeltaSink()
     private var started = false
 
-    private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb]): String =
-      reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs))).render()
+    private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb], read: Option[LensReading] = None): String =
+      reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs)), read.flatMap(lens)).render()
 
     def start(events: AnswerStream.Events): Unit = if !started then
       started = true
@@ -67,20 +71,20 @@ private[server] object ChatEvents:
       start(events)
       events(reply.chunk(ujson.Obj(), "", ujson.Null).render())
 
-    def piece(piece: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
+    def piece(piece: ResponseEvent, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
       sink.write(piece, (delta, text) => events(chunk(delta, text, ujson.Null, logProbs)))
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
         logProbs: => Seq[TokenLogProb] = Nil): Unit =
-      finishLines(reply, events, chunk(ujson.Obj(), "", reason, logProbs), Option.when(includeUsage)(usage(result)))
+      finishLines(reply, events, chunk(ujson.Obj(), "", reason, logProbs, result.lens), Option.when(includeUsage)(usage(result)))
 
-    def fail(refusal: Refusal, events: AnswerStream.Events): Unit =
+    def fail(refusal: HttpError, events: AnswerStream.Events): Unit =
       events.end(Seq(refusal.json().render()))
 
   /** The chat-completions stream: the shared retry and pieces, with this protocol's writer. */
   private[server] def streamEvents(parsed: Parsed, reply: Reply, makeReader: Prompt.Chat => ResponseReader, event: AnswerStream.Events,
       again: Option[(SampledText => Unit) => Either[Rejection, CompletionResult]] = None,
-      logProbs: () => Seq[TokenLogProb] = () => Nil, refuseBeforeStart: Refusal => Boolean = _ => false)(
+      logProbs: () => Seq[TokenLogProb] = () => Nil, refuseBeforeStart: HttpError => Boolean = _ => false)(
       generate: (SampledText => Unit) => Either[Rejection, CompletionResult],
   ): Unit =
     AnswerStream.streamEvents(parsed, makeReader, Writer(reply), event, again, logProbs, refuseBeforeStart)(generate)
@@ -99,7 +103,7 @@ private[server] object ChatEvents:
     * `length` as its reason. On a normal stop, the choice's finish reason records whether its
     * reader found a whole call.
     */
-  private[server] def answered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Either[Refusal, ujson.Obj] =
+  private[server] def answered(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Either[HttpError, ujson.Obj] =
     val choice = answerChoice(request, result, makeReader)
     val started = choice.obj.get("message").exists(_.obj.contains("tool_calls"))
     val missing = AnswerStream.missingCall(request, result.finish, started, choice("finish_reason").str == "tool_calls")
@@ -119,15 +123,15 @@ private[server] object ChatEvents:
           case None =>
             val pieces    = answerPieces(request, result, makeReader(prompt))
             val content   = said(pieces)
-            val reasoning = pieces.collect { case Piece.Reasoning(text) => text }.mkString
-            val commentary = pieces.collect { case Piece.Commentary(text) => text }.mkString
+            val reasoning = pieces.collect { case ResponseEvent.Reasoning(text) => text }.mkString
+            val commentary = pieces.collect { case ResponseEvent.Commentary(text) => text }.mkString
             if commentary.nonEmpty then message("commentary") = commentary
             val calls     = if AnswerStream.barsCalls(request) then Nil else messageCalls(pieces)
             if content.nonEmpty || calls.isEmpty then message("content") = content
             if reasoning.nonEmpty then message("reasoning_content") = reasoning
             if calls.nonEmpty then
               message("tool_calls") = calls
-              if !pieces.contains(Piece.CallEnd(false)) && (!request.constrainedNativeTools || result.finish == FinishReason.Stop) then
+              if !pieces.contains(ResponseEvent.CallEnd(false)) && (!request.constrainedNativeTools || result.finish == FinishReason.Stop) then
                 choice("finish_reason") = "tool_calls"
         choice("message") = message
         // Includes reasoning tokens: log-prob entries follow generation order.
@@ -135,16 +139,16 @@ private[server] object ChatEvents:
     choice
 
   /** What a whole answer holds. A demanded call counts from its whole envelope. */
-  private def answerPieces(request: CompletionRequest, result: CompletionResult, reader: ResponseReader): Seq[Piece] =
+  private def answerPieces(request: CompletionRequest, result: CompletionResult, reader: ResponseReader): Seq[ResponseEvent] =
     val sampled = AnswerStream.toolReader(request, reader, stream = true).replay(result)
     AnswerStream.demandedCalls(request).fold(sampled) { calls =>
-      val accepted = Vector.newBuilder[Piece]
-      def emit(piece: Piece): Unit = accepted += piece: Unit
+      val accepted = Vector.newBuilder[ResponseEvent]
+      def emit(piece: ResponseEvent): Unit = accepted += piece: Unit
       sampled.foldLeft(calls)((state, piece) => state.feed(piece, emit)).finish(result.finish, emit)
       accepted.result()
     }
 
-  private def said(pieces: Seq[Piece]): String = pieces.collect { case Piece.Content(text) => text }.mkString
+  private def said(pieces: Seq[ResponseEvent]): String = pieces.collect { case ResponseEvent.Content(text) => text }.mkString
 
   /** Whether the answer to a request that takes no call consists only of calls. */
   private def onlyBarred(request: CompletionRequest, result: CompletionResult, makeReader: Prompt.Chat => ResponseReader): Boolean =
@@ -180,7 +184,7 @@ private[server] object ChatEvents:
     "function" -> ujson.Obj("name" -> name, "arguments" -> arguments),
   )
 
-  private def messageCalls(pieces: Seq[Piece]): Seq[ujson.Obj] =
+  private def messageCalls(pieces: Seq[ResponseEvent]): Seq[ujson.Obj] =
     AnswerStream.callPairs(pieces).map((name, arguments) => toolCallJson(name, arguments))
 
   private[server] def usage(r: CompletionResult): ujson.Obj = ujson.Obj(

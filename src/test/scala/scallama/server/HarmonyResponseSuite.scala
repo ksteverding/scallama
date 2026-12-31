@@ -142,7 +142,7 @@ class HarmonyResponseSuite extends GptOssFixture:
       val source = "print('<|call|>')\nprint(2) # <|call|>"
       for closed <- Seq(false, true); batch <- Seq(false, true) do
         val live = encoder.reader(chat)
-        val events = ArrayBuffer.empty[Piece]
+        val events = ArrayBuffer.empty[ResponseEvent]
         val job = Job(request, Encoded(Array.empty, Nil), live.sink(events += _), Metrics(), tok)
         // Both runs decode to the same String. Only the last token's identity differs.
         val ordinary = if closed then source else source + Call
@@ -155,7 +155,7 @@ class HarmonyResponseSuite extends GptOssFixture:
         job.flush()
         job.finish(FinishReason.Length)
         val result = job.result.join().ok
-        val expected = if closed then Seq(Piece.Calls(Seq(ToolCall("python", ujson.Obj("code" -> source))))) else Seq(Piece.CallEnd(false))
+        val expected = if closed then Seq(ResponseEvent.Calls(Seq(ToolCall("python", ujson.Obj("code" -> source))))) else Seq(ResponseEvent.CallEnd(false))
         assertEquals(result.text, header + source + Call)
         if !closed then assertEquals(Chat.said(encoder.reader(chat), result.text).toolCalls, Nil)
         assertEquals(events.toList, if closed then expected else Nil)
@@ -193,9 +193,9 @@ class HarmonyResponseSuite extends GptOssFixture:
         assertEquals(before + after, result.text)
         val pieces = reader.feed(result.sampled.slice(0, before.length)) ++
           reader.feed(result.sampled.slice(before.length, result.text.length)) ++ reader.finish(result)
-        assertEquals(pieces.collect { case Piece.Calls(cs) => cs }.flatten, Seq(call), s"split $at")
-        assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString, finalText, s"split $at")
-        assert(pieces.forall { case Piece.Calls(_) | Piece.Content(_) => true; case _ => false })
+        assertEquals(pieces.collect { case ResponseEvent.Calls(cs) => cs }.flatten, Seq(call), s"split $at")
+        assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString, finalText, s"split $at")
+        assert(pieces.forall { case ResponseEvent.Calls(_) | ResponseEvent.Content(_) => true; case _ => false })
     }
   }
 
@@ -222,7 +222,7 @@ class HarmonyResponseSuite extends GptOssFixture:
       val chat: Prompt.Chat = Prompt.Chat(Seq(Message(Role.Assistant, "prefilled final")))
       for (suffix, cut) <- Seq("X" -> true, "!" -> false) do
         val r = encoder.reader(chat)
-        val pieces = ArrayBuffer.empty[Piece]
+        val pieces = ArrayBuffer.empty[ResponseEvent]
         val req = CompletionRequest(chat, pastEnd = true, stop = Seq("|>X"))
         val job = Job(req, Encoded(Array.empty, Nil), r.sink(pieces += _), Metrics(), tok)
         assert(!job.accept(tok.specialToken(Return).get))
@@ -232,7 +232,7 @@ class HarmonyResponseSuite extends GptOssFixture:
         if !cut then job.flush()
         job.finish(if cut then FinishReason.Stop else FinishReason.Length)
         val result = job.result.join().ok
-        val expected = if cut then Seq(Piece.Content(Return.dropRight(2))) else Nil
+        val expected = if cut then Seq(ResponseEvent.Content(Return.dropRight(2))) else Nil
         assertEquals(pieces.toSeq ++ r.finish(result), expected)
         assertEquals(encoder.reader(chat).replay(result), expected)
     }
@@ -337,8 +337,8 @@ class HarmonyResponseSuite extends GptOssFixture:
             // request received the sampled header before the arguments.
             val named = choice == ToolChoice.Function("lookup")
             val completed = named && budget == 2
-            val expectedPieces = if completed then Seq(Piece.Calls(Seq(ToolCall("lookup", ujson.Obj()))))
-              else if named then Seq(Piece.CallEnd(false)) else Nil
+            val expectedPieces = if completed then Seq(ResponseEvent.Calls(Seq(ToolCall("lookup", ujson.Obj()))))
+              else if named then Seq(ResponseEvent.CallEnd(false)) else Nil
             assertEquals(pieces, expectedPieces)
             val whole = ChatEvents.answered(request, transcript, encoder.reader).toOption.get
             val expected = if completed then "tool_calls" else result.finish.tag
@@ -373,7 +373,7 @@ class HarmonyResponseSuite extends GptOssFixture:
         val call = ToolCall(name, if native then ujson.Obj("code" -> body) else ujson.Obj())
         val publicReader = encoder.reader(chat)
         val publicPieces = publicReader.replay(result)
-        assertEquals(publicPieces, Seq(Piece.Calls(Seq(call)), Piece.Content("Done.")))
+        assertEquals(publicPieces, Seq(ResponseEvent.Calls(Seq(call)), ResponseEvent.Content("Done.")))
         val expected = Message(Role.Assistant, "Done.", Seq(call))
         assertEquals(Chat.said(encoder.reader(chat), result), expected)
         assertEquals(Chat.said(encoder.reader(chat), wire).toolCalls, Nil)

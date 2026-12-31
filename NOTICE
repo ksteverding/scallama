@@ -25,7 +25,8 @@ https://github.com/ggml-org/llama.cpp
 The following follow llama.cpp and ggml closely, because those projects define the formats
 and are the reference implementation of the models:
 
-- the GGUF container layout (gguf/Gguf.scala)
+- the GGUF container layout (gguf/Gguf.scala), and the names and keys of a model in several files
+  (gguf/SplitParts.scala)
 - the block layouts and decoding rules of the quantized tensor formats, among them Q8_0, Q4_K,
   Q5_K, Q6_K, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS and NVFP4 (gguf/Dequant.scala
   and the matmul_* and dequant_* kernels in kernels/kernels.cu), and the codebooks of the IQ
@@ -109,12 +110,27 @@ and are the reference implementation of the models:
   of vLLM (https://github.com/vllm-project/vllm, Apache License 2.0) was read. The forms of its tool
   calls follow Mistral AI's templates, some read from the copies in llama.cpp. The names in the files
   of Ollama's model store and the form of their templates were read from those files
-- Nemotron 3.5 Lightning (NVIDIA): the state space layers, the order of the blocks and the experts.
-  Read were NVIDIA's modeling_nemotron_h.py, the class of the same name in Hugging Face's
-  Transformers (both Apache License 2.0) and llama.cpp's graph
+- Nemotron 3.5 Lightning, 3 Super, 3.5 Super VL and 3 Ultra (NVIDIA): the state space layers, the
+  order of the blocks, the experts and their latent projections (model/Lightning*.scala). Read were
+  NVIDIA's modeling_nemotron_h.py
+  (https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-BF16), the class of the same
+  name in Hugging Face's Transformers (https://github.com/huggingface/transformers, both Apache
+  License 2.0) and llama.cpp's graph. The steps of Lightning's prediction layer
+  (model/PredictionBlock.scala) follow NVIDIA's reports on the model and its training
+  (arXiv 2610.38095 and 2611.34092), Megatron-LM (https://github.com/NVIDIA/Megatron-LM, BSD
+  3-Clause License), Megatron-Bridge (https://github.com/NVIDIA-NeMo/Megatron-Bridge) and
+  TensorRT-LLM (https://github.com/NVIDIA/TensorRT-LLM, both Apache License 2.0)
+- GLM-4.7-Flash (Z.ai): the attention whose heads share one compressed row for each token, and the
+  choice of experts (model/latent/). Read were Z.ai's configuration (MIT License), the class of the
+  model in Hugging Face's Transformers (Apache License 2.0), DeepSeek's inference code for its V3
+  (https://github.com/deepseek-ai/DeepSeek-V3, MIT License) and llama.cpp's converter and graph
 - Muse Glimmer: the layers and the message format, after llama.cpp and the publisher's template
   (tokenizer/MuseGlimmerStream.scala), and the image encoder (vision/MuseVision.scala), after llama.cpp
   and compared with the publisher's classes in Hugging Face's Transformers
+- Muse Glimmer's DFlash2 draft (model/DFlash*.scala, model/TappedRows.scala): how a block is computed, its
+  convolutions and the choice among the likeliest tokens. Read were Meta's implementation in ExecuTorch
+  (https://github.com/pytorch/executorch, BSD 3-Clause License), Z Lab's DFlash
+  (https://github.com/z-lab/dflash, MIT License) and, for the names in the file, llama.cpp's converter
 - LFM2.5 (Liquid AI): the experts and their selection, after llama.cpp; tool calls after the
   publisher's templates
 - LFM3: the short convolution, the gate on every attention head and the order of a layer
@@ -171,8 +187,9 @@ model authors ship with their models: Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3-Co
 Granite 3 and 4 (IBM), Llama 3 (Meta), Gemma 2, 3 and 4 (Google), Phi 3 and 4 (Microsoft),
 DeepSeek R1 (DeepSeek), MiMo V2.6 (Xiaomi), LFM3 (Liquid AI), SmolVLM (Hugging Face),
 Inkling 2 (Thinking Machines Lab), NemoChonk (Mistral AI), Nemotron 3.5 Lightning (NVIDIA),
-Muse Glimmer (Meta), LFM2.5 (Liquid AI), Mistral 3 (Mistral AI) and Flint 1.1. Fixed texts in them, such as a default
-system message or the wording that introduces tools, are the authors' own, because the models were trained on them. Mistral's
+Muse Glimmer (Meta), LFM2.5 (Liquid AI), Mistral 3 (Mistral AI), GLM-4.7-Flash (Z.ai) and Flint 1.1.
+Fixed texts in them, such as a default system message or the wording that introduces tools, are the
+authors' own, because the models were trained on them. Mistral's
 format follows Mistral AI's library `mistral-common` (https://github.com/mistralai/mistral-common),
 and the format of GPT-OSS follows OpenAI's Harmony format (https://github.com/openai/harmony), its
 system message and the descriptions of its built-in tools included. The prompts of the
@@ -271,6 +288,9 @@ Methods
 - Speculative decoding (model/SpeculativeGenerator.scala): Leviathan, Kalman and Matias,
   "Fast Inference from Transformers via Speculative Decoding" (2023); Chen et al.,
   "Accelerating Large Language Model Decoding with Speculative Sampling" (2023).
+- Drafting a block of tokens at once (model/DFlashBlock.scala, model/DFlashSelector.scala): Chen, Liang and Liu,
+  "DFlash: Block Diffusion for Flash Speculative Decoding" (2026); Inco AI, "DFlash 2: Keep Drafting
+  Parallel" (2026, https://inco.ai/blog/dflash2/).
 - Rotary position embedding: Su et al., "RoFormer: Enhanced Transformer with Rotary Position
   Embedding" (2021).
 - Longer contexts (model/Yarn.scala, model/LongRope.scala): Peng, Quesnelle, Fan and Shippole, "YaRN:
@@ -280,6 +300,11 @@ Methods
   https://github.com/apoorvumang/prompt-lookup-decoding).
 - Caches in pages that requests share: Kwon et al., "Efficient Memory Management for Large Language
   Model Serving with PagedAttention" (2023).
+- Layers divided among devices (model/LayerSplit.scala): Huang et al., "GPipe: Efficient Training of
+  Giant Neural Networks using Pipeline Parallelism" (2019). Matrices divided among devices, so far in
+  the tests alone (TensorParallel.scala): Shoeybi et al., "Megatron-LM: Training Multi-Billion
+  Parameter Language Models Using Model Parallelism" (2019); Black et al., "GPT-NeoX-20B: An
+  Open-Source Autoregressive Language Model" (2022).
 - New requests that join a running batch, and long prompts read in parts beside it (Scheduler.scala,
   SharedPass.scala): Yu et al., "Orca: A Distributed Serving System for Transformer-Based Generative
   Models" (2022); Agrawal et al., "Taming Throughput-Latency Tradeoff in LLM Inference with
@@ -289,6 +314,8 @@ Methods
   "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness" (2022).
 - State space layers (backend/Mamba.scala): Dao and Gu, "Transformers are SSMs: Generalized Models and
   Efficient Algorithms Through Structured State Space Duality" (2024).
+- Attention whose heads share one compressed row for each token (model/latent/): DeepSeek-AI, "DeepSeek-V2:
+  A Strong, Economical, and Efficient Mixture-of-Experts Language Model" (2024).
 - Several residual streams (model/Qwen4Config.scala): Zhu et al., "Hyper-Connections" (2024).
 - Layers that predict further tokens (model/PredictionBlock.scala): Gloeckle et al., "Better & Faster
   Large Language Models via Multi-token Prediction" (2024).
@@ -297,6 +324,14 @@ Methods
 - Min-p sampling (sampling/Sampler.scala): Nguyen et al., "Turning Up the Heat: Min-p Sampling for
   Creative and Coherent LLM Outputs" (2024).
 - The logit lens (model/Lens.scala): nostalgebraist, "interpreting GPT: the logit lens" (2020).
+- The Jacobian lens (model/JacobianLens.scala): Gurnee et al., "Verbalizable Representations Form a Global
+  Workspace in Language Models" (2026). Results were compared with those of the authors' code, and
+  tools/jacobian/published.py reads their questions
+  (https://github.com/anthropics/jacobian-lens, Apache License 2.0); neither is included. The J++ lens,
+  whose matrices are used the same way: Ayonrinde and Lindsey, "J++ Lens: Jacobian Filtering Enables More
+  Faithful Workspace Lenses" (2026). tools/jacobian converts the matrices of Neuronpedia's collection, published
+  under Apache-2.0; none are included here. It was tested with those that Mateusz Piotrowski (Anthropic) and
+  bubskee fitted, and compared with the ranks that bubskee published.
 - Embeddings that may be cut short (EmbeddingDimensions.scala): Kusupati et al., "Matryoshka
   Representation Learning" (2022).
 - Tokenizers: Kudo and Richardson, "SentencePiece: A simple and language independent subword tokenizer
@@ -318,6 +353,14 @@ src/test/resources/published-templates.json holds chat templates and prompts tha
 templates are from Qwen2.5, Qwen3, Qwen3.5, Qwen3.6 and Qwen3.8 (Alibaba Cloud, Apache License 2.0),
 Ornith 1.5 (Ornith AI, MIT License) and DeepSeek R1 0528 (Copyright (c) 2023 DeepSeek, MIT License).
 The file names the source of each.
+
+src/test/resources/big-headers holds the settings and the names, shapes and formats of the tensors of
+33 published model files, without weights, vocabularies and templates. Its sources.tsv names the
+address and the license of each.
+
+src/test/resources/latent holds a small part of the vocabulary of GLM-4.7-Flash and prompts that its
+template wrote (Z.ai, MIT License). Some of the conversations are examples of
+https://github.com/zai-org/GLM-4.5 and of Hugging Face's Transformers (both Apache License 2.0).
 
 src/test/resources/speech.wav is an excerpt of John F. Kennedy's inaugural address of 1961, a
 work of the United States government in the public domain; the file is the sample distributed
@@ -344,6 +387,9 @@ Software used at build and run time (not included)
 - MUnit by Scalameta (Apache License 2.0), tests only
 - sbt (Apache License 2.0), the build
 - NVIDIA CUDA driver API, NVRTC and cuBLAS, loaded from the user's own installation
+- NVIDIA's NCCL (https://github.com/NVIDIA/nccl) and libibverbs of rdma-core
+  (https://github.com/linux-rdma/rdma-core), which the network probe (tools/net-probe) loads where a
+  machine has them. Their calls and the layout of their structures are written after their headers
 - FFmpeg (`ffmpeg` and `ffprobe`), where it is installed, for video and for sound that is not WAV
 - Ollama, whose local model store can be read to find model files and whose output was used
   for comparison, and whose public registry `scallama pull` asks for models by its names

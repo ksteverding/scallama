@@ -1,7 +1,7 @@
 package scallama
 
 import scala.collection.mutable
-import scallama.backend.Measuring
+import scallama.backend.MeasureMode
 import scallama.model.ModelConfig
 
 /** Prompt-lookup drafting, as `research/experiments/model-routing/lookup_sim.py` measured it.
@@ -40,10 +40,10 @@ private[scallama] object PromptLookup:
     * pass, `0` for none. Tests and callers that build a scheduler themselves say it as
     * parameters.
     */
-  def chosen(config: ModelConfig, setting: Option[String] = sys.env.get("SCALLAMA_LOOKUP"), measuring: Measuring = Measuring.AsKept): Option[Int] = setting match
+  def chosen(config: ModelConfig, setting: Option[String] = sys.env.get("SCALLAMA_LOOKUP"), measuring: MeasureMode = MeasureMode.AsKept): Option[Int] = setting match
     case Some("1") => Some(Int.MaxValue)
     case Some("0") => None
-    case _ => Option.when((config.experts.isEmpty || config.remembers) && measuring == Measuring.AsKept)(FewRequests)
+    case _ => Option.when((config.experts.isEmpty || config.remembers) && measuring == MeasureMode.AsKept)(FewRequests)
 
   /** The most requests in a pass that lookup drafts for by the engine's choice. */
   val FewRequests = 2
@@ -66,6 +66,11 @@ private[scallama] object PromptLookup:
   private val Places = 8
   private val Reach  = 16
 
+  /** So many tokens in the order of an earlier place are a copy, as of a file that is changed.
+    * Text that is written anew seldom repeats that much, not even code.
+    */
+  private[scallama] val Copied = 32
+
   /** Classes of proposals. Each class has its own gate, which learns separately (`LookupDrafting`). */
   val Trusts = 4
 
@@ -85,6 +90,9 @@ private[scallama] object PromptLookup:
     * recent start of every n-gram that ends far enough behind. When a token is appended at
     * position `p`, it registers the n-gram that starts at `p - n` for each `n`. That is
     * exactly what a rescan of the whole text would find, without scanning the text again.
+    *
+    * A negative number stands for a row of an image or of sound (`Input.number`). It keeps its
+    * place in the sequence, and a draft ends before it.
     *
     * The keys of lengths three and four are hashes. The tokens behind a found start are
     * compared before its draft is taken. A collision can only lose a draft; it never proposes
@@ -124,10 +132,18 @@ private[scallama] object PromptLookup:
     private def same(start: Int, at: Int, n: Int): Boolean =
       (0 until n).forall(i => sequence(start + i) == sequence(at + i))
 
-    /** How many tokens before `at` match the tokens before the end of the sequence, at most `Reach`. */
-    private def common(at: Int): Int =
+    /** How many tokens before `at` match the tokens before the end of the sequence, at most `reach`. */
+    private def common(at: Int, reach: Int = Reach): Int =
       val limit = sequence.length
-      (1 to Math.min(at, Reach)).iterator.takeWhile(back => sequence(at - back) == sequence(limit - back)).size
+      (1 to Math.min(at, reach)).iterator.takeWhile(back => sequence(at - back) == sequence(limit - back)).size
+
+    /** Whether the last `Copied` tokens stand somewhere before in the same order: the answer copies its text. */
+    def copies: Boolean =
+      val limit = sequence.length
+      limit > Copied && {
+        val places = Iterator.iterate(found(Longest).getOrElse(key(limit - Longest, Longest), -1))(earlier(Longest)).takeWhile(_ >= 0).take(Places)
+        places.exists(at => common(at + Longest, Copied) == Copied)
+      }
 
     /** The draft for the next token. It holds at most `k` of the tokens after the earlier
       * occurrence of the end of the sequence that has the most in common with it. None where
@@ -138,8 +154,9 @@ private[scallama] object PromptLookup:
       (Math.min(Longest, limit) to 1 by -1).iterator.map { n =>
         // The earlier occurrences of the same n-gram, the most recent first.
         Iterator.iterate(found(n).getOrElse(key(limit - n, n), -1))(earlier(n)).takeWhile(_ >= 0).take(Places)
-          .filter(same(_, limit - n, n)).map(_ + n).toVector
+          .filter(same(_, limit - n, n)).map(_ + n).filter(sequence(_) >= 0).toVector
       }.find(_.nonEmpty).map { places =>
         val (from, shared) = places.map(at => at -> common(at)).maxBy(_._2)
-        Proposal(sequence.slice(from, Math.min(from + k, limit)).toArray, trust(shared, split = places.exists(at => sequence(at) != sequence(from))))
+        val follows = sequence.view.slice(from, Math.min(from + k, limit)).takeWhile(_ >= 0)
+        Proposal(follows.toArray, trust(shared, split = places.exists(at => sequence(at) != sequence(from))))
       }

@@ -107,13 +107,13 @@ class DenseOverlapSuite extends munit.FunSuite:
       failCopy.set(true)
       intercept[IllegalStateException](source.start(0))
       assertEquals(events.takeRight(3).toList, List("follow", "upload", "finish"))
-      val quiet = () => scallama.backend.TrialReading()
+      val quiet = () => scallama.backend.TrialConditions()
       val (solo, both) = source.rates(0, 16, quiet)(Thread.onSpinWait()).value
       assert(Seq(solo, both.cpu, both.link).forall(r => r.isFinite && r > 0))
       var clock = 900
       def reading() =
         clock += 15
-        scallama.backend.TrialReading(sm = Some(clock))
+        scallama.backend.TrialConditions(sm = Some(clock))
       assert(!source.rates(0, 16, reading)(Thread.onSpinWait()).keep)
       intercept[IllegalArgumentException](source.rates(0, 16, quiet)(throw IllegalArgumentException("CPU failed")))
       source.keep(Set(1))

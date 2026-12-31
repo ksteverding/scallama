@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.StartReport.{Board, Event, Header}
-import scallama.backend.Preparing.Step
+import scallama.backend.StartProgress.Step
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.jdk.CollectionConverters.*
 

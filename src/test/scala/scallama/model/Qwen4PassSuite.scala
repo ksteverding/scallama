@@ -4,7 +4,7 @@ import scallama.withValue
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.io.Source
 import scala.util.Using
-import scallama.backend.{Backend, CpuBackend, KvCacheType, KvLayout, KvLost, LendingWorth, MemorySize, Preparing, Span, Stowed, StreamSize}
+import scallama.backend.{Backend, CpuBackend, KvCacheType, KvLayout, KvLost, LendingBenefit, MemorySize, StartProgress, Span, Spilled, StreamSize}
 import scallama.cuda.{CudaBackend, CudaStreams, DeviceBudget}
 import scallama.cpu.DenseProducts
 import scallama.gguf.GgufFile
@@ -132,10 +132,10 @@ class Qwen4PassSuite extends munit.FunSuite:
   test("a start loads the kernels of the layers with its others, so the first long prompt waits for none") {
     assume(scallama.Fixtures.hasCuda, "no CUDA device")
     val loaded   = new java.util.concurrent.atomic.LongAdder
-    val counting = new Preparing:
-      def started(step: Preparing.Step, total: Option[Long]): Unit = ()
-      def advanced(step: Preparing.Step, by: Long): Unit           = if step == Preparing.Step.Kernels then loaded.add(by)
-      def finished(step: Preparing.Step): Unit                     = ()
+    val counting = new StartProgress:
+      def started(step: StartProgress.Step, total: Option[Long]): Unit = ()
+      def advanced(step: StartProgress.Step, by: Long): Unit           = if step == StartProgress.Step.Kernels then loaded.add(by)
+      def finished(step: StartProgress.Step): Unit                     = ()
     Using.resource(GgufFile.open(path)) { file =>
       val request = DenseRequest(file, ModelConfig.fromGguf(file), batch = 64, positions = 64, slots = 1)
       Using.resource(CudaBackend(preparing = counting, dense = Some(request))) { backend =>
@@ -255,7 +255,7 @@ class Qwen4PassSuite extends munit.FunSuite:
         val indexSizes = scala.collection.mutable.ArrayBuffer.empty[Int]
         val kvSizes = scala.collection.mutable.ArrayBuffer.empty[Int]
         val lending = new CpuBackend:
-          override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+          override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1.0, 1.0))
           override def memory(layers: Int, size: MemorySize): Memory =
             if Indexing.state(config, 8192).forall(_ != size) then
               assertEquals(size.matrices, 0)
@@ -322,15 +322,15 @@ class Qwen4PassSuite extends munit.FunSuite:
   test("a sequence that lost its cache or its index while they were given up, or found no memory to begin anew, reads its text again") {
     final class Failing(fails: String) extends CpuBackend:
       var short = false
-      override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1.0, 1.0))
+      override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1.0, 1.0))
       private def lost = KvLost("injected", IllegalStateException("the free failed"))
-      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
         if fails == "cache" then throw lost
-        Some(new Stowed[KvLayout, KvCache]:
+        Some(new Spilled[KvLayout, KvCache]:
           def bytes = 0L
           def back(size: KvLayout) = fail("rows of a sequence that lost its index came back")
           def close() = ())
-      override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = throw lost
+      override private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Spilled[MemorySize, Memory]] = throw lost
       override def memory(layers: Int, size: MemorySize): Memory =
         if short then throw scallama.cuda.CudaError("no memory", outOfMemory = true)
         super.memory(layers, size)
@@ -418,8 +418,8 @@ class Qwen4PassSuite extends munit.FunSuite:
     Using.resource(GgufFile.open(path)) { file =>
       val config = ModelConfig.fromGguf(file)
       // A picture of two columns from row 3 on: row 4 is its second cell, away from its place in the sequence.
-      val held   = (0 until 3).map(Place.text) ++ Seq(Place(3, 3, 3, 3), Place(3, 3, 4, 3), Place(3, 4, 3, 3), Place(3, 4, 4, 5))
-      val coming = (5 until 11).map(Place.text)
+      val held   = (0 until 3).map(InputPosition.text) ++ Seq(InputPosition(3, 3, 3, 3), InputPosition(3, 3, 4, 3), InputPosition(3, 4, 3, 3), InputPosition(3, 4, 4, 5))
+      val coming = (5 until 11).map(InputPosition.text)
       // Rows 7 to 12 complete the blocks of rows 4 to 7 and 8 to 11: the first row of one is held, the other's is the pass's second.
       assertEquals(Indexing.firsts(config, Span(0, 6, 7), held, coming).map(_.toSeq), Some(Seq(3, 3, 4, 6, 6, 6)))
       assertEquals(Indexing.firsts(config, Span(0, 2, 5), held, coming).map(_.toSeq), Some(Seq.empty))

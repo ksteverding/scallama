@@ -36,7 +36,7 @@ class PageParkingSuite extends munit.FunSuite:
   private final class Conversation(val model: Transformer):
     val copies = Copies[model.backend.KvCache]()
     private val rows = ParkedRows[model.type](model)(copies)
-    val parking = PageParking[model.type](rows, "model", beginsAnew = _ => copies.record("begin"))
+    val parking = PageParking[model.type](rows, "model")
     val text = Input.tokens(SlidingWindowFixture.tokens(3 * Rows + 1, 2))
     parking.arrives("", text.take(Rows))
     parking.arrives("", text)
@@ -88,7 +88,7 @@ class PageParkingSuite extends munit.FunSuite:
       val errors = ByteArrayOutputStream()
       val command = Command.Probe(Encoded(text, Nil), 1, CompletableFuture())
       Console.withErr(errors) {
-        assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.Take.All), Some(Rows))
+        assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.RestoreLimit.All), Some(Rows))
         assertEquals(slot.position, Rows)
         assertEquals(model.physicalKvBytes(Seq(slot)), keptBytes)
         parking.returns(slot, text)
@@ -98,11 +98,11 @@ class PageParkingSuite extends munit.FunSuite:
       assertEquals(errors.toString, List(
         "a parked conversation was not brought back: in 2 from 3",
         "the pages of a request that was put aside were not brought back: in 2 from 3").map(_ + System.lineSeparator()).mkString)
-      assertEquals(copies.events.toList, List("begin", "in 1 from 2", "in 2 from 3", "in 1 from 2", "in 2 from 3"))
+      assertEquals(copies.events.toList, List("in 1 from 2", "in 2 from 3", "in 1 from 2", "in 2 from 3"))
       assertEquals(parking.use.lookups, 1L)
       assertEquals(parking.use.hits, 0L)
       copies.failAt = None
-      assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.Take.All), Some(3 * Rows))
+      assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.RestoreLimit.All), Some(3 * Rows))
       assertEquals(slot.commonPrefix(text), 3 * Rows)
       assertEquals(parking.use.restored, 2L * Rows)
       parking.close()
@@ -138,16 +138,16 @@ class PageParkingSuite extends munit.FunSuite:
       val command = Command.Probe(Encoded(text, Nil), 1, CompletableFuture())
       val errors = ByteArrayOutputStream()
       Console.withErr(errors) {
-        assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.Take.All), Some(Rows))
+        assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.RestoreLimit.All), Some(Rows))
       }
       assertEquals(errors.toString, s"a parked conversation was not brought back: release at ${2 * Rows}" + System.lineSeparator())
-      assertEquals(copies.events.toList, List("begin", "free 3", "in 1 from 2"))
+      assertEquals(copies.events.toList, List("free 3", "in 1 from 2"))
       assertEquals(slot.position, Rows)
       assertEquals(slot.commonPrefix(text), Rows)
       assertEquals(model.physicalKvBytes(Seq(slot)), keptBytes)
       assertEquals(parking.use.hits, 0L)
       assertEquals(parking.use.restored, 0L)
-      assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.Take.All), Some(2 * Rows))
+      assertEquals(parking.bringBack(slot, command, "", kept = Rows, take = Parking.RestoreLimit.All), Some(2 * Rows))
       parking.close()
     }
   }

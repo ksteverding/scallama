@@ -31,7 +31,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   private final case class Response(
       phase: Phase = Phase.Pending,
       work: Option[WorkScope] = None,
-      ending: Option[Refusal => Unit] = None)
+      ending: Option[HttpError => Unit] = None)
 
   /** The handler runs its transfer tasks inline. Only that thread changes the exchange, from
     * admission through close. Timers can interrupt a transfer or ask the handler to write.
@@ -59,11 +59,11 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     // A timeout can end a stream only between successful transfers. A partial event or a
     // terminal event must never be followed by an error.
     private var writable = Option.empty[OutputStream]
-    def beginEvents(end: Option[Refusal => Unit]): Unit = response = response.copy(ending = end)
+    def beginEvents(end: Option[HttpError => Unit]): Unit = response = response.copy(ending = end)
     def writing(): Unit = writable = None
     def flushed(out: OutputStream): Unit = writable = Some(out)
     def reportTimeout(): Unit = writable.foreach { out =>
-      val refusal = Refusal.of(Rejection.RequestTimeout)
+      val refusal = HttpError.of(Rejection.RequestTimeout)
       response.ending match
         case Some(end) => end(refusal)
         case None => streamWrite {
@@ -213,7 +213,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     * route may supply another sign of life in place of the comment.
     */
   def events(ex: HttpExchange, ask: () => Unit = () => (), keepAlive: Option[() => Unit] = None,
-      ending: Option[Refusal => Unit] = None): AnswerStream.Events = new AnswerStream.Events:
+      ending: Option[HttpError => Unit] = None): AnswerStream.Events = new AnswerStream.Events:
     exchange.get().beginEvents(ending)
     // The timer counts pulses. The handler resets the count after each successful write.
     private val silent = AtomicInteger()
@@ -257,22 +257,22 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val admitted = lane.tryAcquire()
     try
       method match
-        case None => refuse(ex, Refusal(404, "not_found", s"no route ${ex.getRequestURI.getPath}"))
-        case Some(expected) if ex.getRequestMethod != expected => refuse(ex, Refusal(405, "method_not_allowed", s"use $expected"))
-        case Some("POST") if !ready => refuse(ex, Refusal(503, "engine_unavailable", "the engine is unavailable"))
-        case _ if !admitted => refuse(ex, Refusal.of(Rejection.Busy))
-        case Some("GET") if !bodyless => refuse(ex, Refusal.invalid("a GET request must have no body"))
+        case None => refuse(ex, HttpError(404, "not_found", s"no route ${ex.getRequestURI.getPath}"))
+        case Some(expected) if ex.getRequestMethod != expected => refuse(ex, HttpError(405, "method_not_allowed", s"use $expected"))
+        case Some("POST") if !ready => refuse(ex, HttpError(503, "engine_unavailable", "the engine is unavailable"))
+        case _ if !admitted => refuse(ex, HttpError.of(Rejection.Busy))
+        case Some("GET") if !bodyless => refuse(ex, HttpError.invalid("a GET request must have no body"))
         case Some("GET") => run(Array.emptyByteArray)
         case _ if declared.exists(_ > cap) => refuse(ex, HttpIngress.tooLarge(cap))
         case _ =>
           val allowed = declared.getOrElse(cap.toLong)
-          def reserve(bytes: Long) = reservation.reserve(bytes)(_ => Refusal.of(Rejection.Busy))
+          def reserve(bytes: Long) = reservation.reserve(bytes)(_ => HttpError.of(Rejection.Busy))
           val upload = try transfer(allowed)(HttpIngress.read(ex.getRequestBody, cap, declared, reserve))
-            catch case _: CancellationException => Left(Refusal(408, "upload_timeout", "the upload timed out"))
-          def refused(error: Refusal): Unit =
+            catch case _: CancellationException => Left(HttpError(408, "upload_timeout", "the upload timed out"))
+          def refused(error: HttpError): Unit =
             reservation.release()
             refuse(ex, error)
-          upload.fold(refused, body => watching(ex, refused(Refusal.of(Rejection.RequestTimeout))) {
+          upload.fold(refused, body => watching(ex, refused(HttpError.of(Rejection.RequestTimeout))) {
             val held = body.length.toLong * 2
             reserve(held).fold(refused, _ => Preparation.during(limits, held, n => reserve(n).isRight)(run(body)))
           })
@@ -281,7 +281,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
       case NonFatal(e) =>
         reservation.release()
         Console.err.println(s"request failed: $e")
-        if pending(ex) then Try(refuse(ex, Refusal.failure(e))): Unit
+        if pending(ex) then Try(refuse(ex, HttpError.failure(e))): Unit
     finally
       reservation.release()
       try
@@ -327,7 +327,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
   def streaming(ex: HttpExchange)(work: scallama.OutputHandover => Unit): Unit = memory.during { claim =>
     val bytes = limits.handoverBytes
     val entries = limits.handoverEntries
-    claim.reserve(Math.addExact(bytes, scallama.OutputHandover.storage(entries)))(_ => Refusal.of(Rejection.Busy)) match
+    claim.reserve(Math.addExact(bytes, scallama.OutputHandover.storage(entries)))(_ => HttpError.of(Rejection.Busy)) match
       case Left(error) => refuse(ex, error)
       case Right(_) =>
         val scope = WorkScope.current
@@ -341,7 +341,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     val text = if inMessages(ex) then HistoryJson.compact(body) else body.render()
     bytes(ex, status, "application/json", text.getBytes(UTF_8))
 
-  def refuse(ex: HttpExchange, refusal: Refusal): Unit =
+  def refuse(ex: HttpExchange, refusal: HttpError): Unit =
     if refusal.code == Rejection.Busy.code || refusal.code == Rejection.QueueTimeout.code ||
         refusal.code == "capacity_exhausted" then
       ex.getResponseHeaders.set("Retry-After", limits.retrySeconds.toString)
@@ -353,7 +353,7 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
     else respond(ex, refusal.status, refusal.json(native = ex.getRequestURI.getPath == EmbeddingEndpoint.Ollama.path))
 
   /** Refuses a stream that has not started yet. Returns true if the refusal was written. */
-  def refuseBeforeStart(ex: HttpExchange)(error: Refusal): Boolean =
+  def refuseBeforeStart(ex: HttpExchange)(error: HttpError): Boolean =
     val pending = ex.getResponseCode < 0
     if pending then refuse(ex, error)
     pending
@@ -367,9 +367,9 @@ private[server] object HttpIngress:
     * client's or a proxy's idle limit (often 30 to 60 s).
     */
   val PulseNanos: Long = TimeUnit.SECONDS.toNanos(10)
-  def tooLarge(cap: Int): Refusal = Refusal(413, "request_too_large", s"request body exceeds $cap bytes")
+  def tooLarge(cap: Int): HttpError = HttpError(413, "request_too_large", s"request body exceeds $cap bytes")
   def read(in: InputStream, cap: Int, declared: Option[Long] = None,
-      reserve: Long => Either[Refusal, Unit] = _ => Right(())): Either[Refusal, Array[Byte]] = EncoderTiming("http-read", 1) {
+      reserve: Long => Either[HttpError, Unit] = _ => Right(())): Either[HttpError, Array[Byte]] = EncoderTiming("http-read", 1) {
     val chunks = Vector.newBuilder[Array[Byte]]
     def body(length: Int): Array[Byte] =
       val out = new Array[Byte](length)
@@ -382,7 +382,7 @@ private[server] object HttpIngress:
 
     // A declared length needs one claim. A chunked upload grows from a small first read,
     // and it reserves each buffer and the final contiguous body before allocating them.
-    @tailrec def read(at: Int, next: Int): Either[Refusal, Array[Byte]] =
+    @tailrec def read(at: Int, next: Int): Either[HttpError, Array[Byte]] =
       val count = next.min(cap - at)
       if count == 0 then Either.cond(in.read() < 0, body(at), tooLarge(cap))
       else reserve(2L * (at + count)) match
@@ -393,8 +393,8 @@ private[server] object HttpIngress:
           chunks += chunk
           if got < count then Right(body(at + got))
           else if declared.contains((at + got).toLong) then
-            if in.read() < 0 then Right(body(at + got)) else Left(Refusal.invalid("upload exceeds Content-Length"))
+            if in.read() < 0 then Right(body(at + got)) else Left(HttpError.invalid("upload exceeds Content-Length"))
           else read(at + got, (2L * count).min(32768).toInt)
-    if declared.contains(0L) then Either.cond(in.read() < 0, Array.emptyByteArray, Refusal.invalid("upload exceeds Content-Length"))
+    if declared.contains(0L) then Either.cond(in.read() < 0, Array.emptyByteArray, HttpError.invalid("upload exceeds Content-Length"))
     else read(0, declared.filter(_ > 0).fold(256)(_.min(cap).toInt))
   }

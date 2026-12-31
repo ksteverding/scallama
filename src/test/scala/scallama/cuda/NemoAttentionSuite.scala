@@ -221,7 +221,10 @@ class NemoAttentionSuite extends munit.FunSuite:
       Using.resource(GgufFile.open(path)) { file =>
         val request = DenseRequest(file, ModelConfig.fromGguf(file), 4, 32, 1)
         val entries = DenseEntries(request, packed = false, None, gather = false, None)
-        assert(entries.layers(wide = false).contains(NemoAttention.Source))
+        val files = entries.layers(exact = false, wide = false)
+        assert(files.contains(NemoAttention.Source))
+        // The fixture's experts are F32, which have no product for pairs of rows.
+        assert(!files.exists(_.file == "expert_pairs.cu"), files)
       }
     finally Files.deleteIfExists(path): Unit
   }

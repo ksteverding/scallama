@@ -266,7 +266,7 @@ object DriverLifetimeProbe:
       Using.resource(Driver()) { driver =>
         require(driver.deviceName == "recording driver" && driver.memory.free == (32L << 20))
         val memory = DeviceMemory(driver)
-        val cache = ExpertCache(driver, memory, Some(12L), sys.error("unexpected rewrite"))
+        val cache = ExpertCache(driver, memory, Some(DevExperts.LoadBoundary), sys.error("unexpected rewrite")) // room for one of two experts
         try
           val matrix = scallama.gguf.TensorInfo("expert", IArray(2, 1, 1), scallama.gguf.GgmlType.F32, MemorySegment.ofArray(Array(1f, 2f)))
           val _ = cache.register(matrix, matrix, matrix, used = 1)
@@ -300,7 +300,7 @@ object DriverLifetimeProbe:
       Nvrtc.compile("#include <cuda_fp16.h>", "test.cu", target): Unit
     case "kept-image" =>
       Using.resource(Driver()) { driver =>
-        val kept = Kept.byDefault
+        val kept = FileStore.byDefault
         // Nothing is known of a model here, so the kernels of all formats are in the image (`Kernels.added`).
         val name = KernelCache.keptName(Kernels.sourceOf("kernels.cu"), driver.target, Nvrtc.version,
           device = true, KernelRows.Added.values.map(_.define -> "1").toMap, Nvrtc.includeDir)
@@ -352,7 +352,7 @@ object DriverLifetimeProbe:
       println("finished constructor checks")
     case "stream" =>
       Using.resource(Driver()) { driver =>
-        val stream = driver.beside(0)
+        val stream = driver.copyStream(0)
         assert(Try(stream.close()).failed.get.isInstanceOf[CudaError])
         stream.close()
       }
@@ -363,12 +363,12 @@ object DriverLifetimeProbe:
         try
           val kernel = module.kernel("probe")
           for position <- 0 until 3 do
-            driver.foreseen("decode", Seq(position), () => ())(kernel.launch(1, 1, 1)(position))
+            driver.withForesight("decode", Seq(position), () => ())(kernel.launch(1, 1, 1)(position))
           val failure = IllegalStateException("callback failed")
           val callbacks = new java.util.concurrent.atomic.AtomicInteger
           val passes = new java.util.concurrent.atomic.AtomicInteger
           val result = Try {
-            driver.foreseen("decode", Seq(3), () => { callbacks.incrementAndGet(); throw failure }) {
+            driver.withForesight("decode", Seq(3), () => { callbacks.incrementAndGet(); throw failure }) {
               passes.incrementAndGet()
               kernel.launch(1, 1, 1)(3)
             }

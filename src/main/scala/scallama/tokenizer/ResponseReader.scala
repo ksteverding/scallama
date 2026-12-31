@@ -8,7 +8,7 @@ import JsonToolStream.{Call, Header, ObjectBody}
 import templates.Qwen3CoderXml
 
 /** A channel delta or tool event from an assistant response. */
-enum Piece:
+enum ResponseEvent:
   case Content(text: String)
   case Reasoning(text: String)
   case Commentary(text: String)
@@ -22,16 +22,16 @@ enum Piece:
   */
 private[tokenizer] trait FramedStream:
   protected val fragments = TokenFragments()
-  protected def ordinary(text: String): Seq[Piece]
-  protected def special(id: Int, text: String): Seq[Piece]
+  protected def ordinary(text: String): Seq[ResponseEvent]
+  protected def special(id: Int, text: String): Seq[ResponseEvent]
 
-  final def feed(chunk: SampledText): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
+  final def feed(chunk: SampledText): Seq[ResponseEvent] =
+    val pieces = Vector.newBuilder[ResponseEvent]
     fragments.read(chunk)(text => { pieces ++= ordinary(text); () }, (id, text) => { pieces ++= special(id, text); () })
     pieces.result()
 
   /** The pieces that remain when the response ends, with the token that stopped it, if one did. */
-  def finish(stop: Option[Int]): Seq[Piece]
+  def finish(stop: Option[Int]): Seq[ResponseEvent]
 
 /** Splits the text that a model generates into answer, reasoning and tool calls as it streams
   * in.
@@ -150,18 +150,18 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     if streamArguments && framed.isEmpty then hold(opening) else feed(opening): Unit
 
   /** Feeds `text` as sampled text with no token IDs; Harmony and the other formats both accept it. */
-  def feed(text: String): Seq[Piece] = feed(SampledText(text))
+  def feed(text: String): Seq[ResponseEvent] = feed(SampledText(text))
 
-  def feed(chunk: SampledText): Seq[Piece] = framed match
+  def feed(chunk: SampledText): Seq[ResponseEvent] = framed match
     case Some(stream) => stream.feed(chunk)
     case None =>
       hold(chunk)
       drain(Vector.empty)
 
-  def sink(consume: Piece => Unit): SampledText => Unit = chunk => feed(chunk).foreach(consume)
+  def sink(consume: ResponseEvent => Unit): SampledText => Unit = chunk => feed(chunk).foreach(consume)
 
   /** Read a whole result on a fresh reader, including the IDs of all delivered and consumed controls. */
-  def replay(result: CompletionResult): Seq[Piece] = feed(result.sampled) ++ finish(result)
+  def replay(result: CompletionResult): Seq[ResponseEvent] = feed(result.sampled) ++ finish(result)
 
   /** Appends to the held text and notes where a sampled opening marker begins. A token split
     * between chunks is noted with the chunk where it begins.
@@ -183,7 +183,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       sampledFromEnd.iterator.map(held.length - _).filter(at => at >= from && held.startsWith(marker, at)).minOption.getOrElse(-1)
 
   /** Reads the held text part by part, as long as a part ends inside it. */
-  @tailrec private def drain(out: Vector[Piece]): Vector[Piece] =
+  @tailrec private def drain(out: Vector[ResponseEvent]): Vector[ResponseEvent] =
     step() match
       case Step.Next(pieces) => drain(out ++ pieces)
       case Step.Wait(pieces) =>
@@ -194,10 +194,10 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
   /** What reading on from the start of the held text gives. */
   private enum Step:
     /** The current part ended; the next one begins. */
-    case Next(pieces: Seq[Piece])
+    case Next(pieces: Seq[ResponseEvent])
 
     /** The current part continues beyond the held text. */
-    case Wait(pieces: Seq[Piece])
+    case Wait(pieces: Seq[ResponseEvent])
 
   private def step(): Step = mode match
     case Mode.Answer                        => readAnswer()
@@ -216,7 +216,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case Some(markers) => closeCall(markers.close, valid)
       case None          => llamaSeparator(valid)
     case Mode.BufferedLlama(_) => Step.Wait(Nil)
-    case Mode.TrailingText     => Step.Wait(Option.when(held.nonEmpty)(Piece.Content(take(held.length))).toSeq)
+    case Mode.TrailingText     => Step.Wait(Option.when(held.nonEmpty)(ResponseEvent.Content(take(held.length))).toSeq)
 
   private final case class Opening(at: Int, marker: String)
 
@@ -249,7 +249,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     else if held.isEmpty || anotherOpener && held.length < markers.open.length && markers.open.startsWith(held.result()) then Step.Wait(Nil)
     else
       enter(Mode.TrailingText)
-      Step.Next(Seq(Piece.CallEnd(false)))
+      Step.Next(Seq(ResponseEvent.CallEnd(false)))
 
   private def readGemma(call: GemmaToolStream.Cursor): Step =
     val (next, pieces) = call.read(held)
@@ -263,19 +263,19 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case Some(cursor) => waitFor(Mode.Lfm2Moe(cursor), pieces)
       case None         => completeCall(pieces)
 
-  private def waitFor(next: Mode, pieces: Seq[Piece]): Step =
+  private def waitFor(next: Mode, pieces: Seq[ResponseEvent]): Step =
     enter(next)
     Step.Wait(pieces)
 
-  private def completeCall(pieces: Seq[Piece]): Step =
-    enter(afterCall(!pieces.contains(Piece.CallEnd(false))))
+  private def completeCall(pieces: Seq[ResponseEvent]): Step =
+    enter(afterCall(!pieces.contains(ResponseEvent.CallEnd(false))))
     Step.Next(pieces)
 
   private def readMistral(call: MistralToolStream.Cursor): Step =
     // An opener quoted inside a buffered list can never start another call.
     if mistralFormat.list then sampledFromEnd.clear()
     val (next, pieces) = call.read(held, from => find(MistralToolStream.Opening, from))
-    val valid = !pieces.contains(Piece.CallEnd(false))
+    val valid = !pieces.contains(ResponseEvent.CallEnd(false))
     next match
       case Some(cursor) => waitFor(Mode.Mistral(cursor), pieces)
       case None =>
@@ -288,7 +288,7 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     call.advance(held) match
       case None => Step.Wait(Nil)
       case Some((next, pieces)) =>
-        enter(next.fold(afterCall(!pieces.contains(Piece.CallEnd(false))))(Mode.Coder(_, following)))
+        enter(next.fold(afterCall(!pieces.contains(ResponseEvent.CallEnd(false))))(Mode.Coder(_, following)))
         Step.Next(pieces)
 
   private def wholeCall(open: String, close: String): Step =
@@ -325,13 +325,13 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case Header.Named(name, at) =>
         val call = Call(name, take(at + 1), llama = wholeMessage)
         enter(Mode.Arguments(call, ObjectBody()))
-        Step.Next(Seq(Piece.CallStart(name), Piece.Arguments("{")))
+        Step.Next(Seq(ResponseEvent.CallStart(name), ResponseEvent.Arguments("{")))
 
   private def arguments(call: Call, body: ObjectBody): Step =
     val (used, next) = body.scan(held, closeTag)
     val text = take(used)
     call.append(text)
-    val fragments = Option.when(text.nonEmpty)(Piece.Arguments(text)).toSeq
+    val fragments = Option.when(text.nonEmpty)(ResponseEvent.Arguments(text)).toSeq
     if next.depth == 0 then
       enter(Mode.Envelope(call, call.length, ObjectBody()))
       Step.Next(fragments)
@@ -352,10 +352,10 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
       case -1 => Step.Wait(Nil)
       case at =>
         val before = cut(at, close)
-        val prose = Option.when(before.exists(c => !c.isWhitespace))(Piece.Content(before))
+        val prose = Option.when(before.exists(c => !c.isWhitespace))(ResponseEvent.Content(before))
         val ok = valid && prose.isEmpty
         enter(afterCall(ok))
-        Step.Next(Seq(Piece.CallEnd(ok)) ++ prose)
+        Step.Next(Seq(ResponseEvent.CallEnd(ok)) ++ prose)
 
   /** Llama can separate consecutive call objects with a semicolon. */
   private def llamaSeparator(valid: Boolean): Step =
@@ -367,20 +367,20 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
         held.delete(0, at + 1)
         // Only a header read with the Llama pattern can reach this separator.
         enter(Mode.CallHeader(jsonFormat.get, following = true))
-        Step.Next(Seq(Piece.CallEnd(valid)))
+        Step.Next(Seq(ResponseEvent.CallEnd(valid)))
       case at =>
         // The trained Llama envelope occupies the message. Trailing prose is still
         // delivered, but it invalidates the envelope as a whole.
         held.delete(0, at)
         enter(Mode.TrailingText)
-        Step.Next(Seq(Piece.CallEnd(false)))
+        Step.Next(Seq(ResponseEvent.CallEnd(false)))
 
-  private def continueObject(next: Mode, fragments: Seq[Piece]): Step =
+  private def continueObject(next: Mode, fragments: Seq[ResponseEvent]): Step =
     closeTag.filter(m => held.startsWith(m)) match
       case Some(tag) =>
         held.delete(0, tag.length)
         enter(Mode.Answer)
-        Step.Next(fragments :+ Piece.CallEnd(false))
+        Step.Next(fragments :+ ResponseEvent.CallEnd(false))
       case None =>
         mode = next
         Step.Wait(fragments)
@@ -397,61 +397,61 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     before
 
   /** Flush this reader with the ending recorded by the engine, including a consumed call stop. */
-  def finish(result: CompletionResult): Seq[Piece] =
+  def finish(result: CompletionResult): Seq[ResponseEvent] =
     finish(result.finish, result.stoppedBy)
 
-  def finish(reason: FinishReason = FinishReason.Stop, stoppedBy: Option[Int] = None): Seq[Piece] =
+  def finish(reason: FinishReason = FinishReason.Stop, stoppedBy: Option[Int] = None): Seq[ResponseEvent] =
     framed.fold(finishOther())(_.finish(stoppedBy.filter(_ => reason == FinishReason.Stop)))
 
   /** Flush the delivered prefix when a stream is cancelled before a result is available. */
-  def cancel(): Seq[Piece] = framed.fold(finishOther())(_.finish(None))
+  def cancel(): Seq[ResponseEvent] = framed.fold(finishOther())(_.finish(None))
 
-  private def finishOther(): Seq[Piece] =
+  private def finishOther(): Seq[ResponseEvent] =
     val pending = if streamArguments then drain(Vector.empty) else Nil
     val rest = held.result()
     held.clear()
     pending ++ unfinished(rest)
 
-  private def unfinished(rest: String): Seq[Piece] = mode match
+  private def unfinished(rest: String): Seq[ResponseEvent] = mode match
     case Mode.Gemma(call) => call.unfinished(rest)
     case Mode.Mistral(call) => call.unfinished(rest)
     case Mode.Coder(call, following) =>
-      if following then Seq(Piece.CallEnd(false)) else call.unfinished(rest)
+      if following then Seq(ResponseEvent.CallEnd(false)) else call.unfinished(rest)
     case Mode.Lfm2Moe(call) => call.unfinished(rest)
-    case Mode.NextCall(_) => Option.when(rest.nonEmpty)(Piece.CallEnd(false)).toSeq
-    case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(Piece.CallEnd(false))
+    case Mode.NextCall(_) => Option.when(rest.nonEmpty)(ResponseEvent.CallEnd(false)).toSeq
+    case Mode.Arguments(_, _) | Mode.Envelope(_, _, _) => Seq(ResponseEvent.CallEnd(false))
     case Mode.AfterCall(valid) =>
-      val prose = closeTag.filterNot(_.startsWith(rest.stripLeading())).map(_ => Piece.Content(rest))
-      Seq(Piece.CallEnd(valid && wholeMessage)) ++ prose
-    case Mode.AutoLlama(_) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq
-    case Mode.CallHeader(_, _) if autoTools => Seq(Piece.CallEnd(false))
-    case Mode.CallHeader(_, true) => Option.when(rest.nonEmpty)(Piece.Content(rest)).toSeq :+ Piece.CallEnd(false)
+      val prose = closeTag.filterNot(_.startsWith(rest.stripLeading())).map(_ => ResponseEvent.Content(rest))
+      Seq(ResponseEvent.CallEnd(valid && wholeMessage)) ++ prose
+    case Mode.AutoLlama(_) => Option.when(rest.nonEmpty)(ResponseEvent.Content(rest)).toSeq
+    case Mode.CallHeader(_, _) if autoTools => Seq(ResponseEvent.CallEnd(false))
+    case Mode.CallHeader(_, true) => Option.when(rest.nonEmpty)(ResponseEvent.Content(rest)).toSeq :+ ResponseEvent.CallEnd(false)
     case Mode.BufferedLlama(following) =>
       BoundedJson.atDepth(depth)(JsonToolStream.bufferedLlama(rest)) match
-        case found if found.nonEmpty => Seq(Piece.Calls(found))
-        case _ => Seq(Piece.Content(rest.trim)) ++ Option.when(following)(Piece.CallEnd(false))
+        case found if found.nonEmpty => Seq(ResponseEvent.Calls(found))
+        case _ => Seq(ResponseEvent.Content(rest.trim)) ++ Option.when(following)(ResponseEvent.CallEnd(false))
     case Mode.CallHeader(_, false) => callMarkers match
-      case Some(markers) => Seq(Piece.Content(markers.open + rest), Piece.CallEnd(false))
+      case Some(markers) => Seq(ResponseEvent.Content(markers.open + rest), ResponseEvent.CallEnd(false))
       case None          => finishText(rest)
     case Mode.Calling(markers) =>
-      Seq(Piece.Content(markers.open + rest)) ++ Option.when(streamArguments)(Piece.CallEnd(false))
+      Seq(ResponseEvent.Content(markers.open + rest)) ++ Option.when(streamArguments)(ResponseEvent.CallEnd(false))
     case _ => finishText(rest)
 
-  private def finishText(rest: String): Seq[Piece] =
+  private def finishText(rest: String): Seq[ResponseEvent] =
     if wholeMessage && !autoTools then
       whole ++= rest
       val message = whole.result().trim
       if message.isEmpty then Nil
-      else if jsonFormat.nonEmpty then Seq(Piece.Content(message))
+      else if jsonFormat.nonEmpty then Seq(ResponseEvent.Content(message))
       else calls(message, message)
     else part(rest)
 
-  private def calls(payload: String, otherwise: String): Seq[Piece] =
+  private def calls(payload: String, otherwise: String): Seq[ResponseEvent] =
     val found = BoundedJson.atDepth(depth) {
       if jsonFormat.nonEmpty then JsonToolStream.decode(payload, llama = false).toSeq else syntax.toSeq.flatMap(_.parse(payload, tools))
     }
-    if found.nonEmpty then Seq(Piece.Calls(found))
-    else Seq(Piece.Content(otherwise)) ++ Option.when(jsonFormat.nonEmpty)(Piece.CallEnd(false))
+    if found.nonEmpty then Seq(ResponseEvent.Calls(found))
+    else Seq(ResponseEvent.Content(otherwise)) ++ Option.when(jsonFormat.nonEmpty)(ResponseEvent.CallEnd(false))
 
   private def take(n: Int): String =
     val s = held.substring(0, n)
@@ -459,17 +459,17 @@ final class ResponseReader(template: ChatTemplate, thinking: Boolean, tools: Seq
     s
 
   /** Text of the current part, without the whitespace it starts with. */
-  private def part(s: String): Seq[Piece] =
+  private def part(s: String): Seq[ResponseEvent] =
     val shown = if skipping then s.dropWhile(_.isWhitespace) else s
     if shown.isEmpty then Nil
     else
       skipping = false
       mode match
-        case Mode.Thinking => Seq(Piece.Reasoning(shown))
+        case Mode.Thinking => Seq(ResponseEvent.Reasoning(shown))
         case _ if wholeMessage && !autoTools =>
           whole ++= shown
           Nil
-        case _ => Seq(Piece.Content(shown))
+        case _ => Seq(ResponseEvent.Content(shown))
 
   /** Length of the longest suffix of the held text that is a proper prefix of `marker`. */
   private def partial(marker: String): Int =

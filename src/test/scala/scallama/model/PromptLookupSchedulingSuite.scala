@@ -7,6 +7,7 @@ import scallama.backend.{CpuBackend, GrownKv, KvLayout, KvPages}
 import scallama.gguf.GgufFile
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar, SamplingParams}
 import scallama.tokenizer.Tokenizer
+import scallama.vision.{Image, ImageEncoder, PreparedImage}
 import scala.collection.mutable
 
 /** Prompt-lookup drafting through a whole scheduler: what the requests' own text proposes
@@ -21,15 +22,35 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
     * engine's terminal tokens.
     */
   private def answer(model: Transformer, tokenizer: Tokenizer, prompt: Encoded, request: CompletionRequest,
-      lookup: Boolean, stopTokens: Set[Int] = Set.empty, contextSize: Int = context, pastContext: Boolean = false): (Job, Metrics) =
+      lookup: Boolean, stopTokens: Set[Int] = Set.empty, contextSize: Int = context, pastContext: Boolean = false, eyes: Option[ImageEncoder] = None): (Job, Metrics) =
     val metrics = Metrics()
     val job = Job(request, prompt, _ => (), metrics, tokenizer)
     val inbox = new LinkedBlockingQueue[Command]
     inbox.put(Command.Generate(job))
     job.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
     val options = EngineOptions(contextSize = contextSize, parallel = 2, draftLength = 1, pastContext = pastContext)
-    Scheduler(model, None, None, None, None, options, false, metrics, stopTokens, inbox, lookup = lookup).run()
+    Scheduler(model, None, eyes, None, None, options, false, metrics, stopTokens, inbox, lookup = lookup).run()
     (job, metrics)
+
+  test("a request with an image is drafted for from its words, and is answered as without drafts") {
+    modelFile(94, assistant = true) { file =>
+      val source = SourceId(1, Reading.InOrder)
+      val image  = PreparedImage(Image(1, 1, new Array[Byte](3)), 3, 2, "six rows")
+      val eyes: ImageEncoder = shown => Fixtures.randomVector(shown.tokens * dim, 11L)
+      val rows   = Array.tabulate(image.tokens)(Input.row(source, _))
+      // The same words stand before the image and behind it.
+      val words  = Input.tokens(tokens(12, 7))
+      val prompt = Encoded(words ++ rows ++ words, Seq(source -> Prepared.Picture(image, 0)))
+      val request = CompletionRequest(Prompt.Raw("ab"), SamplingParams.Greedy, 30, pastEnd = true)
+      def run(lookup: Boolean) =
+        answer(Transformer(CpuBackend(), file, maxBatch = context), Tokenizer.fromGguf(file), prompt, request, lookup, eyes = Some(eyes))
+      val (plain, _) = run(lookup = false)
+      val (drafted, metrics) = run(lookup = true)
+      val (a, b) = (plain.result.join().ok, drafted.result.join().ok)
+      assert(metrics.draftedTokens.sum() > 0, "nothing was drafted behind the image")
+      assertEquals((b.text, b.finish, b.completionTokens), (a.text, a.finish, 30))
+    }
+  }
 
   test("a refused lookup check stops drafting for that request") {
     val block = KvPages.BlockSize
@@ -287,8 +308,8 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
         job.accept(1): Unit // 'b', the first step of the answer
         val stops = if ending == "terminal token" then Set(3) else Set.empty
         val steps = Steps(stops, mutable.Map.empty, (_, _) => ())
-        val verdict = Drafting.Verdict(drafts, None)
-        assert(steps.checked(job, session, scores, verdict))
+        val result = Drafting.CheckResult(drafts, None)
+        assert(steps.checked(job, session, scores, result).ended)
         val done = job.result.join().ok
         assertEquals(done.stoppedBy, Option.when(ending == "terminal token")(3))
         assertEquals(job.drafts.accepted,

@@ -4,7 +4,7 @@ import scallama.Fixtures.ok
 import scallama.audio.AudioInput
 import scallama.model.ModelStore
 import scallama.gguf.GgufFile
-import scallama.tokenizer.Stretch
+import scallama.tokenizer.Segment
 import scallama.vision.ImageInput
 import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
@@ -38,9 +38,9 @@ class VideoKeySuite extends munit.FunSuite:
     val model = "lfm3-omni:2b"
     assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
     val (eyes, ears) = inputs(model).get
-    def read(seconds: Double, from: Double = 0.0) = Video.read(video, eyes, ears, 4096, Some(Stretch(from, seconds))).ok
-    def pictures(shown: Seq[Shown]) = shown.collect { case Shown.Picture(image) => image }
-    def sounds(shown: Seq[Shown]) = shown.collect { case Shown.Sound(audio, _, _) => audio.digest }.distinct
+    def read(seconds: Double, from: Double = 0.0) = Video.read(video, eyes, ears, 4096, Some(Segment(from, seconds))).ok
+    def pictures(shown: Seq[VideoPiece]) = shown.collect { case VideoPiece.Picture(image) => image }
+    def sounds(shown: Seq[VideoPiece]) = shown.collect { case VideoPiece.Sound(audio, _, _) => audio.digest }.distinct
     val (one, two) = (read(1.0), read(2.0))
     // They look at different frames, so no pair is taken for one of the other excerpt.
     assertEquals(pictures(one).map(_.digest).toSet.intersect(pictures(two).map(_.digest).toSet), Set.empty[String])
@@ -60,7 +60,7 @@ class VideoKeySuite extends munit.FunSuite:
     val model = "gemma4:e2b"
     assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
     val (eyes, _) = inputs(model).get
-    def digests(seconds: Double, room: Int) = Video.read(video, eyes, None, room, Some(Stretch(0.0, seconds))).ok.collect { case Shown.Picture(image) => image.digest }
+    def digests(seconds: Double, room: Int) = Video.read(video, eyes, None, room, Some(Segment(0.0, seconds))).ok.collect { case VideoPiece.Picture(image) => image.digest }
     val one = digests(1.0, 100000)
     assertEquals(one.size, 4)
     assertEquals(digests(1.0, 100000), one)
@@ -74,11 +74,11 @@ class VideoKeySuite extends munit.FunSuite:
     val model = "lfm3-omni:2b"
     assume(Ffmpeg.available && inputs(model).isDefined)
     val (eyes, ears) = inputs(model).get
-    def read(seconds: Double) = Video.read(video, eyes, ears, 4096, Some(Stretch(0.0, seconds))).ok
+    def read(seconds: Double) = Video.read(video, eyes, ears, 4096, Some(Segment(0.0, seconds))).ok
     val short = read(1.0)
     val long = read(1.03)
-    def audio(shown: Seq[Shown]) = shown.collectFirst { case Shown.Sound(a, _, _) => a }.get
-    def frames(shown: Seq[Shown]) = shown.collect { case Shown.Picture(p) => p.digest }
+    def audio(shown: Seq[VideoPiece]) = shown.collectFirst { case VideoPiece.Sound(a, _, _) => a }.get
+    def frames(shown: Seq[VideoPiece]) = shown.collect { case VideoPiece.Picture(p) => p.digest }
     assert(audio(short).samples.length < audio(long).samples.length)
     assertNotEquals(audio(short).digest, audio(long).digest)
     assertEquals(frames(short).toSet.intersect(frames(long).toSet), Set.empty[String])

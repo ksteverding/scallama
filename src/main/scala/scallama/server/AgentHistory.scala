@@ -20,12 +20,12 @@ private[server] object AgentHistory:
   private val RefusedFields = Seq("previous_response_id", "conversation", "item_reference", "prompt", "container",
     "mcp_servers", "tool_addition", "tool_removal")
 
-  def refused(obj: ujson.Obj): Either[Refusal, Unit] =
+  def refused(obj: ujson.Obj): Either[HttpError, Unit] =
     RefusedFields.find { name =>
       obj.get(name).exists(value => !value.isNull && !(name == "mcp_servers" && value.arrOpt.exists(_.isEmpty)))
     } match
-      case Some(name) => Left(Refusal.invalid(s"'$name' is not supported"))
-      case None if obj.get("background").flatMap(_.boolOpt).contains(true) => Left(Refusal.invalid("'background' is not supported"))
+      case Some(name) => Left(HttpError.invalid(s"'$name' is not supported"))
+      case None if obj.get("background").flatMap(_.boolOpt).contains(true) => Left(HttpError.invalid("'background' is not supported"))
       case None => Right(())
 
   /** A piece of message content before adjacent text pieces are joined: text or a media part. */

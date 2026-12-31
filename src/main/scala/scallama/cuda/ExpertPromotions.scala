@@ -136,9 +136,9 @@ private[cuda] final class ExpertPromotions(tiers: Seq[ExpertTier], transfer: Exp
 private[cuda] object ExpertPromotions:
   final case class Transfer(link: Double, foreground: Double)
   // `to` is read on the engine thread: expert slots are lent and given back while a copy runs.
-  private final case class Piece(tier: ExpertTier, move: ExpertHeat.Move, to: DevPtr, offset: Long, length: Long):
+  private final case class Piece(tier: ExpertTier, move: ExpertUses.Move, to: DevPtr, offset: Long, length: Long):
     /** What to send after a failure. After an expert's last piece, the card may already have
-      * rewritten its down matrix (`RewrittenDown`); then the whole matrix must come as stored
+      * rewritten its down matrix (`DownRewrite`); then the whole matrix must come as stored
       * once more.
       */
     def again: Piece =

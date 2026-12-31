@@ -148,7 +148,7 @@ class DecisionSuite extends munit.FunSuite:
         WorkScope(Long.MaxValue / 2, () => { looks.incrementAndGet(); 0L }).run {
           val before = looks.get()
           d1.ask(request, request.questions.head).ok.reading match
-            case scallama.decision.Reading.Labels(tokens) => codes.set(tokens.map(of => tokenizer.decode(Array(of.head))))
+            case scallama.decision.ScoreSource.Labels(tokens) => codes.set(tokens.map(of => tokenizer.decode(Array(of.head))))
             case other => fail(s"$other")
           looks.addAndGet(-before): Unit
         }

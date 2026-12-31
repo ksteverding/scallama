@@ -105,7 +105,7 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
     * with salt `held`, is parked first. Returns how much the slot holds then; None where nothing
     * came back.
     */
-  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.Take, elsewhere: Int = 0): Option[Int]
+  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.RestoreLimit, elsewhere: Int = 0): Option[Int]
 
   /** Brings back the whole pages the store has of `text` after the ones `session` holds of it,
     * where its pages can be parked. This is for a request that was paused (`SchedulerPool`): its
@@ -125,8 +125,7 @@ private abstract class Parking[M <: Transformer & Singleton](identity: String, v
   * @param returns how often a parked page is taken to come back, where the cost is weighed;
   *                None parks whatever came back
   */
-private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRows[M], identity: String, times: Parking.Times = Parking.Times(), returns: Option[Int] = None,
-    beginsAnew: Transformer#Session => Unit = _ => ())
+private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRows[M], identity: String, times: Parking.Times = Parking.Times(), returns: Option[Int] = None)
     extends Parking[M](identity, times):
   import ParkedStore.{Key, Rows}
   val model: rows.model.type = rows.model
@@ -220,7 +219,7 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
     * match can be a sibling, even if the slot holds no evidence of its old tail. The pages and
     * their certification are checked again after making room on the device.
     */
-  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.Take, elsewhere: Int): Option[Int] =
+  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.RestoreLimit, elsewhere: Int): Option[Int] =
     val prompt = command.inputs
     val limit = prompt.length - 1
     if !command.continues || command.aloud || !rows.parks(session) || prompt.length > session.contextSize || limit / Rows * Rows <= kept then None
@@ -231,7 +230,6 @@ private final class PageParking[M <: Transformer & Singleton](val rows: ParkedRo
       val matching = store.leading(chain, fixedOnly = boundary.isDefined).length
       val count = Parking.wholePages(matching, boundary)
       val back = Option.when(count * Rows > kept) {
-        beginsAnew(session)
         val keys = chain.take(count).toIndexedSeq
         park(session, held, besides = keys)
         rewind(session, kept, boundary)
@@ -257,7 +255,7 @@ private object Parking:
     def short: Long                             = via.short
   )
 
-  enum Take:
+  enum RestoreLimit:
     case All
     case Fixed(round: Int => Int)
     case FixedFrom(minimum: Int, round: Int => Int)
@@ -316,7 +314,7 @@ private object Parking:
     * the passes only read prompts. While the passes answer, it is the share of the other copies
     * that nobody asked for (`IdleMemory.Share`).
     */
-  val AheadShare = 0.2
+  val ReservedShare = 0.2
 
   /** How many runs of a step are used to time a page: the last four. */
   val Runs = 4
@@ -391,32 +389,37 @@ private object Parking:
   /** The parking of `model`'s slots under `options`: None where parking is switched off; otherwise
     * the parking, or why there is none. `drafting` says whether a small model proposes draft tokens.
     */
-  def of[M <: Transformer & Singleton](model: M, options: EngineOptions, identity: String, drafting: Boolean, sharing: Boolean,
-      beginsAnew: Transformer#Session => Unit = _ => ()): Option[Either[String, Parking[M]]] =
+  def of[M <: Transformer & Singleton](model: M, options: EngineOptions, identity: String, drafting: Boolean, sharing: Boolean): Option[Either[String, Parking[M]]] =
     val often = returns(options)
     Option.when(!options.parkedBytes.contains(0L)) {
       // A parked page holds the rows of every layer at its positions, and a ring holds only the last
       // of those positions.
       val ringed = Option.when(ParkedStates.ringed(model, options.contextSize))(Parking.Ringed)
       val refusal = options.parkingUnmet(model.config, drafting, sharing).headOption
-        .orElse(model.placement.map(_ => "KV split between processor and card"))
+        .orElse(model.placement.filterNot(_.residentPair).map(_ => "KV split between processor and card"))
         .orElse(ringed)
       refusal match
         case Some(reason) => Left(reason)
+        case None if model.placement.isDefined =>
+          ParkedRows.copies[M](model, options.parkedBytes).map { copy =>
+            val times = Times()
+            val rows = ParkedRows.paired[M](model)(Timed(copy, times))
+            PageParking[M](rows, identity, times, often)
+          }
         case None if Fork.possible(model) =>
-          model.backend.stateParking(ParkedStates.shape(model, options.contextSize), ParkedStates.reading(model), options.parkedBytes).map(stateful[M](model, identity, often, beginsAnew))
+          model.backend.stateParking(ParkedStates.shape(model, options.contextSize), ParkedStates.reading(model), options.parkedBytes).map(stateful[M](model, identity, often))
         case None =>
-          model.backend.kvParking(model.config.kvWidths.toIndexedSeq, options.parkedBytes).map(weighing[M](model, identity, often, beginsAnew))
+          model.backend.kvParking(model.config.kvWidths.toIndexedSeq, options.parkedBytes).map(weighing[M](model, identity, often))
     }
 
   /** The parking of `model`'s slots by `via`. It weighs what a page costs for `returns` returns,
     * using the times of `via`'s steps. None parks whatever came back.
     */
-  def weighing[M <: Transformer & Singleton](model: M, identity: String, returns: Option[Int], beginsAnew: Transformer#Session => Unit = _ => ())(via: KvParking[model.backend.KvCache]): Parking[M] =
+  def weighing[M <: Transformer & Singleton](model: M, identity: String, returns: Option[Int])(via: KvParking[model.backend.KvCache]): Parking[M] =
     val times = Times()
-    PageParking[M](ParkedRows[M](model)(Timed(via, times)), identity, times, returns, beginsAnew)
+    PageParking[M](ParkedRows[M](model)(Timed(via, times)), identity, times, returns)
 
   /** The same for a model with recurrent state. */
-  def stateful[M <: Transformer & Singleton](model: M, identity: String, returns: Option[Int], beginsAnew: Transformer#Session => Unit = _ => ())(via: StateParking[model.backend.KvCache, model.backend.Memory]): Parking[M] =
+  def stateful[M <: Transformer & Singleton](model: M, identity: String, returns: Option[Int])(via: StateParking[model.backend.KvCache, model.backend.Memory]): Parking[M] =
     val times = Times()
-    StatefulParking[M](ParkedStates[M](model)(StatefulParking.Timed(via, times)), identity, times, returns, beginsAnew)
+    StatefulParking[M](ParkedStates[M](model)(StatefulParking.Timed(via, times)), identity, times, returns)

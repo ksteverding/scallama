@@ -107,7 +107,7 @@ class NaturalPrefixSuite extends munit.FunSuite:
       val afterQuery = job(a)
       val queried = new CompletableFuture[Either[Rejection, Unit]]
       repeated.result.whenComplete((_, _) => {
-        inbox.put(Command.Aside(() => (), queried))
+        inbox.put(Command.BetweenPasses(() => (), queried))
         inbox.put(Command.Generate(afterQuery))
       }): Unit
       afterQuery.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit

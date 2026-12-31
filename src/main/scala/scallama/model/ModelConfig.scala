@@ -119,7 +119,7 @@ final case class ModelConfig(
     * trained for, or, for a model with two sets of rotary factors, the context range its
     * first set is for ([[LongRope]]). A model of experts, or one whose attention chooses
     * blocks, takes `ChosenContext` at first and grows only while all its experts fit
-    * alongside it (`LoadParts.residentContext`).
+    * alongside it (`SlotMemory.residentContext`).
     */
   def automaticContext: Int =
     val first = if experts.nonEmpty || indexer.isDefined then trainedContext.min(ModelConfig.ChosenContext) else trainedContext
@@ -143,9 +143,13 @@ final case class ModelConfig(
     * listed plane by plane, while it has room for `held` of them.
     */
   def statePlanes(context: Int, held: Int): Seq[Long] =
-    Indexing.state(this, context).toSeq.flatMap(_.devicePlanes(recurrent.count(identity))) ++
+    markPlanes(context) ++
       indexer.filter(context > _.exactUntil).toSeq.flatMap(_.planes(recurrent.count(!_), held, keepsRawKeys))
   def statePlanes(context: Int): Seq[Long] = statePlanes(context, context)
+
+  /** The part of it that a mark copies: the state of fixed size, without the pooled keys. */
+  private[scallama] def markPlanes(context: Int): Seq[Long] =
+    Indexing.state(this, context).toSeq.flatMap(_.devicePlanes(recurrent.count(identity)))
 
   def wholeText: Boolean = architecture == Architecture.GemmaEmbedding2 && !causal
 
@@ -219,7 +223,7 @@ object ModelConfig:
     * fit on the card. Experts come first (decided on 8 December 2026). On an RTX A4000,
     * qwen3:30b took its 262,144 positions and left 0 of 6,144 experts on the card. A model
     * whose attention chooses blocks names a million positions. Where all its experts fit, it
-    * takes as many positions as fit alongside them (`LoadParts.residentContext`). `--context`
+    * takes as many positions as fit alongside them (`SlotMemory.residentContext`). `--context`
     * asks for more.
     */
   val ChosenContext: Int = 32768

@@ -94,6 +94,7 @@ object Dequant:
         case GgmlType.F32  => out(o) = seg.get(F32, at)
         case GgmlType.F16  => out(o) = seg.half(at)
         case GgmlType.BF16 => out(o) = java.lang.Float.intBitsToFloat((seg.get(I16, at) & 0xffff) << 16)
+        case GgmlType.F8_E4M3 => out(o) = signedE4M3(seg.u8(at)) * t.factor(start + block)
         case GgmlType.MXFP4 => mxfp4(seg, at, out, o)
         case GgmlType.NVFP4 => nvfp4(seg, at, t.factor(start + block.toLong * elems), out, o)
         case GgmlType.IQ4_XS | GgmlType.IQ3_S => decodeGroups(at, o)
@@ -333,6 +334,11 @@ object Dequant:
     val (exponent, fraction) = ((e >> 3) & 15, e & 7)
     if (e & 127) == 127 then 0f else if exponent == 0 then Math.scalb(fraction.toFloat, -9) else Math.scalb(8f + fraction, exponent - 10)
   }
+
+  // Signed E4M3 uses the same finite magnitudes, with a sign even for zero.
+  // The two codes whose low seven bits are all set represent NaN.
+  private def signedE4M3(code: Int): Float =
+    if (code & 127) == 127 then Float.NaN else if code >= 128 then -nvScales(code) else nvScales(code)
 
   /** The scale of NVFP4 at byte `at`. */
   private[scallama] def scaleNv(s: MemorySegment, at: Long): Float = nvScales(s.u8(at))

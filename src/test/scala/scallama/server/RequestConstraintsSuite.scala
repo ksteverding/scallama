@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{CompletionRequest, Fixtures, Prompt, PromptEncoder, RequestConstraints, StrictToolFormat}
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, Sampler, SamplingParams}
-import scallama.tokenizer.{ChatTemplate, Piece, PromptText, SampledText, Tokenizer}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, PromptText, SampledText, Tokenizer}
 import scallama.tokenizer.templates.{Qwen35, Qwen35Switchable, Qwen4, ReasonedChatMl}
 import Fixtures.ok
 import java.nio.charset.StandardCharsets.UTF_8
@@ -36,7 +36,7 @@ class RequestConstraintsSuite extends munit.FunSuite:
     private val constraints = RequestConstraints(prompts, Some(template), StrictToolFormat.from(template), vocabulary)
 
     /** What a client reads of `text`, each token of which the request's grammar has to take. */
-    def reads(request: CompletionRequest, text: String): Seq[Piece] =
+    def reads(request: CompletionRequest, text: String): Seq[ResponseEvent] =
       val sampler: ConstrainedSampler = constraints.sampler(request).ok.get
       val greedy = Sampler(SamplingParams.Greedy)
       val ids = tokenizer.encode(text)
@@ -49,9 +49,9 @@ class RequestConstraintsSuite extends munit.FunSuite:
       val reader = prompts.reader(chat(request)).automatic
       reader.feed(SampledText.opening(PromptText.template(text), tokenizer)) ++ reader.finish()
 
-  private def reasoning(pieces: Seq[Piece]) = pieces.collect { case Piece.Reasoning(s) => s }.mkString.trim
-  private def content(pieces: Seq[Piece]) = pieces.collect { case Piece.Content(s) => s }.mkString
-  private def calls(pieces: Seq[Piece]) = pieces.collect { case Piece.CallStart(s) => s }
+  private def reasoning(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString.trim
+  private def content(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Content(s) => s }.mkString
+  private def calls(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.CallStart(s) => s }
 
   for (name, template, open, call) <- Seq(("Qwen3", ChatTemplate.Qwen3, "<think>\n", jsonCall), ("Qwen3.5", Qwen35, "<think>\n", xmlCall),
       ("Qwen3.5 with an opened block", Qwen35Switchable, "", xmlCall), ("Granite 4", ChatTemplate.Granite4, "", xmlCall)) do

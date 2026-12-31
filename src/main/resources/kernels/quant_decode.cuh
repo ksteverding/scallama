@@ -116,18 +116,3 @@ __device__ __forceinline__ void q6_k_lane(const u8* b, int lane, float (&v)[4][4
         v[3][j] = __fmul_rn(__fmul_rn(d, (float)sc[6]), (float)((int)((c >> 4) | (((h >> 6) & 3) << 4)) - 32));
     }
 }
-
-// Q1_0 and Q2_0: a block of 128 or 64 weights with one half scale. One part is eight weights.
-__device__ __forceinline__ void q1_0_eight(const u8* b, int part, float (&v)[8]) {
-    const float d = q_half(b);
-    const unsigned bits = b[2 + part];
-    #pragma unroll
-    for (int j = 0; j < 8; j++) v[j] = __fmul_rn(d, (bits & (1u << j)) ? 1.0f : -1.0f);
-}
-
-__device__ __forceinline__ void q2_0_eight(const u8* b, int part, float (&v)[8]) {
-    const float d = q_half(b);
-    const unsigned q = (unsigned)b[2 + 2 * part] | ((unsigned)b[3 + 2 * part] << 8);
-    #pragma unroll
-    for (int j = 0; j < 8; j++) v[j] = __fmul_rn(d, (float)((int)((q >> (2 * j)) & 3u) - 1));
-}

@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{Alternative, Preparation, ResponseMemory, ResponsePart, ServingLimits, TokenLogProb, withValue}
 import scallama.decision.DecisionRequest
-import scallama.tokenizer.{Piece, SampledText}
+import scallama.tokenizer.{ResponseEvent, SampledText}
 
 class ResponseLimitsSuite extends munit.FunSuite:
   private val parser = RequestParser("test", false, false, false)
@@ -55,7 +55,7 @@ class ResponseLimitsSuite extends munit.FunSuite:
     for writer <- writers do
       val memory = ResponseMemory(_ <= 70)
       ResponseMemory.scope.withValue(memory) {
-        writer.piece(Piece.Content("abc"), _ => ())
+        writer.piece(ResponseEvent.Content("abc"), _ => ())
         intercept[ResponseMemory.Exceeded](memory.charge(1))
       }
   }
@@ -63,7 +63,7 @@ class ResponseLimitsSuite extends munit.FunSuite:
   test("call and item IDs carry 24 hex digits after the protocol prefix") {
     def first(writer: AnswerStream.WholeWriter): ujson.Value =
       val sent = scala.collection.mutable.ArrayBuffer.empty[ujson.Value]
-      writer.piece(Piece.CallStart("lookup"), data => sent += ujson.read(data))
+      writer.piece(ResponseEvent.CallStart("lookup"), data => sent += ujson.read(data))
       sent.head
     val message = first(MessagesEvents.Writer(MessagesEvents.Reply("test", None, 0)))
     val response = first(ResponsesEvents.Writer(ResponsesEvents.Reply("test"), Map.empty))

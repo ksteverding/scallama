@@ -12,7 +12,7 @@ class DeltaScanSuite extends munit.FunSuite:
       assume(driver.target.hasAsyncCopies, "the chunked scan needs Ampere or later")
       val arena = DeviceMemory(driver)
       val _ = use[AutoCloseable](() => arena.release())
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, arena)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, arena)
       val _ = use[AutoCloseable](() => kernels.unload())
       val (prep, scan) = kernels.recurrent.chunked.get
       val n = Recurrent.DeltaChunk

@@ -37,7 +37,7 @@ final class DenseProducts(width: Int, workers: Int, arithmetic: ExpertArithmetic
     else part(0, elems)
 
   def activationFrom(width: Int, a: Activation, observe: (Int, Long, Long) => Unit = (_, _, _) => ()): Int =
-    Seq(1, DenseTrial.Burst, DenseTrial.Batch).map(_ * width).find { n =>
+    Seq(1, DenseTrial.BatchRows, DenseTrial.Batch).map(_ * width).find { n =>
       val input = Array.tabulate(n)(i => (i % 257 - 128) / 32f)
       val gate = input.clone()
       def elapsed(parallel: Boolean) =

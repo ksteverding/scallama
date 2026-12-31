@@ -5,7 +5,7 @@ import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.CpuBackend
 import scallama.gguf.GgufFile
 import scallama.sampling.SamplingParams
-import scallama.server.Refusal
+import scallama.server.HttpError
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
@@ -117,13 +117,13 @@ class MessagesSuite extends munit.FunSuite:
     assertEquals(failed.getMessage, "requirement failed: parallel must be 1 to 32")
     assert(Messages.isRequire(failed))
     assertEquals(Messages.text(failed), "parallel must be 1 to 32")
-    assertEquals(Refusal.failure(failed), Refusal(400, "invalid_request", "parallel must be 1 to 32"))
+    assertEquals(HttpError.failure(failed), HttpError(400, "invalid_request", "parallel must be 1 to 32"))
     assert(!Messages.isRequire(IllegalArgumentException("something else")))
   }
 
   test("any other failure is the server's, in its own words and without its class") {
-    assertEquals(Refusal.failure(IllegalStateException("the engine is closed")), Refusal(500, "internal_error", "the engine is closed"))
-    val silent = Refusal.failure(NullPointerException())
+    assertEquals(HttpError.failure(IllegalStateException("the engine is closed")), HttpError(500, "internal_error", "the engine is closed"))
+    val silent = HttpError.failure(NullPointerException())
     assertEquals(silent.status, 500)
     assert(!silent.message.contains("NullPointerException"), silent.message)
     assertEquals(Messages.text(IllegalArgumentException("requirement failed")), "something failed that has no message of its own")

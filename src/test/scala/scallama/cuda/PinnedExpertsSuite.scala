@@ -27,6 +27,8 @@ class PinnedExpertsSuite extends munit.FunSuite:
     Seq(
       ("three matrices", true, layer(0)),
       ("biases", true, DevExperts(1, tensor(hidden, dim, GgmlType.MXFP4, 1), tensor(hidden, dim, GgmlType.MXFP4, 2), tensor(dim, hidden, GgmlType.MXFP4, 3), 1, Some(bias))),
+      ("biases behind a down matrix that the card writes anew", true,
+        DevExperts(4, tensor(hidden, dim, GgmlType.MXFP4, 1), tensor(hidden, dim, GgmlType.MXFP4, 2), tensor(dim, hidden, GgmlType.Q5_0, 3), 1, Some(bias))),
       ("gate and up in one, down as stored", true,
         DevExperts(2, gateUp, gateUp, tensor(dim, hidden, GgmlType.Q5_1, 6), 1, fused = true, downScale = Some(IArray(1f, 0.5f, 2f)))),
       ("a factor in front of each matrix", false,
@@ -68,6 +70,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
         set.pin { data => taken += data.byteSize(); arena.allocate(data.byteSize()).copyFrom(data) }
         assertEquals(taken.toSeq, set.direct.map(_.data.byteSize()), kind)
         assertEquals(set.pieces(0).isDefined, direct, kind)
+        assertEquals(set.slotBytes % DevExperts.LoadBoundary, 0L, kind)
         holds("pinned")
         // The processor reads the same matrices, those of the down product as the file stores them.
         for (now, before) <- set.onHost.matrices.zip(host.matrices) do
@@ -82,7 +85,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
       given Arena = arena
       val scales = IArray(1f, -2f, 0.8f)
       val gateUp = ExpertFixture.quantized("gate_up", IArray(3, 512, 256), GgmlType.Q4_K, 7, arena)
-      for tpe <- RewrittenDown.Hosted do
+      for tpe <- DownRewrite.Hosted do
         val stored = ExpertFixture.quantized("down", IArray(3, 256, 256), tpe, 20 + tpe.id, arena)
         val set = DevExperts(0, gateUp, gateUp, stored, 1, fused = true, downScale = Some(scales))
         for e <- Seq(0, 1, 2) do
@@ -124,6 +127,19 @@ class PinnedExpertsSuite extends munit.FunSuite:
         assertEquals(rings.size, 1)
         for at <- Seq(0L, copied.slotBytes) do assert(same(card.asSlice(at, copied.slotBytes), expected))
       }
+    }
+  }
+
+  test("an expert sent through the ring brings every byte that comes in pieces from a copy") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      for ((kind, direct, filed), (_, _, copied)) <- kinds.zip(kinds) if direct do
+        copied.pin(data => arena.allocate(data.byteSize()).copyFrom(data))
+        val card = arena.allocate(filed.slotBytes)
+        val link = ExpertUploads.Link.direct((to, from) => MemorySegment.copy(from, 0L, card, to.address, from.byteSize()): Unit)
+        Using.resource(ExpertUploads(ExpertCache.PinnedBuffer(arena.allocate(_), _ => ()), link))(_.send(Seq(ExpertUploads.Item(filed, 1, DevPtr(0L)))))
+        for piece <- copied.pieces(1).get do
+          assert(same(card.asSlice(piece.at, piece.data.byteSize()), piece.data), clues(kind, piece.at))
     }
   }
 
@@ -300,7 +316,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
       try
         val card = driver.alloc(source.byteSize())
         val back = arena.allocate(source.byteSize())
-        Using.resource(driver.beside(0)) { stream =>
+        Using.resource(driver.copyStream(0)) { stream =>
           stream.upload(card, memory)
           stream.finish()
         }

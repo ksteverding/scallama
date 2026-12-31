@@ -16,7 +16,7 @@ class EncoderActivationSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val kernel = kernels.load("encoder.cu").kernel("encoder_activate_half")
         val elems = 32
@@ -38,7 +38,7 @@ class EncoderActivationSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val kernel = kernels.load("encoder.cu").kernel("encoder_activate_half")
         val elems = 8
@@ -62,7 +62,7 @@ class EncoderActivationSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val kernel = kernels.load("encoder.cu").kernel("encoder_activate_half")
         val elems = 8

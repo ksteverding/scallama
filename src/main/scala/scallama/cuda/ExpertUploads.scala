@@ -117,9 +117,9 @@ private[cuda] object ExpertUploads:
       * layers before are done when a layer's choices are here.
       */
     def beside(driver: Driver, rewriter: DownRewriter): Link = new Link:
-      private val made = AtomicReference(Option.empty[driver.Beside])
-      private def stream: driver.Beside = made.get().getOrElse {
-        val fresh = driver.beside(Slots)
+      private val made = AtomicReference(Option.empty[driver.CopyStream])
+      private def stream: driver.CopyStream = made.get().getOrElse {
+        val fresh = driver.copyStream(Slots)
         made.set(Some(fresh))
         fresh
       }

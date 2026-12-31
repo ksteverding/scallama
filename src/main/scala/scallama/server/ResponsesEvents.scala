@@ -4,7 +4,7 @@ import java.util.UUID
 import scallama.{CompletionResult, FinishReason, TokenLogProb}
 import scallama.ResponseMemory.chargePiece
 import scallama.server.OpenAiServer.nextId
-import scallama.tokenizer.{BoundedJson, Piece}
+import scallama.tokenizer.{BoundedJson, ResponseEvent}
 import scala.collection.mutable.ArrayBuffer
 
 /** The OpenAI Responses events and whole answers, built from the same pieces. */
@@ -40,11 +40,11 @@ private[server] object ResponsesEvents:
     private val items = ArrayBuffer.empty[ujson.Obj]
     private var open: Option[Open] = None
     private var started = false
-    private var ended: Option[Either[Refusal, ujson.Obj]] = None
+    private var ended: Option[Either[HttpError, ujson.Obj]] = None
     private var sequence = 0
 
     /** The whole answer once it has ended. */
-    def answer: Option[Either[Refusal, ujson.Obj]] = ended
+    def answer: Option[Either[HttpError, ujson.Obj]] = ended
 
     private def usage(result: CompletionResult): ujson.Obj = ujson.Obj(
       "input_tokens" -> result.promptTokens,
@@ -164,8 +164,8 @@ private[server] object ResponsesEvents:
       start(events)
       emit(events, "response.in_progress", "response" -> responseObject(Status.InProgress, None))
 
-    def piece(part: Piece, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = part match
-      case Piece.Reasoning(text) if text.nonEmpty =>
+    def piece(part: ResponseEvent, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit = part match
+      case ResponseEvent.Reasoning(text) if text.nonEmpty =>
         chargePiece(text)
         val current = open match
           case Some(r: OpenReasoning) => r
@@ -178,9 +178,9 @@ private[server] object ResponsesEvents:
         current.text ++= text
         emit(events, "response.reasoning_text.delta", "item_id" -> current.id, "output_index" -> current.index,
           "content_index" -> 0, "delta" -> text)
-      case Piece.Commentary(text) if text.nonEmpty => textPiece(text, Some("commentary"), events)
-      case Piece.Content(text) if text.nonEmpty    => textPiece(text, None, events)
-      case Piece.CallStart(name) =>
+      case ResponseEvent.Commentary(text) if text.nonEmpty => textPiece(text, Some("commentary"), events)
+      case ResponseEvent.Content(text) if text.nonEmpty    => textPiece(text, None, events)
+      case ResponseEvent.CallStart(name) =>
         closeOpen(events, incomplete = false)
         val tool = table.getOrElse(name, ResponsesTools.Tool.Function(name, None))
         val prefix = tool match
@@ -189,7 +189,7 @@ private[server] object ResponsesEvents:
         val call = OpenCall(items.length, nextId(prefix), nextId("call_"), tool)
         open = Some(call)
         openItem(call, events)
-      case Piece.Arguments(text) =>
+      case ResponseEvent.Arguments(text) =>
         if text.nonEmpty then chargePiece(text)
         open match
           case Some(call: OpenCall) =>
@@ -200,15 +200,15 @@ private[server] object ResponsesEvents:
                 emit(events, "response.function_call_arguments.delta", "item_id" -> call.id,
                   "output_index" -> call.index, "delta" -> text)
           case _ => ()
-      case Piece.CallEnd(valid) =>
+      case ResponseEvent.CallEnd(valid) =>
         open match
           case Some(call: OpenCall) if valid =>
             open = None
             closeCall(call, events)
           case _ => ()
-      case Piece.Calls(found) =>
+      case ResponseEvent.Calls(found) =>
         found.foreach { call =>
-          Seq(Piece.CallStart(call.name), Piece.Arguments(call.argumentsJson), Piece.CallEnd(true)).foreach(piece(_, events))
+          Seq(ResponseEvent.CallStart(call.name), ResponseEvent.Arguments(call.argumentsJson), ResponseEvent.CallEnd(true)).foreach(piece(_, events))
         }
       case _ => ()
 
@@ -228,7 +228,7 @@ private[server] object ResponsesEvents:
       terminal(events, s"response.${status.name}", body)
       ended = Some(Right(body))
 
-    def fail(refusal: Refusal, events: AnswerStream.Events): Unit =
+    def fail(refusal: HttpError, events: AnswerStream.Events): Unit =
       start(events)
       val body = responseObject(Status.Failed, None, "error" -> ujson.Obj("code" -> refusal.code, "message" -> refusal.message))
       terminal(events, "response.failed", body)

@@ -46,7 +46,7 @@ final class Qwen3Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue, toke
 
   val reading: Reading = Reading.InOrder
   def encoder(backend: Backend): ImageEncoder = Qwen3VisionEncoder(this, backend)
-  override def givesWay: Boolean = true
+  override def stagesWeights: Boolean = true
 
   /** Rounds both sides to the nearest multiple of a cell (a half goes to the even multiple),
     * then scales them into the limits on the number of cells while keeping the proportions.

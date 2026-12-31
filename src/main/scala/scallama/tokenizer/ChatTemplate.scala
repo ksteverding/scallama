@@ -8,7 +8,7 @@ import scala.annotation.unroll
 final case class Markers[A](open: A, close: A)
 
 /** Where the rows of a recording go among the tokens of a prompt. */
-enum SoundPlace:
+enum SoundPosition:
   case Between(markers: Markers[String])
 
   /** With nothing around them. */
@@ -52,6 +52,9 @@ trait ChatTemplate:
   /** The whole prompt as one string, for display. Tokenization uses the typed parts. */
   final def render(messages: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value] = Nil, stableHistory: Boolean = false): String =
     renderParts(messages, thinking, tools, stableHistory).text
+
+  /** The same format as a model with this tokenizer needs it. */
+  private[scallama] def writtenFor(tokenizer: Tokenizer): ChatTemplate = this
 
   /** Set the effort for this request in formats that encode it in the prompt. */
   def withEffort(effort: Option[ReasoningEffort]): ChatTemplate = this
@@ -164,7 +167,7 @@ trait ChatTemplate:
     *
     * @param withImages whether the model takes images too
     */
-  def sound(withImages: Boolean): Option[SoundPlace] = None
+  def sound(withImages: Boolean): Option[SoundPosition] = None
 
 /** How a model's chat format was found. */
 enum ChatFormat:
@@ -238,7 +241,7 @@ object ChatTemplate:
 
   private[tokenizer] def trimNewlines(s: String): String = s.dropWhile(_ == '\n').reverse.dropWhile(_ == '\n').reverse
 
-  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Instruct, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
+  export templates.{Flint, Gemma2, Gemma3, Gemma4, Gemma4Bare, Gemma4Family, Glm4, Granite4, Inkling2, Llama3, MuseGlimmer, NemoChonk, Qwen3, Qwen3Family, Qwen3Instruct, Qwen3Thinking, Qwen35, Qwen35Thinking, ReasonedChatMl, Turns}
   export templates.ReasonedChatMl.{Lfm2Moe, Lfm2MoeBare, Lfm3, Lfm3Audio, MiMo}
 
   /** Picks the template for a model, if its chat format is one that is known here. A family
@@ -275,8 +278,11 @@ object ChatTemplate:
       case "nemotron_h_moe" if Seq("</s>", "<|im_start|>", "<|im_end|>", "<think>", "</think>").forall(hasSpecialToken) =>
         Some(templates.Nemotron)
       case "inkling2_loop" => Some(templates.Inkling2())
-      case "qwen4exp" => Some(templates.Qwen4())
+      case "qwen4exp" =>
+        val flashNext = ownTemplate.filter(templates.Qwen35Format.recognizes).map(templates.Qwen35Format.of(_).copy(thinksUnasked = true))
+        flashNext.orElse(Some(templates.Qwen4()))
       case "flint"    => Some(templates.Flint)
+      case "deepseek2" if templates.Glm4.recognizes(hasSpecialToken, ownTemplate) => Some(templates.Glm4)
       case "qwen3" | "qwen3moe" | "qwen3vl" | "qwen35" | "qwen35moe" =>
         Some(ownTemplate.fold[ChatTemplate](Qwen3)(qwen(architecture, _)))
       case "clef" => Some(Qwen3)

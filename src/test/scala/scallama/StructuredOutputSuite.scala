@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar, Sampler, SamplingParams}
-import scallama.server.{Parsed, Refusal, RequestParser}
+import scallama.server.{Parsed, HttpError, RequestParser}
 import scallama.tokenizer.{ChatTemplate, Tokenizer, ToolChoice}
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import Fixtures.ok
@@ -88,7 +88,7 @@ class StructuredOutputSuite extends munit.FunSuite:
     val schema = ujson.read("""{"$ref":"#/$defs/Args","$defs":{"Args":{"type":"object","properties":{
       "city":{"type":"string"},"days":{"type":"integer"}},"required":["city"],"additionalProperties":false}}}""")
     val strict = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate", "strict" -> true, "parameters" -> schema))
-    def ask(native: StrictToolFormat, choice: ujson.Value): Either[Refusal, Parsed] =
+    def ask(native: StrictToolFormat, choice: ujson.Value): Either[HttpError, Parsed] =
       RequestParser("fixture", true, false, false, toolFormat = native).parse(ujson.Obj(
         "messages" -> ujson.Arr(question), "tools" -> ujson.Arr(strict), "tool_choice" -> choice).render().getBytes(UTF_8), chat = true)
     val named = ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> "locate"))

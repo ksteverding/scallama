@@ -45,7 +45,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
         } / count).toFloat
       }
     }
-    for weights <- mixer.shares do
+    for weights <- mixer.streamGates do
       val shares = new Array[Float](n * count)
       product(weights, streams, n, shares)
       loop(n * count)(i => into(i) = (2.0 * sigmoid(shares(i).toDouble / count)).toFloat)

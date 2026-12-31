@@ -91,11 +91,11 @@ class SpeculationSuite extends munit.FunSuite:
   test("the lines say what is the case and how to change it"):
     assertEquals(
       Messages.banner("gemma4:12b", "CUDA", 131072, asked = false, assisted = true),
-      "gemma4:12b on CUDA, context of up to 131072 positions, taken as the conversation grows. The model's assistant drafts ahead (--assistant off does without). /help lists the commands; an empty line or Ctrl-D ends.",
+      "gemma4:12b on CUDA, context of up to 131072 positions, taken as the conversation grows. The model's own drafter drafts ahead (--draft off does without). /help lists the commands; an empty line or Ctrl-D ends.",
     )
     assert(!Messages.banner("gemma4:12b", "CUDA", 131072, asked = false).contains("assistant"))
     val idle = Messages.assistantIdle("gemma4:12b", 4)
-    assert(idle.contains("up to 4 are served together") && idle.contains("--parallel 1 would use it") && !idle.contains("\n"), idle)
+    assert(idle.contains("with 4 slots") && idle.contains("--draft on") && idle.contains("--parallel 1") && !idle.contains("\n"), idle)
     assertEquals(
       Messages.draftHint("qwen3:14b", Some("qwen3:0.6b")),
       "A small model of the same family can draft ahead for qwen3:14b, but whether it makes it faster depends on the pair and the task and has not been measured for it; qwen3:0.6b is here and may do: --draft qwen3:0.6b.",

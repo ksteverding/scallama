@@ -70,7 +70,7 @@ private[tokenizer] object MistralToolStream:
     /** Finds the next opening marker in the remaining input, after any header has been consumed.
       * With token IDs only a sampled marker can interrupt a malformed call.
       */
-    def read(input: StringBuilder, openingAt: Int => Int): (Option[Cursor], Seq[Piece]) = state match
+    def read(input: StringBuilder, openingAt: Int => Int): (Option[Cursor], Seq[ResponseEvent]) = state match
       case list: ListBody =>
         val next = list.scan(input, list.at)
         if !next.done then (Some(copy(state = next)), Nil)
@@ -80,9 +80,9 @@ private[tokenizer] object MistralToolStream:
           BoundedJson.atDepth(depth)(next.decode(raw, multiple)) match
             case None => (None, unfinished(raw))
             case Some(calls) if streaming =>
-              val pieces = calls.flatMap(call => Seq(Piece.CallStart(call.name), Piece.Arguments(call.rawArguments.getOrElse(call.argumentsJson)), Piece.CallEnd(true)))
+              val pieces = calls.flatMap(call => Seq(ResponseEvent.CallStart(call.name), ResponseEvent.Arguments(call.rawArguments.getOrElse(call.argumentsJson)), ResponseEvent.CallEnd(true)))
               (None, pieces)
-            case Some(calls) => (None, Seq(Piece.Calls(calls)))
+            case Some(calls) => (None, Seq(ResponseEvent.Calls(calls)))
       case Header(limit, scanned, offered) =>
         // A delimiter can straddle the last cut. Only that overlap needs another look.
         val from = (scanned - Opening.length + 1).max(0)
@@ -105,8 +105,8 @@ private[tokenizer] object MistralToolStream:
           // A protocol may announce the function as soon as it sees CallStart.
           // Keep a nameless call as text, still tracking quotes in its object.
           val start =
-            if name.isBlank then Seq(Piece.Content(Opening + header + ArgumentsMarker))
-            else if streaming then Seq(Piece.CallStart(name)) else Nil
+            if name.isBlank then Seq(ResponseEvent.Content(Opening + header + ArgumentsMarker))
+            else if streaming then Seq(ResponseEvent.CallStart(name)) else Nil
           val (next, pieces) = copy(state = BeforeArgs(name, new StringBuilder), id = found).read(input, openingAt)
           (next, start ++ pieces)
         else if (following >= 0 && following <= limit) || input.length - limit >= Opening.length then
@@ -153,23 +153,23 @@ private[tokenizer] object MistralToolStream:
         if used > 0 then input.delete(0, used)
         if !name.isBlank then raw ++= text
         val fragments = fragment(name, text)
-        if next.depth == 0 && name.isBlank then (None, fragments :+ Piece.CallEnd(false))
+        if next.depth == 0 && name.isBlank then (None, fragments :+ ResponseEvent.CallEnd(false))
         else if next.depth == 0 then
           val rawText = raw.result()
           val decoded = BoundedJson.atDepth(depth)(BoundedJson.generated(rawText)).filter(_.objOpt.isDefined)
           val pieces =
-            if streaming then fragments :+ Piece.CallEnd(decoded.isDefined)
+            if streaming then fragments :+ ResponseEvent.CallEnd(decoded.isDefined)
             else decoded match
-              case Some(args) => fragments :+ Piece.Calls(Seq(ToolCall(name, args, id, id.map(_ => rawText))))
-              case None       => Seq(Piece.CallStart(name), Piece.Arguments(rawText), Piece.CallEnd(false))
+              case Some(args) => fragments :+ ResponseEvent.Calls(Seq(ToolCall(name, args, id, id.map(_ => rawText))))
+              case None       => Seq(ResponseEvent.CallStart(name), ResponseEvent.Arguments(rawText), ResponseEvent.CallEnd(false))
           (None, pieces)
         else if input.startsWith(Opening) then (None, fragments ++ unfinished(""))
         else if used > 0 then (Some(copy(state = Args(name, raw, next))), fragments)
         else (Some(this), Nil)
 
     /** The end of the message arrived inside the call. */
-    def unfinished(pending: String): Seq[Piece] = state match
-      case _: Header | _: ListBody => Seq(Piece.Content(Opening + pending), Piece.CallEnd(false))
+    def unfinished(pending: String): Seq[ResponseEvent] = state match
+      case _: Header | _: ListBody => Seq(ResponseEvent.Content(Opening + pending), ResponseEvent.CallEnd(false))
       case BeforeArgs(name, raw) =>
         broken(name, raw, pending)
       case BadArgs(name, raw) =>
@@ -177,16 +177,16 @@ private[tokenizer] object MistralToolStream:
       case Args(name, raw, _) =>
         broken(name, raw, pending)
 
-    private def fragment(name: String, text: String): Seq[Piece] =
+    private def fragment(name: String, text: String): Seq[ResponseEvent] =
       if text.isEmpty then Nil
-      else if name.isBlank then Seq(Piece.Content(text))
-      else if streaming then Seq(Piece.Arguments(text)) else Nil
+      else if name.isBlank then Seq(ResponseEvent.Content(text))
+      else if streaming then Seq(ResponseEvent.Arguments(text)) else Nil
 
-    private def broken(name: String, raw: StringBuilder, pending: String): Seq[Piece] =
-      if streaming || name.isBlank then fragment(name, pending) :+ Piece.CallEnd(false)
+    private def broken(name: String, raw: StringBuilder, pending: String): Seq[ResponseEvent] =
+      if streaming || name.isBlank then fragment(name, pending) :+ ResponseEvent.CallEnd(false)
       else
         val text = raw.result() + pending
-        Seq(Piece.CallStart(name)) ++ Option.when(text.nonEmpty)(Piece.Arguments(text)) :+ Piece.CallEnd(false)
+        Seq(ResponseEvent.CallStart(name)) ++ Option.when(text.nonEmpty)(ResponseEvent.Arguments(text)) :+ ResponseEvent.CallEnd(false)
 
   // Strict Mistral names are ASCII and have at most `MaxStrictNameLength` characters. An ordinary
   // tool can have a longer declared name.
@@ -202,7 +202,7 @@ private[tokenizer] object MistralToolStream:
     @tailrec def loop(calls: Vector[ToolCall]): Seq[ToolCall] =
       val (_, pieces) = begin(streaming = false, BoundedJson.depth, names, format).read(input, from => input.indexOf(Opening, from))
       pieces match
-        case Seq(Piece.Calls(found)) =>
+        case Seq(ResponseEvent.Calls(found)) =>
           input.delete(0, input.segmentLength(_.isWhitespace, 0))
           if input.isEmpty then calls ++ found
           else if !format.list && input.startsWith(Opening) then

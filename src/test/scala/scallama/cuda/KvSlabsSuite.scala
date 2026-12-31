@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.{Engine, EngineOptions}
-import scallama.backend.{EncoderLayout, ExpertLoad, Footprint, KvCacheType, KvPages, KvWanted, MemoryUse, PageAllocation}
+import scallama.backend.{EncoderLayout, ExpertLoad, Footprint, KvCacheType, KvPages, KvFormatNeeds, MemoryUse, PageAllocation}
 
 class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
   private class RefusesFirstFree extends Blocks():
@@ -246,7 +246,7 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
     val bytes = 2 * 64 * 48 * KvCacheType.q8RowBytes(512)
     val native = Footprint(Nil, fourGiB - 48 * mib, Seq(Footprint.Cached(bytes / 128, Int.MaxValue)), 65)
     val packed = native.copy(layers = Seq(Footprint.Cached(bytes / 256, Int.MaxValue)))
-    val plain = KvWanted(65, 3, native, packed, Set(128), None)
+    val plain = KvFormatNeeds(65, 3, native, packed, Set(128), None)
     val shared = plain.copy(native = native.withSharing(true), packed = packed.withSharing(true))
     assertEquals(Fits.choice(Some(plain), KvCacheType.Auto, arena).format, KvCacheType.Native)
     assertEquals(Fits.choice(Some(shared), KvCacheType.Auto, arena).format, KvCacheType.Q8)
@@ -256,7 +256,7 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
     val positions = 4096
     def needs(row: Long) =
       Footprint(Seq(40 * mib + 256), 0, Seq(Footprint.Cached(row, positions)), positions).withSharing(true)
-    val wanted = KvWanted(positions, 1, needs(2048), needs(KvCacheType.q8RowBytes(1024)), Set(128), None)
+    val wanted = KvFormatNeeds(positions, 1, needs(2048), needs(KvCacheType.q8RowBytes(1024)), Set(128), None)
     def format(free: Long) =
       val arena = DeviceMemory(Blocks(free))
       try Fits.choice(Some(wanted), KvCacheType.Auto, arena).format

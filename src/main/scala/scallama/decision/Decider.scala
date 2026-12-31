@@ -1,7 +1,7 @@
 package scallama.decision
 
 import scallama.{Preparation, Rejection}
-import scallama.model.{Asked, DecisionHead, DecisionKind, Offered, Stretch, Transformer}
+import scallama.model.{Asked, DecisionHead, DecisionKind, Offered, WordRange, Transformer}
 import scallama.tokenizer.{PromptText, PyJson, Tokenizer}
 import PromptText.*
 import scala.util.matching.Regex
@@ -86,7 +86,7 @@ object Decider:
         val start = tokenizer.encode(opening)
         val tokens = start ++ tokenizer.encode(rest)
         val ends = tokens.indices.filter(tokens(_) == optionEnd)
-        Either.cond(ends.length == question.options.length, Ask(tokens, Reading.Markers(ends), start.length),
+        Either.cond(ends.length == question.options.length, Ask(tokens, ScoreSource.Markers(ends), start.length),
           Rejection.InvalidInput(s"questions.${question.id}: the options cannot be told apart in the prompt"))
       }
     }
@@ -156,7 +156,7 @@ object Decider:
       yield
         val tokens = tokenizer.encode(rendered)
         // Where the state ends, tokens may join differently with what follows.
-        Ask(tokens, Reading.Labels(called.take(question.options.length).map(_(1))), tokenizer.encode(opening).zip(tokens).takeWhile(_ == _).length)
+        Ask(tokens, ScoreSource.Labels(called.take(question.options.length).map(_(1))), tokenizer.encode(opening).zip(tokens).takeWhile(_ == _).length)
 
   private val MostLabels = 255
 
@@ -373,7 +373,7 @@ object Decider:
           case QuestionKind.Choice => 0
           case QuestionKind.Score  => 1
           case QuestionKind.Noul   => 2
-        Either.cond(tokens.length <= most && stands.length == n, Ask(tokens, Reading.Scored(stands, kind), 0),
+        Either.cond(tokens.length <= most && stands.length == n, Ask(tokens, ScoreSource.Scored(stands, kind), 0),
           Rejection.InvalidInput(s"questions.${question.id}: the options do not fit in the context"))
       }
     }
@@ -461,7 +461,7 @@ object Decider:
               case Piece.Option(text)   => tokenizer.encode(text, parseSpecial = false)
             }
             val starts  = encoded.scanLeft(0)(_ + _.length)
-            val placed  = pieces.lazyZip(starts).lazyZip(encoded).map((piece, start, tokens) => (piece, Stretch(start, start + tokens.length)))
+            val placed  = pieces.lazyZip(starts).lazyZip(encoded).map((piece, start, tokens) => (piece, WordRange(start, start + tokens.length)))
             val asked   = placed.collect { case (Piece.Words(_, kind), words) => Asked(kind, words) }
             // An option belongs to the question whose words came last before it.
             val owners = request.questions.zipWithIndex.flatMap((q, i) => Seq.fill(q.options.size)(i))
@@ -472,7 +472,7 @@ object Decider:
               (asked ++ offered).forall { case Asked(_, w) => w.end > w.start; case Offered(_, w) => w.end > w.start },
               request.questions.zip(offsets).map { (question, first) =>
                 val order = shown(question).zipWithIndex.map((o, i) => o.key -> (first + i)).toMap
-                Ask(tokens, Reading.Joint(asked, offered, question.options.map(o => order(o.key))), 0)
+                Ask(tokens, ScoreSource.Joint(asked, offered, question.options.map(o => order(o.key))), 0)
               },
               Rejection.InvalidInput("the instructions and the options of a question must not be empty"),
             )

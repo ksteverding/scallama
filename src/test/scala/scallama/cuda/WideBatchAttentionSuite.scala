@@ -103,10 +103,10 @@ class WideBatchAttentionSuite extends munit.FunSuite:
 
       for cap <- Seq(None, Some(50f)) do
         val memory = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, scoreCap = cap)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, scoreCap = cap)
         try
           val caches = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = true)
-          val store = Remembered(Kept(None), "wide-batch16-test")
+          val store = MeasureStore(FileStore(None), "wide-batch16-test")
           def put(xs: Array[Float]) = { val p = memory.alloc(xs.length * 4L); driver.upload(p, xs, xs.length); CudaBackend.DevBuf(p) }
           val sinksPtr = put(sinksArr).ptr
 
@@ -211,10 +211,10 @@ class WideBatchAttentionSuite extends munit.FunSuite:
 
       for cap <- Seq(None, Some(50f)) do
         val memory = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, scoreCap = cap)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, scoreCap = cap)
         try
           val caches = CacheStorage(driver, memory, kernels, exact = false, q8 = true, direct = true)
-          val store = Remembered(Kept(None), "wide-q8k-test")
+          val store = MeasureStore(FileStore(None), "wide-q8k-test")
           def put(xs: Array[Float]) = { val p = memory.alloc(xs.length * 4L); driver.upload(p, xs, xs.length); CudaBackend.DevBuf(p) }
           val sinksPtr = put(sinksArr).ptr
           val routes = Seq(WideBatch.Route.Q8K)
@@ -365,7 +365,7 @@ class WideBatchAttentionSuite extends munit.FunSuite:
       val expectedPrompt = cpuReference(qArr, kArr, vArr, promptSpan, heads, kvHeads, dim, Int.MaxValue, None, None, q8 = format == KvCacheType.Q8)
       val expectedDecode = cpuReference(qArr.take(heads * dim), kArr, vArr, decodeSpan, heads, kvHeads, dim, Int.MaxValue, None, None, q8 = format == KvCacheType.Q8)
       import scallama.withValue
-      Using.resource(CudaBackend.trialStore.withValue(Kept(None))(CudaBackend(kvCacheType = format))) { gpu =>
+      Using.resource(CudaBackend.trialStore.withValue(FileStore(None))(CudaBackend(kvCacheType = format))) { gpu =>
         val shape = Heads(heads, kvHeads, dim, Int.MaxValue)
         gpu.calibrateAttention(Seq(shape), positions, 1024)
         val cache = gpu.kvCache(KvLayout.dense(positions, Seq(width)))
@@ -408,7 +408,7 @@ class WideBatchAttentionSuite extends munit.FunSuite:
       for format <- Seq(KvCacheType.Q8, KvCacheType.Native) do
         val q8      = format == KvCacheType.Q8
         val memory  = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
         try
           val caches   = CacheStorage(driver, memory, kernels, exact = false, q8 = q8, direct = true)
           val layout   = KvLayout.dense(positions, Seq(width))
@@ -438,7 +438,7 @@ class WideBatchAttentionSuite extends munit.FunSuite:
           for (window, sunk, spreads) <- Seq((Int.MaxValue, false, Seq(0f, 1f, 3f, 8f)), (20000, true, Seq(3f))) do
             val shape = Heads(heads, kvHeads, dim, window)
             val runs = routes.map { written =>
-              val store = Remembered(Kept(None), s"long $format$written")
+              val store = MeasureStore(FileStore(None), s"long $format$written")
               store(AttentionPlan.key(shape, reach, n)) = s"$n:$reach:kernel$written"
               val attention = Attention(driver, memory, kernels, exact = false, blas = None, fewRows = 9, remembered = Some(store), q8 = q8)
               attention.calibrate(Seq(shape), positions, n)

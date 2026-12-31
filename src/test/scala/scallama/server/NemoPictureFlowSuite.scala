@@ -62,7 +62,7 @@ class NemoPictureFlowSuite extends munit.FunSuite:
     val part = ujson.Obj("type" -> "image_url", "image_url" -> "data:image/png;base64,?")
     for role <- Seq("user", "tool") do
       val refused = reader.parse(body(message(role, ujson.Arr(text("See"), part))), chat = true)
-      assertEquals(refused.left.toOption, Some(Refusal.invalid("messages[0].content[1]: nemo cannot be given images or video")))
+      assertEquals(refused.left.toOption, Some(HttpError.invalid("messages[0].content[1]: nemo cannot be given images or video")))
 
   test("without the projector file a Chat image is refused with the option that names it"):
     val parts = UnknownParts("nemo", missing = true)
@@ -70,7 +70,7 @@ class NemoPictureFlowSuite extends munit.FunSuite:
     val reader = RequestParser("nemo", encoder.supportsTools, encoder.supportsImages, encoder.supportsAudio, unknown = parts)
     val part = ujson.Obj("type" -> "image_url", "image_url" -> "data:image/png;base64,?")
     val refused = reader.parse(body(message("user", ujson.Arr(part))), chat = true)
-    assertEquals(refused.left.toOption, Some(Refusal.invalid("messages[0].content[0]: nemo cannot be given images: " +
+    assertEquals(refused.left.toOption, Some(HttpError.invalid("messages[0].content[0]: nemo cannot be given images: " +
       "its image encoder is a separate file that was not loaded. Name it with --projector FILE.")))
 
   test("a Pixtral projector enables pictures but a video is still refused before decoding"):

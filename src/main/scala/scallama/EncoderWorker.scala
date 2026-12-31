@@ -3,7 +3,7 @@ package scallama
 import java.util.concurrent.{BlockingQueue, CompletableFuture}
 import scala.collection.mutable
 import scala.util.control.NonFatal
-import scallama.backend.{Backend, CpuBackend, Preparing}
+import scallama.backend.{Backend, CpuBackend, StartProgress}
 import scallama.cuda.{CudaDevices, CudaError}
 import scallama.gguf.GgufFile
 import scallama.model.{ModelConfig, TextEncoder}
@@ -20,9 +20,9 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
 
   private def prepare(encoder: TextEncoder): Unit =
     val report = options.preparing
-    optional("product trials")(report.during(Preparing.Step.Trials)(encoder.calibrate(options.measuring)))
+    optional("product trials")(report.during(StartProgress.Step.Trials)(encoder.calibrate(options.measuring)))
     val limit = context.min(16)
-    optional("warm-up")(report.during(Preparing.Step.EncoderWarmup, Some(config.layers.toLong)) {
+    optional("warm-up")(report.during(StartProgress.Step.EncoderWarmup, Some(config.layers.toLong)) {
       val ids = EmbeddingRequests.tokens(tokenizer, Seq("The red book was on the bench by the lake when we left."), limit, limit, truncate = true)
       ids.foreach(texts => encoder.warmup(texts.head, report))
     })
@@ -37,7 +37,7 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
 
   def serve(backend: Backend, inbox: BlockingQueue[Command], release: () => Unit, onUnavailable: () => Unit)(
       ready: (EncoderService, Seq[String]) => Unit): Unit = Using.Manager { use =>
-    val first = options.preparing.during(Preparing.Step.Weights)(TextEncoder(backend, file, config))
+    val first = options.preparing.during(StartProgress.Step.Weights)(TextEncoder(backend, file, config))
     val service = EncoderService(first, () => TextEncoder.processor(use(CpuBackend()), file, config), context, release, onUnavailable,
       stable = options.stableBatching)
     try prepare(first)
@@ -45,7 +45,7 @@ private final class EncoderWorker(file: GgufFile, config: ModelConfig, tokenizer
     val lines = description(service)
     ready(service, service.name +: lines)
     val wake = () => {
-      inbox.offer(Command.Aside(() => CudaError.faultOf(backend).foreach(service.retire), new CompletableFuture()))
+      inbox.offer(Command.BetweenPasses(() => CudaError.faultOf(backend).foreach(service.retire), new CompletableFuture()))
       ()
     }
     CudaError.waking(backend, wake)(run(inbox, options.parallel, service.embed, onUnavailable))
@@ -119,7 +119,7 @@ private object EncoderWorker:
 
     def failQueries(error: Throwable): Unit =
       inFlight.foreach {
-        case Command.Aside(_, reply) => reply.completeExceptionally(error): Unit
+        case Command.BetweenPasses(_, reply) => reply.completeExceptionally(error): Unit
         case _ => ()
       }
 
@@ -142,7 +142,7 @@ private object EncoderWorker:
             deliver(active, embed)
           }
           finally active.foreach(_.releaseEmbedding())
-        case command @ Command.Aside(work, reply) =>
+        case command @ Command.BetweenPasses(work, reply) =>
           queue.guarded(Seq(command)) {
             work()
             reply.complete(Right(())): Unit

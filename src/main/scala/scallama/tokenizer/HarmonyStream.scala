@@ -84,32 +84,32 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
         read(before, after.stripSuffix(" ") + " json")
       case _ => State.Ignore
 
-  private def endCall(terminator: Option[String]): Seq[Piece] = state match
+  private def endCall(terminator: Option[String]): Seq[ResponseEvent] = state match
     case State.Function(name, code, channel) =>
       if terminator.contains(End) && channel == "analysis" then
-        Option.when(held.nonEmpty)(Piece.Reasoning(held.result())).toSeq
+        Option.when(held.nonEmpty)(ResponseEvent.Reasoning(held.result())).toSeq
       else
         val call = terminator.contains(Call)
         val arguments = if !call then None
           else if code then Some(ujson.Obj("code" -> held.result()))
           else BoundedJson.read(held.result(), depth).toOption.filter(_.objOpt.isDefined)
         arguments match
-          case Some(args) => Seq(Piece.Calls(Seq(ToolCall(name, args))))
+          case Some(args) => Seq(ResponseEvent.Calls(Seq(ToolCall(name, args))))
           // The model closed the call, but its arguments are not a JSON object: the client sees them as written.
-          case None if call => Seq(Piece.CallStart(name), Piece.Arguments(held.result()), Piece.CallEnd(false))
-          case None => Seq(Piece.CallEnd(false))
+          case None if call => Seq(ResponseEvent.CallStart(name), ResponseEvent.Arguments(held.result()), ResponseEvent.CallEnd(false))
+          case None => Seq(ResponseEvent.CallEnd(false))
     case _ => Nil
 
-  protected def ordinary(text: String): Seq[Piece] = state match
-    case State.Final => Seq(Piece.Content(text))
-    case State.Analysis => Seq(Piece.Reasoning(text))
-    case State.Commentary => Seq(Piece.Commentary(text))
+  protected def ordinary(text: String): Seq[ResponseEvent] = state match
+    case State.Final => Seq(ResponseEvent.Content(text))
+    case State.Analysis => Seq(ResponseEvent.Reasoning(text))
+    case State.Commentary => Seq(ResponseEvent.Commentary(text))
     case State.Header(_) | State.Function(_, _, _) =>
       held ++= text
       Nil
     case _ => Nil
 
-  protected def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[ResponseEvent] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (Call | Return | End | EndText)) =>
@@ -137,8 +137,8 @@ private[tokenizer] final class HarmonyStream(syntax: HarmonyTools, tools: Seq[uj
           Nil
         case _ => ordinary(text)
 
-  def finish(stop: Option[Int]): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
+  def finish(stop: Option[Int]): Seq[ResponseEvent] =
+    val pieces = Vector.newBuilder[ResponseEvent]
     fragments.flush(text => { pieces ++= ordinary(text); () })
     pieces ++= endCall(stop.flatMap(controls.get))
     state = State.Finished

@@ -19,7 +19,7 @@ private[scallama] final class ServingBudget(heap: ServingHeap = ServingHeap.live
   final class Reservation private[ServingBudget] (private val kind: Kind):
     claims.updateAndGet(_.updated(this, 0L)): Unit
 
-    def reserve(bytes: Long)(refused: Long => Refusal): Either[Refusal, Unit] = change(bytes, collect = true).left.map(refused)
+    def reserve(bytes: Long)(refused: Long => HttpError): Either[HttpError, Unit] = change(bytes, collect = true).left.map(refused)
 
     /** A worker may grow a generated result between passes. It does not wait on an HTTP
       * owner and does not request garbage collection. A release at the same time

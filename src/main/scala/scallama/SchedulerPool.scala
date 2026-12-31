@@ -168,7 +168,7 @@ private trait SchedulerPool:
     */
   protected def tooLong(command: Command): Option[Rejection] =
     val most = Math.min(options.contextSize.toLong, reach).toInt
-    Option.when(pool.isDefined && !goesOn && command.inputs.length > most)(Rejection.ContextOverflow(command.inputs.length, most))
+    Option.when(pool.isDefined && !beyondContext && command.inputs.length > most)(Rejection.ContextOverflow(command.inputs.length, most))
 
   /** Whether nobody enters now. For as long as the pool's patience lasts, a paused request
     * lets others in: they take some of the memory it waits for, and short-lived requests are

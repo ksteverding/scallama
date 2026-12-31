@@ -2,14 +2,14 @@ package scallama.video
 
 import scallama.{MediaLimits, Preparation}
 import scallama.audio.{AudioInput, Lfm3Audio, PreparedAudio}
-import scallama.tokenizer.Stretch
+import scallama.tokenizer.Segment
 import scallama.vision.{Image, ImageInput, Lfm3Vision, PreparedImage, Size, VideoReading}
 import java.math.{BigDecimal, RoundingMode}
 import java.nio.file.Path
 import java.util.Locale
 
 /** A piece of a video among the inputs of a model, in the order they are given. */
-enum Shown:
+enum VideoPiece:
   case Words(text: String)
 
   /** A frame, or two that the encoder takes as one image. */
@@ -44,7 +44,7 @@ object Video:
     * frames spread over its whole length. With `part`, only that segment of the video is
     * shown, and the times written with it are those of the whole video.
     */
-  def read(content: Array[Byte], eyes: ImageInput, ears: Option[AudioInput], room: Int, part: Option[Stretch] = None, frameBudget: Long = MediaLimits.VideoFrameBytes): Either[String, Seq[Shown]] =
+  def read(content: Array[Byte], eyes: ImageInput, ears: Option[AudioInput], room: Int, part: Option[Segment] = None, frameBudget: Long = MediaLimits.VideoFrameBytes): Either[String, Seq[VideoPiece]] =
     Ffmpeg.withFile(content) { file =>
       Ffmpeg.probe(file).flatMap { whole =>
         val seen = Seen(file, within(whole, part), part, scallama.digest(content))
@@ -68,7 +68,7 @@ object Video:
     * The exact seek and duration determine what FFmpeg yields at the end, even for two
     * segments that round to the same frame count.
     */
-  private final case class Seen(file: Path, info: VideoInfo, part: Option[Stretch], digest: String):
+  private final case class Seen(file: Path, info: VideoInfo, part: Option[Segment], digest: String):
     /** When the first frame is shown, counted from the beginning of the whole video. */
     def from: Double = part.fold(0.0)(_.from)
 
@@ -76,7 +76,7 @@ object Video:
     def named(what: String): String = s"$digest@$excerpt$what"
 
   /** The video's info for the segment `part` alone. */
-  private def within(whole: VideoInfo, part: Option[Stretch]): VideoInfo = part.fold(whole) { p =>
+  private def within(whole: VideoInfo, part: Option[Segment]): VideoInfo = part.fold(whole) { p =>
     val seconds = Math.max(0.0, Math.min(p.seconds, whole.seconds - p.from))
     whole.copy(frames = Math.max(1, Math.rint(seconds * whole.rate).toInt), start = whole.start + p.from)
   }
@@ -89,7 +89,7 @@ object Video:
     * shown with its frames at their usual size and rate within `room` positions. There are
     * as few segments as that takes, all of the same length.
     */
-  def parts(content: Array[Byte], eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Stretch]] =
+  def parts(content: Array[Byte], eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Segment]] =
     Ffmpeg.withFile(content) { file =>
       for
         info <- Ffmpeg.probe(file)
@@ -103,12 +103,12 @@ object Video:
   /** The segments of a video whose probe is `info`. It refuses a duration that is not
     * finite, or a request that would take more parts than the limit allows.
     */
-  private[scallama] def parts(info: VideoInfo, eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Stretch]] =
+  private[scallama] def parts(info: VideoInfo, eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Segment]] =
     if !info.seconds.isFinite then Left("the video's duration is not a finite number of seconds")
     else if info.seconds < 0 then Left("the video's duration is negative")
     else stretches(info, eyes, ears, room)
 
-  private def stretches(info: VideoInfo, eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Stretch]] =
+  private def stretches(info: VideoInfo, eyes: ImageInput, ears: Option[AudioInput], room: Int): Either[String, Seq[Segment]] =
     val heard = hearing(eyes, ears)
     /** Positions a segment of `seconds` takes. */
     def needed(seconds: Int): Double =
@@ -125,7 +125,7 @@ object Video:
       Left(s"the video is ${info.seconds} seconds long and would be looked at in ${wanted.toLong} parts, more than the limit of $maximum parts")
     else
       val count = Math.max(1, wanted.toInt)
-      Right((0 until count).map(i => Stretch(i * info.seconds / count, info.seconds / count)))
+      Right((0 until count).map(i => Segment(i * info.seconds / count, info.seconds / count)))
 
   /** `size` as a whole number of the cells an image is cut into. */
   private def wholeCells(size: Size, eyes: ImageInput): Size =
@@ -158,7 +158,7 @@ object Video:
   /** Frames at a steady rate, each a separate image. After the first frame, and then
     * whenever `StampEvery` seconds have passed, the time follows in minutes and seconds.
     */
-  private def stills(seen: Seen, eyes: ImageInput, room: Int, frameBudget: Long): Either[String, Seq[Shown]] =
+  private def stills(seen: Seen, eyes: ImageInput, room: Int, frameBudget: Long): Either[String, Seq[VideoPiece]] =
     import seen.info
     // Frames are made smaller before there are fewer of them: as many per second as fit at
     // the smallest size, and no more than the models are used to. The rate is lowered again
@@ -177,12 +177,12 @@ object Video:
       val byBytes = Math.max(1L, cap / (size.area * 3) - 1L).toDouble / info.seconds
       val rate    = Math.min(StillsPerSecond, Math.min(byRoom, byBytes))
       frames(seen, size, kept, None, rate, frameBudget).map { frames =>
-        Shown.Words("Video:") +: frames.zipWithIndex.flatMap { (frame, i) =>
+        VideoPiece.Words("Video:") +: frames.zipWithIndex.flatMap { (frame, i) =>
           val seconds = seen.from + i / rate
           val stamped = i == 0 || Math.floor(seconds / StampEvery) > Math.floor((seen.from + (i - 1) / rate) / StampEvery)
           // Written with a point whatever the language of the machine.
-          val stamp = Option.when(stamped)(Shown.Words("[%dm%.2fs]".formatLocal(Locale.ROOT, (seconds / 60).toInt, seconds - (seconds / 60).toInt * 60)))
-          Shown.Picture(eyes.prepared(frame, seen.named(s"/$rate/$most+$i"), most)) +: stamp.toSeq
+          val stamp = Option.when(stamped)(VideoPiece.Words("[%dm%.2fs]".formatLocal(Locale.ROOT, (seconds / 60).toInt, seconds - (seconds / 60).toInt * 60)))
+          VideoPiece.Picture(eyes.prepared(frame, seen.named(s"/$rate/$most+$i"), most)) +: stamp.toSeq
         }
       }
 
@@ -230,7 +230,7 @@ object Video:
   /** Frames in pairs. Each pair has the time between its two frames in front of it, and
     * behind it the sound up to the next pair for a model that hears.
     */
-  private def pairs(seen: Seen, eyes: ImageInput, ears: Option[AudioInput], most: Int, room: Int, frameBudget: Long): Either[String, Seq[Shown]] =
+  private def pairs(seen: Seen, eyes: ImageInput, ears: Option[AudioInput], most: Int, room: Int, frameBudget: Long): Either[String, Seq[VideoPiece]] =
     import seen.{file, info}
     val sound = ears match
       case Some(ear) => soundtrack(file, info, ear, seen.digest, seen.part)
@@ -255,14 +255,14 @@ object Video:
         val pictures = frames.grouped(2).toIndexedSeq.zipWithIndex.map { (pair, g) =>
           val at = 2 * g
           val key = seen.named(s"/$size/${numbers.length}+${numbers(at)},${numbers.lift(at + 1).getOrElse(-1)}")
-          Shown.Picture(eyes.paired(pair.head, pair.lift(1), key))
+          VideoPiece.Picture(eyes.paired(pair.head, pair.lift(1), key))
         }
         // A pair's time is midway between its frames; a last frame alone has its own.
         val times = pictures.indices.map(g => seen.from + (numbers(2 * g) + numbers(Math.min(2 * g + 1, numbers.length - 1))) / info.rate / 2)
         val heard = sound.map(audio => soundRows(numbers, info.rate, audio.samples.length, ears.fold(1)(_.rate), ears.fold(1)(_.rowSamples), audio.rows))
         pictures.indices.flatMap { g =>
-          val rows = for audio <- sound; (first, count) <- heard.map(_(g)) if count > 0 yield Shown.Sound(audio, first, count)
-          Seq(Shown.Words(stamp(times(g))), pictures(g)) ++ rows
+          val rows = for audio <- sound; (first, count) <- heard.map(_(g)) if count > 0 yield VideoPiece.Sound(audio, first, count)
+          Seq(VideoPiece.Words(stamp(times(g))), pictures(g)) ++ rows
         }
       }
     }
@@ -270,10 +270,10 @@ object Video:
   /** The sound of the segment of the file that the frames span, as one recording; none if
     * the file has no sound.
     */
-  private[scallama] def soundtrack(file: Path, info: VideoInfo, ears: AudioInput, digest: String, part: Option[Stretch] = None, budget: Long = MediaLimits.AudioSamples): Either[String, Option[PreparedAudio]] =
+  private[scallama] def soundtrack(file: Path, info: VideoInfo, ears: AudioInput, digest: String, part: Option[Segment] = None, budget: Long = MediaLimits.AudioSamples): Either[String, Option[PreparedAudio]] =
     // An input seek adds the container's start time itself. So the segment is named by its
     // offset in the file, as the frames of a part are, not by the stream's start time.
-    val stretch = part.getOrElse(Stretch(0.0, info.seconds))
+    val stretch = part.getOrElse(Segment(0.0, info.seconds))
     Ffmpeg.sound(file, ears.rate, Some(stretch), Preparation.soundLimit(budget)) match
       case Right(all) =>
         Right(Option.when(all.length >= ears.shortest)(PreparedAudio(all, ears.rows(all.length), s"$digest+audio/${ears.rate}@${stretch.from}+${stretch.seconds}")))

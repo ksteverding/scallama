@@ -1,13 +1,18 @@
 package scallama.model
 
-import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting}
+import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting, RouterBiasSpace}
 import scallama.gguf.{GgufFile, MetaReader, MetaValue}
 
 /** Feed-forward widths by layer. A zero in both arrays leaves the layer with only its mixer.
   * Routed experts read and write rows of `latent` values. The shared expert works at the
   * model's full width.
   */
-final case class NemoConfig(dense: IArray[Int], routed: IArray[Int], latent: Int)
+final case class NemoConfig(dense: IArray[Int], routed: IArray[Int], latent: Int):
+  /** The card can rewrite a down matrix. It must read each up matrix as stored. */
+  private[scallama] def checkCudaExperts(file: GgufFile): Unit =
+    for l <- routed.indices if routed(l) > 0 do
+      val up = file.tensor(s"blk.$l.ffn_up_exps.weight")
+      require(DeviceNeeds.nativeFormats(up.tpe), s"No CUDA product for $up. Use --backend cpu.")
 
 object NemoConfig:
   // Each hyper-connection reads, mixes and writes the three residual streams.
@@ -96,7 +101,12 @@ object NemoConfig:
     expect("ssm.state_size", keyWidth)
     expect("ssm.inner_size", valueWidth * groups)
     expect("ssm.conv_kernel", taps)
-    val minimum = fixed("ssm.decay_min", 0.0, allowMissing = true)
+    val minimum = g.metadata.get(key("ssm.decay_min")) match
+      case Some(MetaValue.Real(value)) =>
+        require(value == 0.0 || value == -20.0, s"${key("ssm.decay_min")} is $value, expected 0.0 or -20.0")
+        value.toFloat
+      case None => 0f
+      case Some(other) => throw IllegalArgumentException(s"${key("ssm.decay_min")} is $other, expected 0.0 or -20.0")
     val delta = DeltaShape(groups, groups, keyWidth, taps, updates = 3, valueWidth = Some(valueWidth), decayMin = minimum)
 
     val heads = positive("attention.head_count")
@@ -117,20 +127,30 @@ object NemoConfig:
     require(routed.forall(_ >= 0), "nemochonk.expert_feed_forward_length has a negative width")
     require(dense.indices.forall(l => dense(l) == 0 || routed(l) == 0),
       "nemochonk.feed_forward_length and expert_feed_forward_length cannot both be positive in one layer")
+    val latent = positive("moe_latent_size")
+    val experts = ExpertShape(positive("expert_count"), positive("expert_used_count"), routed.max)
     for l <- 0 until layers do
       def present(name: String) = g.tensors.contains(s"blk.$l.$name.weight")
       require(present("ffn_norm") == (dense(l) > 0 || routed(l) > 0) &&
         present("ffn_up") == (dense(l) > 0) && present("ffn_up_exps") == (routed(l) > 0),
         s"blk.$l feed-forward tensors disagree with the configured widths")
-    val latent = positive("moe_latent_size")
-    val experts = ExpertShape(positive("expert_count"), positive("expert_used_count"), routed.max)
+      if routed(l) > 0 then
+        def matrix(name: String, rows: Int, cols: Int): Unit =
+          val tensor = s"blk.$l.ffn_${name}_exps.weight"
+          check(tensor, experts.count, rows, cols)
+          require(experts.count.toLong * rows <= Int.MaxValue, s"${g.tensor(tensor)} has too many expert rows")
+        matrix("up", routed(l), latent)
+        matrix("down", latent, routed(l))
+        check(s"blk.$l.exp_probs_b.bias", experts.count)
     expect("expert_shared_count", 1)
     expect("expert_gating_func", ExpertGating.Sigmoid.code)
     require(optional[Int]("expert_group_count").forall(n => n == 0 || n == 1), "NemoChonk grouped expert selection is unsupported")
     val space = required[String]("router_bias_space")
-    require(space == "score", s"nemochonk.router_bias_space must be score, got $space")
+    val biasSpace = RouterBiasSpace.parse(space).getOrElse(
+      throw IllegalArgumentException(s"${key("router_bias_space")} is $space, expected score or logit"))
     require(required[Boolean]("expert_weights_norm"), "nemochonk.expert_weights_norm must be true")
-    val routing = ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = fixed("expert_weights_scale", 3.16))
+    val routing = ExpertRouting(ExpertGating.Sigmoid, normalize = true,
+      scale = fixed("expert_weights_scale", 3.16), biasSpace = biasSpace)
 
     ModelConfig(
       architecture = arch,

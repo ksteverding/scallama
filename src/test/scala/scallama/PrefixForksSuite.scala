@@ -2,7 +2,7 @@ package scallama
 
 import scallama.backend.{CpuBackend, KvLayout}
 import scallama.cuda.CudaError
-import scallama.model.{Input, LensReading, LensTap, Pooling, RecurrentFixture, Transformer}
+import scallama.model.{Input, LensPlan, LensReading, LensTap, Pooling, RecurrentFixture, Transformer}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
@@ -163,7 +163,7 @@ class PrefixForksSuite extends munit.FunSuite with RecurrentServing:
         private var read = 0
         override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
           read += rows
-          if read >= 64 && once.compareAndSet(false, true) then inbox.add(Command.Lens(Input.tokens(lensTokens), IndexedSeq(LensTap(0, 0)), 1, reply)): Unit
+          if read >= 64 && once.compareAndSet(false, true) then inbox.add(Command.Lens(LensPlan(Input.tokens(lensTokens), IndexedSeq(LensTap(0, 0)), 1), reply, salt = "")): Unit
         override private[scallama] def copyKv(from: KvCache, to: KvCache, rows: Int): Unit =
           copies.incrementAndGet()
           super.copyKv(from, to, rows)

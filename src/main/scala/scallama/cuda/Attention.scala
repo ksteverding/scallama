@@ -7,7 +7,7 @@ import scallama.cuda.AttentionPlan.Way
   * launches that use temporary buffers. The buffers stay alive until the last timed cell
   * has finished.
   */
-private abstract class AttentionCalibration(exact: Boolean, remembered: Option[Remembered], protected val timer: Trials.Timer):
+private abstract class AttentionCalibration(exact: Boolean, remembered: Option[MeasureStore], protected val timer: Trials.Timer):
   protected def withSamples(shape: Heads, positions: Int, mostRows: Int)(score: AttentionPlan.Sample => AttentionPlan.Plan): AttentionPlan.Plan
   protected def settle(): Unit = ()
 
@@ -53,7 +53,7 @@ private abstract class AttentionCalibration(exact: Boolean, remembered: Option[R
   */
 private final class Attention(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, exact: Boolean, blas: Option[Cublas], fewRows: Int, only: Option[Way] = None,
-    remembered: Option[Remembered] = None, apart: () => Boolean = () => false, q8: Boolean = false,
+    remembered: Option[MeasureStore] = None, apart: () => Boolean = () => false, q8: Boolean = false,
 ) extends AttentionCalibration(exact, remembered, Trials.Timer(driver.synchronize)):
   import Attention.*
   import Kernels.{MaxBlockThreads, MaxGridY, MaxRowsPerPass, Warp}

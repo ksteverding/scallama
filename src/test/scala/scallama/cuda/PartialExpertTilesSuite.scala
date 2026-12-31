@@ -154,11 +154,11 @@ class PartialExpertTilesSuite extends munit.FunSuite:
         val hot = IndexedSeq(0, 1, 1, 1)
         run(11, hot)
         // Expert 1 leaves slot 1 for expert 4, then returns into slot 2.
-        val out = ExpertHeat.Move(Some(1), 4, 1, 1.0)
+        val out = ExpertUses.Move(Some(1), 4, 1, 1.0)
         pool.heat.withdraw(out)
         s.expertStore.admit(set, 4, pool.at(1))
         pool.heat.publish(out)
-        val back = ExpertHeat.Move(Some(2), 1, 2, 1.0)
+        val back = ExpertUses.Move(Some(2), 1, 2, 1.0)
         pool.heat.withdraw(back)
         s.expertStore.admit(set, 1, pool.at(2))
         pool.heat.publish(back)

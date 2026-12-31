@@ -1,8 +1,9 @@
 package scallama.model
 
-import scallama.{Inkling2Fixtures, MadeUpGguf}
+import scallama.{Fixtures, Inkling2Fixtures, MadeUpGguf}
 import scallama.backend.CpuBackend
 import scallama.gguf.{Dequant, GgufFile}
+import scallama.model.inkling2.Inkling2Ops
 import scala.util.Using
 
 /** The engine's pass through the tiny looped model on the processor: every visit of every
@@ -22,6 +23,26 @@ class LoopPassSuite extends munit.FunSuite:
         println(f"$name: $error%.3g")
         assert(error < tolerance, f"a difference of $error%.3g")
       }
+    }
+  }
+
+  test("the lens reads each call of a repeated layer in execution order") {
+    Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CpuBackend()) { (file, cpu) =>
+      val model = Transformer(cpu, file, maxBatch = 1)
+      val ids = Inkling2Fixtures.prompt("p3")
+      assertEquals(Lens.refusal(model.config), None)
+      val taps = Lens.taps(model.config, LensAsk(), ids.length).fold(why => fail(why), identity)
+      // The eight layers run as 0–1, three passes of 2–5, then 6–7.
+      assertEquals(taps, (0 until 16).map(LensTap(_, 0)))
+      val (_, logits) = Using.resource(model.newSession(64))(session => model.lensPass(session, Input.tokens(ids), taps)((_, _, logits) => logits.clone()))
+      val reference = LoopPassChecks[cpu.type](cpu, file)
+      import reference.{c, w}
+      val states = reference.expected(ids).visits
+      for l <- states.indices do
+        val row = Inkling2Ops.rmsNorm(states(l), Some(w.outputNorm), c.rmsEps)
+        val raw = Inkling2Ops.matvec(w.output, c.nEmbd, c.vocabUnpadded, row)
+        val error = Fixtures.relativeError(logits(l), raw.map(Inkling2Ops.softcap(_, c.finalSoftcap)))
+        assert(error < Tolerance, s"call $l differs from the reference by $error")
     }
   }
 

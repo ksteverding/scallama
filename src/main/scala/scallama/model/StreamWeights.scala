@@ -18,7 +18,9 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
 
   private val load = WeightLoader[backend.type](backend, gguf)
   private def matrix(name: String, rows: Int, cols: Int): Weight = load.matrix(name, rows, cols)
-  private def floats(name: String, rows: Int, cols: Int): Weight = load.floats(name, rows, cols)
+  private def floats(name: String, rows: Int, cols: Int): Weight =
+    require(StreamWeights.floats(gguf.tensor(name)), s"$name is not among the tensors that are loaded as floats")
+    load.floats(name, rows, cols)
 
   /** The gain of a normalization of every stream: one vector, stream after stream. */
   private def gain(name: String): Weight = floats(name, 1, width)
@@ -53,3 +55,12 @@ private[model] final class StreamWeights[B <: Backend & Singleton](val backend: 
   val beforeOutput: StreamMixer[Weight] = mixer(if offset == 0 then "output_hc_" else prefix + "hc_head_", shares = false)
   val table: Option[TensorInfo] = config.ngrams.map(_ => gguf.tensor("per_layer_token_embd.weight"))
   val widestShared: Int = layers.flatMap(_.shared).map(_.hidden).maxOption.getOrElse(0)
+
+private[model] object StreamWeights:
+  private val Floats = Set("hc_attn_norm", "hc_ffn_norm", "output_hc_norm", "hc_head_norm",
+    "ple_norm_key", "ple_norm_query", "ple_norm_conv", "ple_conv1d")
+
+  /** Whether `t` is loaded as F32, whatever format the file stores it in: the gains of the mixers
+    * and of the n-gram embeddings, and the taps of their convolution.
+    */
+  def floats(t: TensorInfo): Boolean = Floats(t.name.stripSuffix(".weight").split('.').last)

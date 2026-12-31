@@ -289,7 +289,7 @@ def check_json(server):
     messages = [
         {"role": "user", "content": "Describe Paris as JSON with city, country and population_millions (an integer)."}]
     fmt = {"type": "json_schema", "json_schema": {"name": "place", "strict": True, "schema": SCHEMA}}
-    status, reply = server.chat(messages, response_format=fmt, max_tokens=150)
+    status, reply = with_room(lambda budget: server.chat(messages, response_format=fmt, max_tokens=budget), 150)
     if status != 200:
         return record("json_schema", "fail", f"HTTP {status}: {json.dumps(reply)[:200]}")
     content = text_of(reply)[0]

@@ -300,7 +300,7 @@ def serve(proc, log, c):
         if not stats["backend"].startswith("cuda:") or stats["slots"]["configured"] != 1:
             raise ValueError("expected one CUDA slot")
         if c["value"] == "auto":
-            if mode not in ("gemma4-assistant", "qwen4-nextn", "qwen35-nextn") or drafted <= 0:
+            if mode not in ("gemma4-assistant", "qwen4-nextn", "qwen35-nextn", "lightning-nextn") or drafted <= 0:
                 raise ValueError("no assistant proposals after warm-up")
         elif mode != "none":
             raise ValueError("unexpected assistant")
@@ -373,7 +373,7 @@ def taken(c, text, stats, before):
         field = name[6:].title().replace("_", "")
         return bool(re.search(rf"^Serving limits .*?\b{field[0].lower() + field[1:]}={value}\b", text, re.M))
     if name in ("DRAFT", "ASSISTANT"):
-        modes = {"on": ("standalone",), "off": ("none",), "auto": ("gemma4-assistant", "qwen4-nextn", "qwen35-nextn")}
+        modes = {"on": ("standalone",), "off": ("none",), "auto": ("gemma4-assistant", "qwen4-nextn", "qwen35-nextn", "lightning-nextn")}
         return stats.get("assistant_mode") in modes[value]
     if name in ("PARALLEL", "CONTEXT"):
         return slots.get("configured" if name == "PARALLEL" else "context_positions") == int(value)

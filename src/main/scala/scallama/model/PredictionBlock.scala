@@ -5,10 +5,11 @@ import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.{loop, Top}
 
 /** The prediction layer that a file holds behind its target's layers (`nextn`). It is one
-  * ordinary layer of the family. For the row at `t` it reads the target's state there and
-  * joins it with the embedding of the token at `t + 1`. Through the target's output matrix
-  * it says what follows at `t + 2`. In Qwen4 the state is the target's residual streams; in
-  * Qwen3.5 it is the normalized final state.
+  * ordinary layer of the family, and in Lightning attention followed by experts. For the row
+  * at `t` it reads the target's state there and joins it with the embedding of the token at
+  * `t + 1`. Through the target's output matrix it says what follows at `t + 2`. In Qwen4 the
+  * state is the target's residual streams. In Qwen3.5 and Lightning it is the normalized final
+  * state.
   *
   * @param shape the layer's attention
   * @param rows  the most rows of a pass
@@ -18,7 +19,10 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
 
   val backend: target.backend.type = target.backend
   import backend.{Buf, Weight}
-  val one: ModelConfig = config.copy(attention = IArray(shape), delta = None, recurrent = IArray(false), ngrams = None, deepstack = 0)
+  val one: ModelConfig =
+    // Lightning counts attention and experts as a block each, and the experts keep no keys.
+    val parts = if config.lightning.isEmpty then IArray(shape) else IArray(shape, shape.copy(kvHeads = 0))
+    config.copy(attention = parts, delta = None, recurrent = parts.map(_ => false), ngrams = None, deepstack = 0, lightning = config.lightning.map(_.predictor))
   private val weights = Weights[backend.type](backend, file, one, positions = positions, offset = config.layers)
   val layer: Layers[backend.type] = Layers[backend.type](weights, one, rows)
   private val size    = weights.streamed.fold(StreamSize(1, dim))(_.size)
@@ -38,14 +42,21 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
   // Qwen4 joins its streams before the output instead (`StreamWeights.beforeOutput`).
   private val finalNorm  = Option.when(weights.streamed.isEmpty)(gain("shared_head_norm", dim))
 
-  private val joined  = backend.alloc(layer.sized(rows, Math.multiplyExact(2, size.width), "the joined states"))
+  // Between Qwen4 passes only the residual streams are still live in the target stack.
+  // The joined rows die at the input projection, before the output needs its logits.
+  private val streamed = weights.streamed.isDefined
+  private val joined: Buf =
+    val inputs = layer.sized(rows, Math.multiplyExact(2, size.width), "the joined states")
+    val need = if streamed then inputs.max(vocabSize) else inputs
+    if streamed && config.delta.exists(d => target.maxBatch.toLong * d.mixedDim >= need) then target.mixed
+    else backend.alloc(need)
   private val host    = new Array[Float](rows * dim)
-  private val lastRow = backend.alloc(dim)
-  private val logits  = backend.alloc(vocabSize)
+  private val lastRow = if streamed then layer.h else backend.alloc(dim)
+  private val logits  = if streamed then joined else backend.alloc(vocabSize)
   private lazy val distribution = new Array[Float](vocabSize)
 
   /** The states of the last pass, from which the next token would be read: rows of the model's width. */
-  val states: Buf = backend.alloc(rows * dim)
+  val states: Buf = if streamed && rows <= target.maxBatch then target.h else backend.alloc(rows * dim)
 
   /** Runs the layer over the rows of `run`: row `i` joins `state`'s row `first + i` with `token(i)`. */
   def apply(run: layer.Run, state: Buf, first: Int)(token: Int => Int): Unit =
@@ -54,7 +65,7 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
     backend.write(states, host, n * dim)
     backend.pairStreams(states, state, embedding, hidden, first, n, size, normEps, joined)
     backend.matmul(joined, n * size.count)(projection -> (if weights.streamed.isDefined then layer.residuals else states))
-    layer(0, states, n, Seq(run))
+    loop(one.layers)(layer(_, states, n, Seq(run)))
     finalNorm.foreach(backend.rmsNorm(states, _, n, dim, normEps, states))
 
   private def project(row: Int): Unit =

@@ -26,7 +26,7 @@ class Lfm2MoeToolSuite extends munit.FunSuite:
   private def template(size: String): ChatTemplate =
     if size == "24b" then ChatTemplate.Lfm2Moe else ChatTemplate.Lfm2MoeBare
 
-  private def read(format: ChatTemplate, text: String, streaming: Boolean, split: Option[Int] = None): Seq[Piece] =
+  private def read(format: ChatTemplate, text: String, streaming: Boolean, split: Option[Int] = None): Seq[ResponseEvent] =
     val reader = encoder(format).reader(question)
     val selected = if streaming then reader.streaming else reader
     val sampled = SampledText.opening(PromptText.template(text), tokenizer)
@@ -35,12 +35,12 @@ class Lfm2MoeToolSuite extends munit.FunSuite:
       case Some(at)  => selected.feed(sampled.slice(0, at)) ++ selected.feed(sampled.slice(at, sampled.text.length))
     pieces ++ selected.finish()
 
-  private def callsOf(pieces: Seq[Piece]): Seq[ToolCall] =
+  private def callsOf(pieces: Seq[ResponseEvent]): Seq[ToolCall] =
     val out = scala.collection.mutable.ArrayBuffer.empty[(String, StringBuilder)]
     pieces.foreach {
-      case Piece.Calls(found) => found.foreach(call => out += call.name -> new StringBuilder(call.argumentsJson))
-      case Piece.CallStart(name) => out += name -> new StringBuilder
-      case Piece.Arguments(text) => if out.nonEmpty then out.last._2 ++= text
+      case ResponseEvent.Calls(found) => found.foreach(call => out += call.name -> new StringBuilder(call.argumentsJson))
+      case ResponseEvent.CallStart(name) => out += name -> new StringBuilder
+      case ResponseEvent.Arguments(text) => if out.nonEmpty then out.last._2 ++= text
       case _ => ()
     }
     out.toSeq.map { (name, json) =>
@@ -85,8 +85,8 @@ class Lfm2MoeToolSuite extends munit.FunSuite:
     val payload = "<|tool_call_start|>[weather(city='Bern')<|tool_call_end|>"
     val prefix = "why</think>"
     val pieces = read(ChatTemplate.Lfm2Moe, prefix + payload, streaming = false)
-    assertEquals(pieces.collect { case Piece.Calls(_) => true }.size, 0)
-    assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, payload)
+    assertEquals(pieces.collect { case ResponseEvent.Calls(_) => true }.size, 0)
+    assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, payload)
     for bad <- Seq("[f(]", "[f(a=)]", "[f(a=1,)]", "[f(a=1) junk]", "[f('x)]", "[f(a=1, a=2)]") do
       assertEquals(ChatTemplate.Lfm2Moe.toolSyntax.get.parse(bad, tools), Nil, bad)
 

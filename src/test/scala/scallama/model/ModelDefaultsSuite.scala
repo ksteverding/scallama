@@ -27,12 +27,12 @@ class ModelDefaultsSuite extends munit.FunSuite:
     assertEquals(read("gemma3.attention.layer_norm_epsilon" -> Meta.Real(1e-4f)).layerNormEps, 1e-4f)
   }
 
-  test("Lightning names the required number of experts per token") {
+  test("Lightning names the largest number of experts per token it accepts") {
     LightningFiles.tiny { original =>
-      val fields = original.metadata.map((k, v) => k -> meta(v)).updated("nemotron_h_moe.expert_used_count", Meta.Num(5))
+      val fields = original.metadata.map((k, v) => k -> meta(v)).updated("nemotron_h_moe.expert_used_count", Meta.Num(33))
       withFile(fields.toSeq, Nil) { file =>
         val error = intercept[IllegalArgumentException](ModelConfig.fromGguf(file))
-        assertEquals(error.getMessage, "requirement failed: nemotron_h_moe.expert_used_count is 5, expected 6")
+        assertEquals(error.getMessage, "requirement failed: nemotron_h_moe.expert_used_count is 33, expected at most 32")
       }
     }
   }

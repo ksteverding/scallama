@@ -32,6 +32,9 @@ private[tokenizer] object PublishedTemplates:
     name -> File(f("architecture").str, f("template").str, f("prompts").obj.toSeq.map((request, prompt) => request -> prompt.str))
   }
 
+  /** Qwen3.8 Flash Next has the template of Qwen3.8 27B. */
+  val flashNext: String = files.toMap.apply("Qwen3.8 27B").template
+
 class PublishedTemplatesSuite extends munit.FunSuite:
   import PublishedTemplates.*
 

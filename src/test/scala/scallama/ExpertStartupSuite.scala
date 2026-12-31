@@ -90,7 +90,7 @@ class ExpertStartupSuite extends munit.FunSuite:
       SlidingWindowFixture.modelFile(5, everywhere = true, assistant = true) { file =>
         Using.resource(Engine("target", GgufFile.open(file.path), _ => Some(GgufFile.open(file.path)), None,
             EngineOptions(device = Device.Cpu), Some(() => backend))) { engine =>
-          val why = if q8 then "the engine selected 8-bit KV for the context" else "too little free device memory for the decoder"
+          val why = if q8 then "the engine selected 8-bit KV for the context (--kv-cache native keeps the decoder, with a shorter context)" else "too little free device memory for the decoder"
           assertEquals(engine.assistantMode, "none")
           assertEquals(engine.assistantLeftOut, Some(why))
           assertEquals(server.MetricsReport.json(engine)("assistant_left_out").str, why)
@@ -139,12 +139,12 @@ class ExpertStartupSuite extends munit.FunSuite:
 
   test("partial residency reports a file larger than host RAM on the startup line") {
     val hybrid = ExpertLoad.Hybrid("experts: 7 of 90 on the card")
-    val said = LoadParts.expertLine(hybrid, 128, 142_000_000_000L, Some(64_000_000_000L))
+    val said = ExpertParts.expertLine(hybrid, 128, 142_000_000_000L, Some(64_000_000_000L))
     assert(said.contains("64.0 GB") && said.contains("cannot hold") && said.contains("142.0 GB"))
     assertEquals(said.linesIterator.size, 1)
-    assertEquals(LoadParts.expertLine(hybrid, 128, 142L, Some(184L)), hybrid.line(128))
+    assertEquals(ExpertParts.expertLine(hybrid, 128, 142L, Some(184L)), hybrid.line(128))
     val whole = ExpertLoad.Fill(142L)
-    assertEquals(LoadParts.expertLine(whole, 128, 142L, fail("full residency asked for host RAM")), whole.line(128))
+    assertEquals(ExpertParts.expertLine(whole, 128, 142L, fail("full residency asked for host RAM")), whole.line(128))
   }
 
   test("resident context finds the last affordable position or slab without sacrificing the initial allocation") {

@@ -19,7 +19,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
       assume(Fixtures.hasCuda, "requires CUDA")
       Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
         val memory = DeviceMemory(driver)
-        val k = Kernels(driver, exact, Kept.byDefault, memory, stacksEverywhere = true)
+        val k = Kernels(driver, exact, FileStore.byDefault, memory, stacksEverywhere = true)
         def floats(values: Array[Float]): DevPtr =
           val ptr = memory.alloc(values.length * 4L)
           driver.upload(ptr, values, values.length)
@@ -186,7 +186,7 @@ class Mxfp4CudaSuite extends munit.FunSuite:
   private def onCard(exact: Boolean)(body: (Driver, Arena, DeviceMemory, Kernels) => Unit): Unit =
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val k = Kernels(driver, exact, Kept.byDefault, memory, stacksEverywhere = true)
+      val k = Kernels(driver, exact, FileStore.byDefault, memory, stacksEverywhere = true)
       try body(driver, host, memory, k)
       finally
         k.unload()

@@ -127,6 +127,22 @@ private[model] final class Streams[B <: Backend & Singleton](val weights: Stream
     /** Joins the streams before the output into `x`, the model's final states. */
     def finish(x: Buf): Unit = backend.mixStreams(state, n, size, normEps, weights.beforeOutput, x, shares)
 
+  /** Mixes `count` rows of `state` from `first` onwards through the output mixer into
+    * `entered`, without changing `state`. Used by the logit lens on intermediate layers.
+    */
+  private[model] def mixOutput(first: Int, count: Int): Buf =
+    val pass = held
+    require(count >= 1 && count <= maxBatch && first >= 0 && first + count <= pass.rows)
+    val src =
+      if first == 0 then pass.state
+      else backend.within(pass.state, first * size.width, count * size.width).getOrElse {
+        val buf = if pass.rows > maxBatch then pass.part else backend.alloc(count * size.width)
+        backend.copy(pass.state, first * size.width, buf, 0, count * size.width)
+        buf
+      }
+    backend.mixStreams(src, count, size, normEps, weights.beforeOutput, entered, shares)
+    entered
+
   /** The state after the current layer, read for a test: `n` rows of all streams. */
   private[model] def read(n: Int): Array[Float] =
     backend.readArray(state, 0, n * size.width)

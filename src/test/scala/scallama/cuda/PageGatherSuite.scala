@@ -8,7 +8,7 @@ class PageGatherSuite extends munit.FunSuite:
     assume(scallama.Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val pageRows = 64
         val first = 2 * pageRows - 1

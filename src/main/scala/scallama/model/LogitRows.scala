@@ -18,7 +18,7 @@ private[scallama] final class LogitRows(val asked: Seq[Int], val known: Int = 0)
       parts.lazyZip(asked).forall((part, n) => n >= 1 && n <= part(1).length),
       s"a pass returns the logits of 1 to ${Transformer.MaxLogitRows} rows")
 
-  def byLane[A](rows: IndexedSeq[A]): IndexedSeq[IndexedSeq[A]] =
+  def bySequence[A](rows: IndexedSeq[A]): IndexedSeq[IndexedSeq[A]] =
     if checking then asked.indices.map(i => rows.slice(offsets(i), offsets(i + 1)))
     else rows.map(IndexedSeq(_))
 
@@ -67,7 +67,9 @@ private[model] final class PassOutput[B <: Backend & Singleton](val stack: Layer
 
   /** Final normalization and output projection of the given rows of the residual stream. */
   def project(x: Buf, rows: Seq[Int]): Unit =
-    for (row, i) <- rows.zipWithIndex do backend.copy(x, row * dim, last, i * dim, dim)
+    // In a step the last rows of all sequences lie side by side.
+    if rows.last - rows.head == rows.length - 1 then backend.copy(x, rows.head * dim, last, 0, rows.length * dim)
+    else for (row, i) <- rows.zipWithIndex do backend.copy(x, row * dim, last, i * dim, dim)
     // Once the rows are copied out, a wide vocabulary product can use the residual buffer as scratch.
     projectLast(rows.length, x)
 

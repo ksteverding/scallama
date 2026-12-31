@@ -1,7 +1,8 @@
 package scallama.cuda
 
+import java.lang.foreign.MemorySegment
 import scala.annotation.threadUnsafe
-import scallama.Stretch
+import scallama.Run
 import scallama.backend.Routes
 import scallama.gguf.{GgmlType, TensorInfo}
 import ExpertFfn.{afterAddresses, afterGroups, afterIndices, form}
@@ -50,7 +51,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
       case (Some(gate), Some(up), Some(down)) if hidden % Warp == 0 => Some(new IntegerProducts(gate, up, down))
       case _ => None
     private val mx = set.gate.tpe == GgmlType.MXFP4 && set.up.tpe == GgmlType.MXFP4 && set.down.tpe == GgmlType.MXFP4 && integer.isDefined
-    private val measured = mx && served.exists(s => products.isBatch(s.until - s.from))
+    private val measured = mx && !set.uncapped && served.exists(s => products.isBatch(s.until - s.from))
 
     // The host knows how many experts got slots. Reading that number back from the device
     // would serialize the entire layer.
@@ -72,7 +73,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
     private val exact = expertStore.placement(set) match
       case Some(stream: expertStore.ExactStream) => Some(stream)
       case _ => None
-    private val paired = exact.isEmpty && integer.isEmpty && batched.isEmpty && grid.isEmpty && tiles.pairs(set)
+    private val paired = kernels.exact && exact.isEmpty && integer.isEmpty && batched.isEmpty && grid.isEmpty && ExpertTiles.pairs(set)
     private val groups = if exact.isDefined then Seq.empty else
       val address = locate(served.map(_.value))
       val perGroup =
@@ -80,7 +81,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
         else if measured || batched.isDefined then Int.MaxValue
         else grid.fold(MaxRowsPerPass)(_.rows)
       for
-        Stretch(expert, from, until) <- served
+        Run(expert, from, until) <- served
         first <- from until until by perGroup
       yield Group(address(expert), first, Math.min(perGroup, until - first))
 
@@ -94,10 +95,8 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
     private val rowTable    = afterAddresses(tables, longs.length)
     private val slotTable   = afterIndices(rowTable, slots)
     private val shareTable  = afterIndices(slotTable, all)
-    if longs.nonEmpty then driver.upload(tables, longs)
-    driver.upload(rowTable, slotRow)
-    driver.upload(slotTable, slotOf)
-    driver.upload(shareTable, picks.weights, all)
+    val packed = GroupedExperts.packTables(longs, slotRow, slotOf, picks.weights, all)
+    if packed.nonEmpty then driver.upload(tables, packed)
 
     private val g = expertGate(all.toLong * hidden * 4L)
     private val u = if set.ungated then g else expertUp(all.toLong * hidden * 4L)
@@ -184,7 +183,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
         products.matmul(g.floats(hiddenOffset(first)), m, Seq(matrix(base + set.downAt, set.down) -> y.floats(rowOffset(first))))
 
     private def tiledProducts(tile: tiles.Grouped): Unit = tile match
-      case halves: tiles.Halves => halves.multiply(set, tables, groups.length, x, rowTable, 0, slots, activation, g, u, y)
+      case halves: tiles.Float16Tiles => halves.multiply(set, tables, groups.length, x, rowTable, 0, slots, activation, g, u, y)
       case tile: tiles.Plan =>
         val q = integerInputs()
         tile.multiply(set, tables, groups.length, q, g, u, y)(activateQuantized(q))
@@ -221,7 +220,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
       runGrouped(down.grouped, set.downAt, set.downAt, y, y, dim, hidden, pair = false)
 
     private def streamedProducts(stream: expertStore.ExactStream): Unit =
-      for Stretch(expert, from, until) <- served do
+      for Run(expert, from, until) <- served do
         val base = stream.address(set, expert, until - from)
         for first <- from until until by MaxRowsPerPass do
           val m = MaxRowsPerPass.min(until - first)
@@ -238,7 +237,7 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
 
     private def floatProducts(): Unit =
       def product(t: TensorInfo, at: Long, in: DevPtr, to: DevPtr, rows: Int, cols: Int): Unit =
-        if paired then tiles.paired(t.tpe, tables, groups.size, at, in, to, rows, cols)
+        if paired then ExpertTiles.paired(kernels, t.tpe, tables, groups.size, at, in, to, rows, cols)
         else for Group(base, first, m) <- groups do
           kernels.floatMatmul(t.tpe, base + at, in.floats(first.toLong * cols), to.floats(first.toLong * rows), rows, cols, m)
       product(set.gate, 0L, xs, g, hidden, dim)
@@ -254,3 +253,19 @@ private final class GroupedExperts(driver: Driver, kernels: Kernels, products: P
         val slotOffset = first.toLong * used * 4L
         val biases = if biased then routerTable + 2 * slotOffset else DevPtr.Null
         tiles.mix(set, m, used, y, shareTable + slotOffset, slotTable + slotOffset, out.floats(rowOffset(first)), adding, biases)
+
+private[cuda] object GroupedExperts:
+  /** Packs descriptors, input-row indices, expert-slot indices and routing weights into one
+    * contiguous 32-bit array matching `tables`, `rowTable`, `slotTable` and `shareTable`.
+    */
+  def packTables(longs: Array[Long], slotRow: Array[Int], slotOf: Array[Int], weights: Array[Float], all: Int): Array[Int] =
+    val slots = slotRow.length
+    val words = longs.length * 2
+    val packed = new Array[Int](words + slots + 2 * all)
+    val dst = MemorySegment.ofArray(packed)
+    if longs.nonEmpty then MemorySegment.copy(MemorySegment.ofArray(longs), 0L, dst, 0L, longs.length * 8L)
+    if slots > 0 then System.arraycopy(slotRow, 0, packed, words, slots)
+    if all > 0 then
+      System.arraycopy(slotOf, 0, packed, words + slots, all)
+      MemorySegment.copy(MemorySegment.ofArray(weights), 0L, dst, (words + slots + all).toLong * 4L, all * 4L)
+    packed

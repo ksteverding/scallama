@@ -2,7 +2,7 @@ package scallama
 
 import scallama.backend.MemoryFault
 import scallama.decision.Ask
-import scallama.model.{ContextOverflow, Input, LensReading, LensTap, Pooling, SourceId}
+import scallama.model.{ContextOverflow, Input, LensPlan, LensReading, Pooling, SourceId}
 import java.util.concurrent.CompletableFuture
 
 /** What the engine thread is asked to do. */
@@ -12,12 +12,12 @@ private enum Command:
   case Probe(prompt: Encoded, k: Int, reply: CompletableFuture[Either[Rejection, Seq[(Int, Double)]]])
   case Encode(texts: Seq[Array[Int]], reply: CompletableFuture[Either[Rejection, Seq[Embedding]]], enqueued: Long = EncoderTiming.start, disconnected: () => Boolean = () => false, scope: Option[WorkScope] = WorkScope.current, claim: OutputClaim = OutputClaim())
   case Embed(tokens: Array[Input], pooling: Pooling, reply: CompletableFuture[Either[Rejection, Embedding]], disconnected: () => Boolean = () => false, scope: Option[WorkScope] = WorkScope.current, claim: OutputClaim = OutputClaim())
-  /** The logit lens over a prompt: the layers and rows to read, and how many tokens of each. */
-  case Lens(prompt: Array[Input], taps: IndexedSeq[LensTap], top: Int, reply: CompletableFuture[Either[Rejection, LensReading]])
+  /** The logit lens or a Jacobian lens over a prompt. */
+  case Lens(plan: LensPlan, reply: CompletableFuture[Either[Rejection, LensReading]], salt: String, scope: Option[WorkScope] = WorkScope.current)
   /** Questions to a decision model; the reply has the scores of each question's options. */
   case Decide(asks: Seq[Ask], sources: Seq[(SourceId, Prepared)], reply: CompletableFuture[Either[Rejection, Seq[Seq[Double]]]], scope: Option[WorkScope] = WorkScope.current)
   /** Work on the engine thread between passes, without taking a sequence slot. */
-  case Aside(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]])
+  case BetweenPasses(run: () => Unit, reply: CompletableFuture[Either[Rejection, Unit]])
   /** Wakes the worker because a sticky device fault was recorded. */
   case Fault
   case Shutdown
@@ -50,6 +50,7 @@ private enum Command:
     case Probe(_, _, reply) => reply.isCancelled
     case c: Encode => c.reply.isCancelled || (c.disconnected() && c.reply.cancel(false))
     case c: Embed => c.reply.isCancelled || (c.disconnected() && c.reply.cancel(false))
+    case c: Lens       => c.reply.isCancelled || c.scope.exists(_.cancelled)
     case Decide(_, _, reply, scope) => reply.isCancelled || scope.exists(_.cancelled)
     case _             => false
 
@@ -58,6 +59,7 @@ private enum Command:
     case Generate(job) => job.progressed()
     case c: Encode     => c.scope.foreach(_.progressed())
     case c: Embed      => c.scope.foreach(_.progressed())
+    case c: Lens       => c.scope.foreach(_.progressed())
     case c: Decide     => c.scope.foreach(_.progressed())
     case _             => ()
 
@@ -73,6 +75,7 @@ private enum Command:
 
   def withProbeCancellation[A](work: => A): A = this match
     case Probe(_, _, reply) => EmbeddingCancellation.during(() => reply.isCancelled)(work)
+    case _: Lens            => EmbeddingCancellation.during(() => cancelled, () => progressed())(work)
     case _                  => work
 
   /** The text-generation request, if this command is one. */
@@ -91,6 +94,13 @@ private enum Command:
     case Generate(job) => job.aloud.isDefined
     case _             => false
 
+  /** Whether the requests that are generating get a step before the next command starts. So
+    * several lens readings in a row do not hold them up together.
+    */
+  def yieldsStep: Boolean = this match
+    case _: Lens => true
+    case _       => false
+
   private def sources = this match
     case Generate(job)         => job.prompt.sources
     case Probe(prompt, _, _)   => prompt.sources
@@ -106,9 +116,9 @@ private enum Command:
     case Generate(job)      => job.prompt.inputs
     case Probe(prompt, _, _) => prompt.inputs
     case Embed(tokens, _, _, _, _, _) => tokens
-    case Lens(prompt, _, _, _) => prompt
+    case c: Lens => c.plan.inputs
     case Decide(asks, _, _, _)  => asks.maxByOption(_.length).fold(Array.empty[Input])(_.inputs)
-    case Aside(_, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
+    case BetweenPasses(_, _) | Encode(_, _, _, _, _, _) | Fault => Array.empty
     case Reserved(_) | Shutdown => Array.empty
 
   /** Completes the caller's future, if this command has one. */
@@ -116,9 +126,9 @@ private enum Command:
     case Probe(_, _, reply) => finish(reply)
     case Encode(_, reply, _, _, _, _) => finish(reply)
     case Embed(_, _, reply, _, _, _) => finish(reply)
-    case Lens(_, _, _, reply) => finish(reply)
+    case c: Lens => finish(c.reply)
     case Decide(_, _, reply, _) => finish(reply)
-    case Aside(_, reply) => finish(reply)
+    case BetweenPasses(_, reply) => finish(reply)
     case Reserved(_) | Generate(_) | Fault | Shutdown => ()
 
   /** Ends the command without writing anything more: the worker is going away. */

@@ -46,6 +46,7 @@ final case class DeltaShape(keyHeads: Int, valueHeads: Int, headDim: Int, kernel
     @scala.annotation.unroll updates: Int = 1, valueWidth: Option[Int] = None, decayMin: Float = 0f):
   require(kernel > 0, s"linear attention needs a positive tap count, got $kernel")
   require(updates > 0 && valueWidth.forall(_ > 0), "linear attention needs a positive update count and value width")
+  require(decayMin.isFinite && decayMin <= 0f, s"linear attention decay floor must be zero or negative, got $decayMin")
   def keyDim: Int       = Math.multiplyExact(keyHeads, headDim)
   val valueHeadDim: Int = valueWidth.getOrElse(headDim)
   def valueDim: Int     = Math.multiplyExact(valueHeads, valueHeadDim)
@@ -142,6 +143,8 @@ final case class PagedAttentionUse(directRows: Long = 0L, gatheredRows: Long = 0
   */
 final case class ExpertCacheUse(cachedBytes: Long, totalBytes: Long, found: Long, loaded: Long, staged: Long, uploadedBytes: Long, chosen: Long = 0L,
     cpuUses: Long = 0L, residentUses: Long = 0L, streamedUses: Long = 0L, promotedBytes: Long = 0L, decodeResident: Long = 0L, decodeUses: Long = 0L, admitted: Long = 0L, early: Long = 0L, shared: Long = 0L):
+  /** Bytes of the experts that are not on the device. */
+  def awayBytes: Long = totalBytes - cachedBytes
   def splitUses: Long = residentUses + streamedUses + cpuUses
   def uses: Long = if splitUses > 0 then splitUses else found + loaded + staged
   def hitRatio: Double = (if splitUses > 0 then residentUses else found).toDouble / uses.max(1L)
@@ -206,7 +209,7 @@ final case class Heads(heads: Int, kvHeads: Int, headDim: Int, window: Int)
 final case class ByDistance(heads: Int, headDim: Int, back: Int, ahead: Int, offset: Int, scale: Float, cap: Option[Float])
 
 /** Passes launched early on the device, before the host reaches them, and how many of those had to be run again. */
-final case class Foreseen(launched: Long, repeated: Long)
+final case class EarlyLaunches(launched: Long, repeated: Long)
 
 /** The numeric operations a transformer needs, over storage the backend owns.
   *
@@ -259,7 +262,7 @@ trait Backend extends AutoCloseable:
     * many of those had to be run again. It is None where there is no device to count them
     * (`CpuBackend`).
     */
-  def foreseenPasses: Option[Foreseen] = None
+  def foreseenPasses: Option[EarlyLaunches] = None
 
   /** A single unseeded decode step may use the single-row product for the current card state. */
   private[scallama] def unseededStep[A](body: => A): A = body
@@ -270,17 +273,17 @@ trait Backend extends AutoCloseable:
     */
   def passed(sequences: Int, rows: Int, nanos: Long): Unit = ()
 
-  private[scallama] def trialReading: TrialReading = TrialReading.host
+  private[scallama] def trialReading: TrialConditions = TrialConditions.host
 
   /** A later comparison can depend on choices missing from this load. */
-  private[scallama] def trialBasis: TrialReading.Result[Unit] = TrialReading.Result(())
+  private[scallama] def trialBasis: TrialConditions.Result[Unit] = TrialConditions.Result(())
 
   /** Tells the backend, once a model is loaded, which weights are multiplied with more than
     * a few rows at a time, and with how many rows at most. A backend with several ways to
     * multiply may measure them here and choose one. `measuring` says whether it measures
     * everything it could choose from, so `describe` can report that.
     */
-  def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring = Measuring.AsKept): Unit = ()
+  def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: MeasureMode = MeasureMode.AsKept): Unit = ()
 
   /** Whether a pass can multiply its rows by `weight` the same way for any number of rows (`StablePass.Alike`). */
   private[scallama] def multipliesAlike(weight: Weight): Boolean = true
@@ -327,12 +330,12 @@ trait Backend extends AutoCloseable:
     * `meanwhile` when the device has the pass, so that the device is in use meanwhile. It must
     * not fail, and it must ask nothing of the backend but what the backend reports of itself.
     */
-  def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
+  def launchEarly[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit)(pass: => A): A =
     meanwhile()
     pass
 
-  private[scallama] def foreseen[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit, memories: Seq[Memory])(pass: => A): A =
-    foreseen(of, sequences, meanwhile)(pass)
+  private[scallama] def launchEarly[A](of: Any, sequences: Seq[(KvCache, Int)], meanwhile: () => Unit, memories: Seq[Memory])(pass: => A): A =
+    launchEarly(of, sequences, meanwhile)(pass)
 
   /** Optional decoder-family embedding calibration has its own temporary scratch. */
   private[scallama] def embeddingTrials[A](run: => A): A = passScratch(run)
@@ -365,6 +368,11 @@ trait Backend extends AutoCloseable:
 
   def weight(t: TensorInfo): Weight
 
+  /** `w` for inputs that have no bound, such as squares. No product may round them to a format
+    * that they could leave.
+    */
+  private[scallama] def uncapped(w: Weight): Weight = w
+
   /** A shared destination for the half and bfloat16 matrices of a vision encoder, where the
     * expert pool needs their space. Consume each weight before the next call. An encoder that
     * stages only inside `imagePass` can use temporary space. `total` is what its matrices take
@@ -390,7 +398,7 @@ trait Backend extends AutoCloseable:
   def kvCache(layout: KvLayout): KvCache
 
   /** The format the caches are made in, `Native` or `Q8`, never `Auto`. Where the engine
-    * chooses, the backend has chosen by the time a cache is made (`KvWanted`). This is what
+    * chooses, the backend has chosen by the time a cache is made (`KvFormatNeeds`). This is what
     * the backend says of its choice.
     */
   def kvChoice: KvChoice = KvChoice.Native
@@ -455,7 +463,7 @@ trait Backend extends AutoCloseable:
     */
   private[scallama] def windowRows(cache: KvCache, end: Int): Option[WindowRows[KvCache]] = None
 
-  /** Whether `cutKv` and `turnKv` are there. Then a sequence that is longer than its cache holds
+  /** Whether `cutKv` and `rotateKv` are there. Then a sequence that is longer than its cache holds
     * can continue, with rows taken out of the middle (`model.SessionCache`).
     */
   def cutsKv: Boolean = false
@@ -494,10 +502,10 @@ trait Backend extends AutoCloseable:
   private[scallama] def outKv(layout: KvLayout, maxPinnedBytes: Long): KvOut[KvCache, Buf] = outKv(layout)
 
   /** Rotates the keys of rows `row0 until row0 + rows` of `layer` by `by` positions. The
-    * rotation is as if their tokens stood that much later in the sequence (`RotaryTurn`). The
+    * rotation is as if their tokens stood that much later in the sequence (`ApplyRotation`). The
     * keys must be in the coordinates written by `storeKeysValues`, including the Q8 transform.
     */
-  def turnKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
+  def rotateKv(cache: KvCache, layer: Int, row0: Int, rows: Int, kvHeads: Int, headDim: Int, rotation: Rotation, by: Int): Unit =
     throw UnsupportedOperationException("keys that are turned on")
 
   /** Creates a cache whose physical pages are acquired as the sequence grows. */
@@ -632,7 +640,7 @@ trait Backend extends AutoCloseable:
     * None where experts do not use the memory of sequences; then the two operations below are
     * not asked for.
     */
-  private[scallama] def lendingWorth(bytes: Long): Option[LendingWorth] = None
+  private[scallama] def lendingWorth(bytes: Long): Option[LendingBenefit] = None
 
   /** Whether experts borrow unused conversation memory (`ExpertLending`). A sequence's cache
     * then starts small (`SessionCache.Small`) and trims back to that size.
@@ -652,10 +660,10 @@ trait Backend extends AutoCloseable:
   /** Copies the first `rows` rows of `cache` to host memory and gives the cache back. It returns
     * None, with nothing changed, where the host has no room for them.
     */
-  private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] = None
+  private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] = None
 
   /** The same for the first `part` of what each layer keeps in `memory`. */
-  private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Stowed[MemorySize, Memory]] = None
+  private[scallama] def stowMemory(memory: Memory, part: MemorySize): Option[Spilled[MemorySize, Memory]] = None
 
   /** Whether `prefetchAtLoad` will bring every registered expert, with `yetToCome` bytes more still to be taken. */
   private[scallama] def holdsExperts(yetToCome: Long): Boolean = true
@@ -791,7 +799,7 @@ trait Backend extends AutoCloseable:
 
   /** Stores already prepared keys and values without changing their coordinates.
     * `attention` takes queries in the same coordinates as those keys. To mix these rows with
-    * `attend` or to use `turnKv`, first apply `prepareQueries` to the keys.
+    * `attend` or to use `rotateKv`, first apply `prepareQueries` to the keys.
     * `storeKeysValues` is the complete operation.
     */
   def kvStore(cache: KvCache, layer: Int, span: Span, k: Buf, v: Buf): Unit
@@ -1079,7 +1087,7 @@ trait Backend extends AutoCloseable:
   /** What `chooseBlocks` keeps of a span without choosing: the open block's raw keys and the key
     * of every block it completes. This is for a sequence whose rows all still read every block.
     */
-  def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockTurn,
+  def keepBlockKeys(keys: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, eps: Float, turn: BlockRotation,
       places: Option[BlockPlaces] = None): Unit =
     onStreams.keep(keys, run.memory, run.span, slot, choice, keyGain, eps, turn, places)
 
@@ -1096,7 +1104,7 @@ trait Backend extends AutoCloseable:
     * chosen.
     */
   def chooseBlocks(keys: Buf, queries: Buf, run: Continued, slot: Int, choice: BlockChoice, keyGain: Weight, queryGain: Weight, eps: Float,
-      turn: BlockTurn, chosen: Buf, places: Option[BlockPlaces] = None): Unit =
+      turn: BlockRotation, chosen: Buf, places: Option[BlockPlaces] = None): Unit =
     onStreams.choose(keys, queries, run.memory, run.span, slot, choice, keyGain, queryGain, eps, turn, chosen, places)
 
   /** Runs `attention` for rows that read only the rows of their chosen blocks (`chooseBlocks`),

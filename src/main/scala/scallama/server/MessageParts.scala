@@ -33,7 +33,7 @@ private[server] object MessagePart:
   sealed trait File extends MessagePart:
     def kind: Kind
     protected def attachment(text: String, from: Int): Result[Content] =
-      Preparation.attachment(text, from).left.map(Refusal.invalid).map { bytes =>
+      Preparation.attachment(text, from).left.map(HttpError.invalid).map { bytes =>
         Content(Message.MediaMark, Seq(kind.media(bytes)))
       }
 
@@ -62,10 +62,10 @@ private[server] object MessagePart:
     def field(key: String) = part.objOpt.flatMap(_.get(key))
     field("type").flatMap(_.strOpt) match
       case None => refuse("a content part needs a type")
-      case Some("text") => field("text").flatMap(_.strOpt).map(Words(_)).toRight(Refusal.invalid("a text part needs text"))
+      case Some("text") => field("text").flatMap(_.strOpt).map(Words(_)).toRight(HttpError.invalid("a text part needs text"))
       case Some(name) => kinds.get(name) match
         case None => refuse(s"unknown content part type '$name'")
-        case Some(kind) => field(name).flatMap(file(kind, _)).toRight(Refusal.invalid(
+        case Some(kind) => field(name).flatMap(file(kind, _)).toRight(HttpError.invalid(
           if kind == Kind.Image then "images must be image_url parts with a base64 data URL or data"
           else s"$name needs base64 data"))
 

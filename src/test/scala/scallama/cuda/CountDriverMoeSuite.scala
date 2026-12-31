@@ -21,8 +21,8 @@ class CountDriverMoeSuite extends munit.FunSuite:
     val slots = 2 * rows
     List(
       s"matmul_f32 1x${rows}x1", s"expert_route_exact 1x${rows}x1", "expert_tiles 8x1x1",
-      s"expert_gather 1x${slots}x1", s"expert_pairs_q4_k 32x${slots}x1", s"expert_pairs_q4_k 32x${slots}x1",
-      s"gated ${slots}x1x1", s"expert_pairs_q6_k 32x${slots}x1", s"expert_mix 1x${rows}x1",
+      s"expert_gather 1x${slots}x1", s"expert_pairs 32x${slots}x1", s"expert_pairs 32x${slots}x1",
+      s"gated ${slots}x1x1", s"expert_pairs 32x${slots}x1", s"expert_mix 1x${rows}x1",
     )
 
   private def shared(rows: Int): List[String] =
@@ -83,12 +83,12 @@ class CountDriverMoeSuite extends munit.FunSuite:
       assertEquals(CountDriver.calls(trace, "qwen35 prompt"), ("upload 4096" :: qPromptWithAllocs) :+ "download 128")
 
       val qDirect = ("upload 1024" :: qwen35Kernels(1).map("launch " + _)) :+ "download 128"
+      // Qwen3.5 keeps matrices. Its first delta layer uploads the row table where it uses it.
       val qDecode1 =
         val withTable = insertBefore(qDirect, "launch delta_mix 8x1x1", List("upload 32"))
         insertBefore(withTable, "launch attention 2x1x1", List("alloc 1024")) ++ List("wait context", "free")
       assertEquals(CountDriver.calls(trace, "qwen35 decode 1"), qDecode1)
-      assertEquals(CountDriver.calls(trace, "qwen35 decode 2"), qDirect)
-      assertEquals(CountDriver.calls(trace, "qwen35 decode 3"), qDirect)
+      for i <- 2 to 6 do assertEquals(CountDriver.calls(trace, s"qwen35 decode $i"), qDirect)
 
       val mPromptLaunches = moeKernels(4).map("launch " + _)
       val mPromptWithAllocs =
@@ -123,7 +123,7 @@ class CountDriverMoeSuite extends munit.FunSuite:
 
 object CountDriverMoeProbe:
   def steps(extra: Boolean): List[String] =
-    val qwen = "qwen35 prompt" :: (1 to 3).map(i => s"qwen35 decode $i").toList
+    val qwen = "qwen35 prompt" :: (1 to 6).map(i => s"qwen35 decode $i").toList
     val moe = "moe prompt" :: (1 to (if extra then 2 else 6)).map(i => s"moe decode $i").toList
     qwen ++ moe
 
@@ -194,6 +194,6 @@ object CountDriverMoeProbe:
   def main(args: Array[String]): Unit =
     CountDriver.verifyLoaded()
     val extra = args.contains("extra")
-    Qwen35MoeFixture().withFile(file => runModel(file, "qwen35", decodes = 3, extraStep = None))
+    Qwen35MoeFixture().withFile(file => runModel(file, "qwen35", decodes = 6, extraStep = None))
     pureAttentionMoe(file => runModel(file, "moe", decodes = if extra then 2 else 6, extraStep = Option.when(extra)("moe decode 2")))
     println("finished")

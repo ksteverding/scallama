@@ -4,9 +4,10 @@ import scallama.model.Transformer
 
 /** Helpers for cache salt and reuse in the scheduler's KV-sharing logic. */
 private[scallama] object CacheSalt:
-  /** The `cache_salt` of the request behind `command`; commands without a request carry none. */
+  /** The `cache_salt` of the request behind `command`. Commands without a request carry none. */
   def saltOf(command: Command): String = command match
     case Command.Generate(job) => job.request.cacheSalt
+    case lens: Command.Lens    => lens.salt
     case _                     => ""
 
   /** Whether `session` can keep serving `salt`: an empty slot or one that already holds `salt`. */

@@ -77,7 +77,7 @@ final class CpuKvOut(layout: KvLayout) extends KvOut[CpuBackend.Kv, Array[Float]
     if layout.pooled(layer) && pages > from then
       require(beyond(layer).isEmpty, s"the marked pages of layer $layer are not the first ones")
       val queries = Arrays.copyOfRange(q, row0 * heads * headDim, (row0 + rows) * heads * headDim)
-      val shares = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, (from until pages).map(page => marks(PageKey(layer, page))), cap)
+      val shares = KvOut.pageScores(queries, rows, heads, kvHeads, headDim, scale, (from until pages).map(page => marks(PageKey(layer, page))), cap)
       val previous = sums.getOrElse(layer, Array.emptyFloatArray)
       val sum = if previous.length < pages then Arrays.copyOf(previous, pages) else previous
       scallama.loop(pages - from)(at => sum(from + at) += shares(at))

@@ -8,7 +8,7 @@ import scala.annotation.tailrec
 // inside expressions).
 
 /** Turns scores into fractions that add up to one, in place. */
-def soften(scores: Array[Double]): Unit =
+def softmax(scores: Array[Double]): Unit =
   // The encoder does this for every query. Keep both reductions on primitive doubles.
   @tailrec def maximum(i: Int, top: Double): Double =
     if i == scores.length then top
@@ -22,5 +22,5 @@ def soften(scores: Array[Double]): Unit =
   loop(scores.length)(j => scores(j) /= all)
 
 /** `to += share · from`, for `n` values. */
-def weigh(from: Array[Float], fromAt: Int, share: Double, to: Array[Float], toAt: Int, n: Int): Unit =
+def addScaled(from: Array[Float], fromAt: Int, share: Double, to: Array[Float], toAt: Int, n: Int): Unit =
   loop(n)(d => to(toAt + d) += (share * from(fromAt + d)).toFloat)

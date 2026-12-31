@@ -4,7 +4,7 @@ import scallama.audio.AudioInput
 import Fixtures.ok
 import scallama.server.OpenAiServer
 import scallama.tokenizer.{Media, Message, Role}
-import scallama.video.{Ffmpeg, Shown, Video}
+import scallama.video.{Ffmpeg, VideoPiece, Video}
 import scallama.vision.{ImageInput, Qwen3Vision, Size}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
@@ -94,7 +94,7 @@ class VideoSuite extends munit.FunSuite:
       val heard = Ffmpeg.sound(file, 16000).ok
       assert(Math.abs(heard.length - 11 * 16000) < 3200, heard.length)
       // Only the asked stretch is decoded: five to six seconds, not the whole eleven.
-      val stretch = Ffmpeg.sound(file, 16000, Some(scallama.tokenizer.Stretch(5.0, 1.0))).ok
+      val stretch = Ffmpeg.sound(file, 16000, Some(scallama.tokenizer.Segment(5.0, 1.0))).ok
       assert(Math.abs(stretch.length - 16000) < 2000, stretch.length)
     }
     assert(Ffmpeg.withFile("this is no video".getBytes)(Ffmpeg.probe).isLeft)
@@ -302,7 +302,7 @@ class VideoSuite extends munit.FunSuite:
       val whole = Video.soundtrack(file, info, listener, "whole").ok
       assert(whole.exists(audio => Math.abs(audio.samples.length - 4 * 16000) < 4000), whole.map(_.samples.length))
       // A part is sought by its offset from the file, as the frames of a part are.
-      val part   = scallama.tokenizer.Stretch(2.0, 1.0)
+      val part   = scallama.tokenizer.Segment(2.0, 1.0)
       val inPart = info.copy(frames = Math.rint(part.seconds * info.rate).toInt, start = info.start + part.from)
       val heard  = Video.soundtrack(file, inPart, listener, "part", Some(part)).ok
       assert(heard.exists(audio => Math.abs(audio.samples.length - 16000) < 2000), heard.map(_.samples.length))
@@ -328,9 +328,9 @@ class VideoSuite extends munit.FunSuite:
       "-c:a", "pcm_s16le", "-pix_fmt", "yuv420p",
     )
     val shown = Video.read(video, eyes, Some(ears), 4096).ok
-    val (early, later) = shown.drop(2).span(_.isInstanceOf[Shown.Sound])
-    def hasTone(pieces: Seq[Shown]): Boolean = pieces.exists {
-      case Shown.Sound(audio, first, count) =>
+    val (early, later) = shown.drop(2).span(_.isInstanceOf[VideoPiece.Sound])
+    def hasTone(pieces: Seq[VideoPiece]): Boolean = pieces.exists {
+      case VideoPiece.Sound(audio, first, count) =>
         audio.samples.iterator.slice(first * ears.rowSamples, (first + count) * ears.rowSamples).exists(sample => math.abs(sample) > 0.02f)
       case _ => false
     }
@@ -345,31 +345,31 @@ class VideoSuite extends munit.FunSuite:
     val video        = withSpeech(sound => clip("blue", 11, Some(sound)))
     val shown        = Video.read(video, eyes, ears, 4096).ok
     // Twenty-two frames in eleven pairs: a time, a picture and the sound up to the next pair.
-    val pictures = shown.collect { case Shown.Picture(image) => image }
+    val pictures = shown.collect { case VideoPiece.Picture(image) => image }
     assertEquals(pictures.length, 11)
     assert(pictures.init.forall(_.later.isDefined) && pictures.forall(_.tokens == 10 * 8), pictures.map(_.tokens))
     assertEquals(pictures.map(_.digest).distinct.length, 11)
-    val times = shown.collect { case Shown.Words(text) => text }
+    val times = shown.collect { case VideoPiece.Words(text) => text }
     assertEquals((times.length, times.head), (11, "<0.2 seconds>"))
-    val sounds = shown.collect { case Shown.Sound(audio, first, count) => (audio.rows, first, count) }
+    val sounds = shown.collect { case VideoPiece.Sound(audio, first, count) => (audio.rows, first, count) }
     assertEquals(sounds.map(_(2)).sum, sounds.head(0))
     assert(sounds.length == 11 && Math.abs(sounds.head(0) - 138) <= 2, sounds)
     assertEquals(shown.take(3).map(_.ordinal), Seq(0, 1, 2))
     // Without ears the same pictures and no sound.
-    assertEquals(Video.read(video, eyes, None, 4096).ok.count { case _: Shown.Sound => true; case _ => false }, 0)
+    assertEquals(Video.read(video, eyes, None, 4096).ok.count { case _: VideoPiece.Sound => true; case _ => false }, 0)
 
     // With room for less, the frames are smaller and fewer pairs are shown, still from the
     // beginning of the video to its end, and all of the sound.
     val tight  = Video.read(video, eyes, ears, 600).ok
-    val fewer  = tight.collect { case Shown.Picture(image) => image }
-    val needed = fewer.map(_.tokens + 8).sum + tight.collect { case Shown.Sound(_, _, count) => count }.sum
+    val fewer  = tight.collect { case VideoPiece.Picture(image) => image }
+    val needed = fewer.map(_.tokens + 8).sum + tight.collect { case VideoPiece.Sound(_, _, count) => count }.sum
     assert(fewer.length >= 2 && fewer.length < 11 && needed <= 600, (fewer.length, needed))
     assert(fewer.forall(p => p.tokens < 80 && p.tokens >= 48), fewer.map(_.tokens))
     // A little less room costs size only: all eleven pairs are still there.
-    val smaller = Video.read(video, eyes, ears, 11 * 78 + 138).ok.collect { case Shown.Picture(image) => image }
+    val smaller = Video.read(video, eyes, ears, 11 * 78 + 138).ok.collect { case VideoPiece.Picture(image) => image }
     assert(smaller.length == 11 && smaller.forall(_.tokens < 80), smaller.map(_.tokens))
-    assertEquals(tight.collect { case Shown.Sound(_, _, count) => count }.sum, sounds.head(0))
-    val last = tight.collect { case Shown.Words(text) => text }.last
+    assertEquals(tight.collect { case VideoPiece.Sound(_, _, count) => count }.sum, sounds.head(0))
+    val last = tight.collect { case VideoPiece.Words(text) => text }.last
     assert(last.stripPrefix("<").takeWhile(_ != ' ').toDouble > 9.0, last)
   }
 
@@ -378,8 +378,8 @@ class VideoSuite extends munit.FunSuite:
     assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
     val (eyes, _) = inputs(model).get
     val video     = clip("red", 6)
-    def frames(room: Int) = Video.read(video, eyes, None, room).ok.collect { case Shown.Picture(image) => image }
-    def words(room: Int)  = Video.read(video, eyes, None, room).ok.collect { case Shown.Words(text) => text }
+    def frames(room: Int) = Video.read(video, eyes, None, room).ok.collect { case VideoPiece.Picture(image) => image }
+    def words(room: Int)  = Video.read(video, eyes, None, room).ok.collect { case VideoPiece.Words(text) => text }
     // Four per second where they fit, with the time behind the first and after five seconds.
     assertEquals(frames(100000).length, 24)
     assertEquals(words(100000), Seq("Video:", "[0m0.00s]", "[0m5.00s]"))
@@ -400,7 +400,7 @@ class VideoSuite extends munit.FunSuite:
       def reading: scallama.model.Reading = scallama.model.Reading.InOrder
       def encoder(backend: scallama.backend.Backend): scallama.vision.ImageEncoder = throw new UnsupportedOperationException("not encoded here")
     val video = made(".mp4", "-f", "lavfi", "-i", "color=c=red:s=1280x720:r=12:d=60", "-pix_fmt", "yuv420p")
-    val pictures = Video.read(video, eyes, None, 10_000_000).ok.collect { case Shown.Picture(image) => image }
+    val pictures = Video.read(video, eyes, None, 10_000_000).ok.collect { case VideoPiece.Picture(image) => image }
     val bytes    = pictures.map(image => image.image.width.toLong * image.image.height * 3).sum
     assert(bytes <= MediaLimits.VideoFrameBytes, s"${pictures.length} frames, $bytes bytes")
     assert(pictures.length < 60 * 4, pictures.length)
@@ -499,7 +499,7 @@ class VideoSuite extends munit.FunSuite:
     val (eyes, ears) = inputs(model).get
     val video = colours(8, "red", "green", "blue")
     // With room for all of it there is one part; with less, parts of the same length that cover it.
-    assertEquals(Video.parts(video, eyes, ears, 100000).ok, Seq(scallama.tokenizer.Stretch(0.0, 24.0)))
+    assertEquals(Video.parts(video, eyes, ears, 100000).ok, Seq(scallama.tokenizer.Segment(0.0, 24.0)))
     val parts = Video.parts(video, eyes, ears, 1024).ok
     assert(parts.length > 1 && parts.forall(p => Math.abs(p.seconds - 24.0 / parts.length) < 1e-9), parts)
     assertEqualsDouble(parts.last.until, 24.0, 1e-9)
@@ -507,11 +507,11 @@ class VideoSuite extends munit.FunSuite:
     // A part is a short video of its own: as many frames as its length asks for, at their usual
     // size, and the times written with them go on from where the part begins.
     val shown   = Video.read(video, eyes, ears, 1024, Some(parts(1))).ok
-    val stamped = shown.collect { case Shown.Words(text) => text.filter(c => c.isDigit || c == '.').toDouble }
+    val stamped = shown.collect { case VideoPiece.Words(text) => text.filter(c => c.isDigit || c == '.').toDouble }
     assert(stamped.nonEmpty && stamped.forall(t => t >= parts(1).from && t <= parts(1).until), s"$stamped in ${parts(1)}")
-    assertEquals(shown.count(_.isInstanceOf[Shown.Picture]), Math.max(2, Math.rint(parts(1).seconds).toInt))
+    assertEquals(shown.count(_.isInstanceOf[VideoPiece.Picture]), Math.max(2, Math.rint(parts(1).seconds).toInt))
     // The frames of a part are not taken for those of another, or of the whole.
-    def names(part: Option[scallama.tokenizer.Stretch]) = Video.read(video, eyes, ears, 1024, part).ok.collect { case Shown.Picture(image) => image.digest }.toSet
+    def names(part: Option[scallama.tokenizer.Segment]) = Video.read(video, eyes, ears, 1024, part).ok.collect { case VideoPiece.Picture(image) => image.digest }.toSet
     assert(names(Some(parts(0))).intersect(names(Some(parts(1)))).isEmpty && names(None).intersect(names(Some(parts(0)))).isEmpty)
   }
 

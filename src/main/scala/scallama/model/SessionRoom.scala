@@ -25,8 +25,8 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     host.foreach(_.prepare(position, position + n))
     reserveCardPages(n)
 
-  /** Whether the sequence, which nobody continues now, has released its device memory (`SessionCache.stow`). */
-  def stow(): Boolean = host.isEmpty && keys.stow(position)
+  /** Whether the sequence, which nobody continues now, has released its device memory (`SessionCache.spill`). */
+  def stow(): Boolean = host.isEmpty && keys.spill(position)
   def stowedBytes: Long = keys.stowedBytes
 
   /** The caller already admitted the mandatory input. A refused extension leaves it usable. */
@@ -101,13 +101,13 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     * pass scored.
     */
   def roomForNext: Boolean =
-    if host.isEmpty && keys.hasNext(position) then true
-    else (position < contextSize || keys.goesOn) && room(1)
+    if (host.isEmpty || paged && host.exists(_.residentPair)) && keys.hasNext(position) then true
+    else (position < contextSize || keys.slides) && room(1)
 
   /** A cache that continues has already tried to grow for the selected pass before it sizes its cut. */
   def admit(pendingCount: Int, limit: Int)(passLength: Int => Int): Either[ContextOverflow, Int] =
     val n = keys.selectPass(position, pendingCount, room => passLength(limit.min(room)))
-    Either.cond(n > 0 && room(n, grow = !keys.goesOn, want = pendingCount), n, full(n.max(1)))
+    Either.cond(n > 0 && room(n, grow = !keys.slides, want = pendingCount), n, full(n.max(1)))
 
   /** The bytes that are still available before the sequence holds `n` more rows: host memory
     * for a split model, whose part on the card was allocated at load.
@@ -116,11 +116,28 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     val end = position.toLong + n
     host.fold(keys.lacking(end, position))(_.lacking(end, position))
 
-  def overflow(n: Int): Option[ContextOverflow] = Option.unless(room(n))(full(n))
+  /** A direct batch checks every sequence before it reserves any pages. Two resident
+    * ranges have the same capacity. Defer the first range's page allocation to
+    * reserveAppend so a later sequence can still refuse the batch without taking pages.
+    */
+  def overflow(n: Int): Option[ContextOverflow] =
+    val fits = host match
+      case Some(stage) if paged && stage.residentPair => keys.room(position.toLong + n, position)
+      case _ => room(n)
+    Option.unless(fits)(full(n))
+
+  /** Both ranges already hold the whole context. Ask if the entire input fits
+    * after a possible cut, without cutting until the other sessions agree.
+    */
+  private[model] def checkCut(n: Int): Unit =
+    if keys.selectPass(position, n, _ => n) != n then throw full(n)
 
   private def full(n: Int): ContextOverflow =
     val end = position.toLong + n
-    ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(host.fold(contextSize)(_.reach(end))))
+    val limit = host match
+      case Some(stage) if !stage.residentPair || end <= contextSize => stage.reach(end)
+      case _ => contextSize
+    ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(limit))
 
 private[scallama] object SessionRoom:
   /** The least amount a cache grows by once it is no longer doubled. The cache grows by
@@ -151,12 +168,12 @@ private[scallama] object SessionRoom:
     * to the device, give its memory back too, so that both can come back without the
     * extra rows for growth.
     */
-  private[model] def restore(preferred: Int, least: Int, rows: Int, beside: SessionCache.Beside)(load: Int => Unit): Unit =
+  private[model] def restore(preferred: Int, least: Int, rows: Int, beside: SessionCache.CacheExtra)(load: Int => Unit): Unit =
     val saved = beside.stowedBytes > 0
     def attempt(size: Int): Unit =
       try load(size)
       catch case error if refused(error) =>
-        if saved then beside.stow(rows)
+        if saved then beside.spill(rows)
         if size > least then attempt(least) else throw error
     attempt(preferred)
 

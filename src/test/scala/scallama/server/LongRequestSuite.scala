@@ -288,7 +288,7 @@ class LongRequestSuite extends munit.FunSuite:
       val scope = WorkScope(seconds(30), () => now.addAndGet(seconds(1)))
       val inbox = LinkedBlockingQueue[Command]()
       val reply = CompletableFuture[Either[Rejection, Seq[Seq[Double]]]]()
-      val asks = Seq.fill(20)(decision.Ask(Array.fill(6)(1), decision.Reading.Labels(Seq(Seq(1, 2))), 0))
+      val asks = Seq.fill(20)(decision.Ask(Array.fill(6)(1), decision.ScoreSource.Labels(Seq(Seq(1, 2))), 0))
       scope.run(inbox.put(Command.Decide(asks, Nil, reply)))
       reply.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
       Scheduler(model, None, None, None, None, EngineOptions(device = Device.Cpu, contextSize = 64), false, Metrics(), Set.empty, inbox).run()

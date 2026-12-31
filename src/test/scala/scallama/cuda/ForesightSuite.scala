@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import java.lang.foreign.ValueLayout.{JAVA_INT, JAVA_LONG}
 import scala.util.Using
-import scallama.backend.Foreseen
+import scallama.backend.EarlyLaunches
 
 /** What is foreseen of a pass from the passes before it: the same launches, each argument moved
   * once more by the step it moved before. (That the device then computes what the host asks
@@ -89,10 +89,11 @@ class ForesightSuite extends munit.FunSuite:
   }
 
   // A pass driven through the state of what is foreseen, against a driver without a device.
-  private def pass(f: Foresight, at: Int, arguments: Seq[Long], first: () => Unit = () => (), gridX: Int = 1, pages: Foresight.Pages = Seq.empty): Boolean =
+  private def pass(f: Foresight, at: Int, arguments: Seq[Long], first: () => Unit = () => (), gridX: Int = 1, pages: Foresight.Pages = Seq.empty,
+      meanwhile: () => Unit = () => ()): Boolean =
     Using.resource(Arena.ofConfined()) { arena =>
       val values = arena.allocate(JAVA_LONG, Foresight.MaxArgs)
-      f.begin("pass", Seq(at), () => (), pages)
+      f.begin("pass", Seq(at), meanwhile, pages)
       first()
       arguments.zipWithIndex.foreach { (argument, i) =>
         values.set(JAVA_LONG, 0L, argument)
@@ -110,16 +111,34 @@ class ForesightSuite extends munit.FunSuite:
         def one(i: Int, mapping: (CudaKvPages.Published, Int)) =
           assert(pass(f, i, Seq(i.toLong), () => if direct then f.directPage(), pages = Seq(mapping)))
         (0 to 3).foreach(i => one(i, initial -> 0))
-        assertEquals(f.counts, Foreseen(1L, 0L))
+        assertEquals(f.counts, EarlyLaunches(1L, 0L))
         one(4, change)
         val moved = change._1.at != initial.at
-        assertEquals(f.counts, Foreseen(if direct || moved then 1L else 2L, 0L), clues(direct, moved))
+        assertEquals(f.counts, EarlyLaunches(if direct || moved then 1L else 2L, 0L), clues(direct, moved))
       }
   }
 
   /** Three passes in step from `from`: two launches, each argument one further each time. */
   private def steps(f: Foresight, from: Int): Unit =
     (from to from + 2).foreach(at => assert(pass(f, at, Seq(100L + at, 200L + at)), s"pass at $at"))
+
+  test("a pass is run again if the caller's work asked something of the device while the graph ran") {
+    def check(work: Foresight => Unit): Unit =
+      val fake  = ForesightFakeGraphs()
+      val waits = java.util.concurrent.atomic.AtomicInteger()
+      Using.resource(Foresight(fake.api, fake.check, () => waits.incrementAndGet(): Unit)) { f =>
+        steps(f, 0)
+        assert(!pass(f, 3, Seq(103L, 203L), meanwhile = () => work(f)))
+        assert(waits.get > 0, "the graph has to end first")
+        assertEquals(f.counts, EarlyLaunches(1L, 1L))
+        steps(f, 3)
+        assert(pass(f, 6, Seq(106L, 206L)))
+        assertEquals(f.counts, EarlyLaunches(2L, 1L))
+      }
+    check(_.other())
+    check(_.reads())
+    check(_.memory())
+  }
 
   test("a changed launch, an extra launch or a missing tail each invalidates the whole prediction") {
     for calls <- Seq(Seq(903L, 203L), Seq(103L, 903L), Seq(103L, 203L, 303L), Seq(103L), Seq.empty[Long]) do
@@ -128,10 +147,10 @@ class ForesightSuite extends munit.FunSuite:
         steps(f, 0)
         assert(!pass(f, 3, calls), clues(calls))
         val launched = if calls.isEmpty then 0L else 1L
-        assertEquals(f.counts, Foreseen(launched, launched), clues(calls))
+        assertEquals(f.counts, EarlyLaunches(launched, launched), clues(calls))
         steps(f, 3)
         assert(pass(f, 6, Seq(106L, 206L)))
-        assertEquals(f.counts, Foreseen(launched + 1, launched))
+        assertEquals(f.counts, EarlyLaunches(launched + 1, launched))
       }
   }
 
@@ -150,7 +169,7 @@ class ForesightSuite extends munit.FunSuite:
         values.set(JAVA_LONG, 0, 203L)
         assert(f.takes(11L, 1, 1, 32, values, 1))
         assert(!f.end())
-        assertEquals(f.counts, Foreseen(1L, 1L))
+        assertEquals(f.counts, EarlyLaunches(1L, 1L))
       }
     }
   }
@@ -207,7 +226,7 @@ class ForesightSuite extends munit.FunSuite:
     Using.resource(Foresight(fake.api, fake.check, () => ())) { f =>
       steps(f, 0)
       assert(pass(f, 3, Seq(103L, 203L)))
-      assertEquals(f.counts, Foreseen(0L, 0L))
+      assertEquals(f.counts, EarlyLaunches(0L, 0L))
     }
   }
 
@@ -268,11 +287,11 @@ class ForesightSuite extends munit.FunSuite:
         assertEquals(done.get, 0, "the device was given nothing yet")
         assert(!f.abandon(), "nothing ran early")
       }
-      assertEquals((done.get, waits.get, f.counts), (1, 0, Foreseen(0L, 0L)))
+      assertEquals((done.get, waits.get, f.counts), (1, 0, EarlyLaunches(0L, 0L)))
       fake.launchCode.set(0)
       steps(f, 3)
       assert(pass(f, 6, Seq(106L, 206L)))
-      assertEquals(f.counts, Foreseen(1L, 0L))
+      assertEquals(f.counts, EarlyLaunches(1L, 0L))
     }
   }
 
@@ -319,7 +338,7 @@ class ForesightSuite extends munit.FunSuite:
       // Nodes 100..104: 100 -> {}, 101 -> {100}, 102 -> {100}, 103 -> {100}, 104 -> {101, 102, 103}.
       assertEquals(fake.depsOf, List(Nil, List(100L), List(100L), List(100L), List(101L, 102L, 103L)))
       assert(runPass(3, grouped = true))
-      assertEquals(f.counts, Foreseen(1L, 0L))
+      assertEquals(f.counts, EarlyLaunches(1L, 0L))
       // Changing grouping on the next pass misses and rebuilds with serial chain dependencies.
       assert(!runPass(4, grouped = false))
       (4 to 6).foreach(at => assert(runPass(at, grouped = false)))

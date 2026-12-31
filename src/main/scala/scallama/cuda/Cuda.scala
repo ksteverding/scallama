@@ -6,7 +6,7 @@ import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.util.Objects
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
-import scallama.backend.{Foreseen, HostMemory, MemoryUse}
+import scallama.backend.{EarlyLaunches, HostMemory, MemoryUse}
 import scala.collection.mutable
 import scala.util.Using
 import scala.util.control.NonFatal
@@ -282,7 +282,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     * Each event can make the work wait for the copies given before it was set. This is how
     * pages come back while earlier layers compute (`CudaKvOut`).
     */
-  final class Beside private[Driver] (marks: Int) extends AutoCloseable:
+  final class CopyStream private[Driver] (marks: Int) extends AutoCloseable:
     private def made(what: String, create: MemorySegment => Int): MemorySegment =
       check(what, create(out))
       out.get(ADDRESS, 0)
@@ -362,7 +362,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       bind()
       handles.close(finish, state.waitForContext)
 
-  def beside(marks: Int): Beside = Beside(marks)
+  def copyStream(marks: Int): CopyStream = CopyStream(marks)
 
   def synchronize(): Unit = scallama.EncoderTiming("driver-sync", 1) {
     bind()
@@ -379,10 +379,10 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
     * the prediction could write. `meanwhile` is run once: when the device has been given
     * the pass, or before the pass if it is not launched early.
     */
-  def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit)(pass: => A): A =
-    foreseen(of, at, meanwhile, Seq.empty)(pass)
+  def withForesight[A](of: Any, at: Seq[Int], meanwhile: () => Unit)(pass: => A): A =
+    withForesight(of, at, meanwhile, Seq.empty)(pass)
 
-  private[cuda] def foreseen[A](of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Foresight.Pages,
+  private[cuda] def withForesight[A](of: Any, at: Seq[Int], meanwhile: () => Unit, pages: Foresight.Pages,
       beforeAhead: () => Unit = () => (), restore: () => Unit = () => ())(pass: => A): A =
     def walked(handoff: () => Unit, arm: () => Unit): Option[A] = Closing.constructing { rollback =>
       bind()
@@ -391,7 +391,7 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       val result = pass
       bind()
       // Only a pass that was launched early on the device has saved the state it may have to restore.
-      val ahead = foresight.launchedAhead
+      val ahead = foresight.launchedEarly
       if foresight.end() then Some(result) else { if ahead then restore(); None }
     }
     if profiling then
@@ -408,19 +408,19 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
       first.orElse(walked(() => (), () => ())).getOrElse(throw IllegalStateException("a pass that was not given ahead was missed"))
 
   /** How many passes were launched early on the device, and how many of those had to be repeated. */
-  def foreseenPasses: Foreseen = foresight.counts
+  def foreseenPasses: EarlyLaunches = foresight.counts
 
   /** Called before something is read back that the rest of the pass depends on. */
   private[cuda] def decides(): Unit = foresight.decides()
   private[cuda] def directPage(): Unit = foresight.directPage()
-  private[cuda] def launchedAhead: Boolean = foresight.launchedAhead
+  private[cuda] def reclaimSnapshot(): Boolean = foresight.reclaimSnapshot()
   private[cuda] def submittingDirectly: Boolean = foresight.submittingDirectly
   private[cuda] def parallel[A](body: => A): A = foresight.parallel(body)
 
   /** cuBLAS cannot interrupt a graph. A gather into growing scratch must also keep the
     * pass from being launched early when it comes before the first launch of the pass.
     */
-  def aside(gathering: Boolean = false): Unit =
+  def outsideGraph(gathering: Boolean = false): Unit =
     bind()
     foresight.other(evenFirst = gathering)
 

@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{ChatTemplate, HistoryJson, Message, Piece, ResponseReader, Role, SampledText, ToolCall}
+import scallama.tokenizer.{ChatTemplate, HistoryJson, Message, ResponseEvent, ResponseReader, Role, SampledText, ToolCall}
 import scallama.tokenizer.templates.Qwen3Coder
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -110,9 +110,9 @@ class RepeatedToolCallsSuite extends munit.FunSuite:
       everySplit(state, wire)(s => s.canStop && s.atCallEnd)
       val reader = ResponseReader(ChatTemplate.Granite4, thinking = open.isEmpty, tools = tools).parallel
       val events = wire.grouped(1).toVector.flatMap(reader.feed) ++ reader.finish()
-      assertEquals(events.collect { case Piece.Reasoning(s) => s }.mkString, fake)
-      assertEquals(events.collect { case Piece.CallStart(name) => name }, Seq("find", "find_id"))
-      assertEquals(events.collect { case Piece.CallEnd(valid) => valid }, Seq(true, true))
+      assertEquals(events.collect { case ResponseEvent.Reasoning(s) => s }.mkString, fake)
+      assertEquals(events.collect { case ResponseEvent.CallStart(name) => name }, Seq("find", "find_id"))
+      assertEquals(events.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true, true))
       assert(state.step(bytes(open + "private" + closeThought + "<tool_call>")).exists(!_.canStop))
       assert(state.step(bytes(open + "private" + closeThought + "answer<tool_call>")).exists(_.canStop))
     val plain = CoderToolGrammar.start(xml, None, multiple = true, thinking = true)
@@ -129,7 +129,7 @@ class RepeatedToolCallsSuite extends munit.FunSuite:
     val body = raw.map((k, v) => s"<parameter=$k>\n$v\n</parameter>\n").mkString + "</function>\n</tool_call>"
     val args = ujson.Obj("city" -> "Paris", "days" -> ujson.Arr(1, 2), "ready" -> true, "later" -> false, "missing" -> ujson.Null,
       "label" -> "True", "unknown" -> "None")
-    assertEquals(body.grouped(3).toVector.flatMap(reader.feed) ++ reader.finish(), Seq(Piece.Calls(Seq(ToolCall("lookup", args)))))
+    assertEquals(body.grouped(3).toVector.flatMap(reader.feed) ++ reader.finish(), Seq(ResponseEvent.Calls(Seq(ToolCall("lookup", args)))))
   }
 
   test("Granite replays exact scalar and nested integer arguments with native parameter formatting") {

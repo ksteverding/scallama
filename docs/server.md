@@ -14,7 +14,7 @@ server and connect programs to it. Every route, field, limit and error is in the
 | Option | What it does |
 |---|---|
 | `--host`, `--port` | Where the server listens |
-| `--parallel N` | How many requests decode together: 4 by default, 1 with `--draft` or `--assistant`, at most 32 |
+| `--parallel N` | How many requests decode together: 4 by default, 1 with `--draft`, at most 32 |
 | `--context N` | The positions (tokens) of a request, its answer included |
 | `--embedding-model M` | Loads a text encoder beside the decoder |
 

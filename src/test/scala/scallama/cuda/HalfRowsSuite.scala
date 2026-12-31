@@ -15,7 +15,7 @@ class HalfRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         def upload(bytes: java.lang.foreign.MemorySegment): DevPtr =
           val native = host.allocate(bytes.byteSize())
@@ -52,7 +52,7 @@ class HalfRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         assume(kernels.fewHalf.isDefined, "needs the float16 tile kernel")
         def tiles(halfRows: Option[Boolean]) = RowProducts(driver, kernels, None, None, throttled = false, halfRows = halfRows).halfTiles(8, 768)
@@ -103,7 +103,7 @@ class HalfRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val (rows, cols, n) = (17, 64, 4)
         val rng = Random(4201L)

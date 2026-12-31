@@ -6,7 +6,7 @@ import scallama.{CompletionRequest, Device, Engine, EngineOptions, Fixtures, Pro
 import scallama.Fixtures.ok
 import scallama.gguf.GgufFile
 import scallama.sampling.{Sampler, SamplingParams}
-import scallama.backend.{CpuBackend, CpuQ8Kv, Heads, HeldRows, KvCacheType, KvLayout, OverRows, Span}
+import scallama.backend.{CpuBackend, CpuQ8Kv, Heads, ForeignRows, KvCacheType, KvLayout, OverRows, Span}
 import java.lang.foreign.{Arena, ValueLayout}
 import scallama.cpu.{DenseProducts, ExpertArithmetic}
 
@@ -42,7 +42,7 @@ class DenseLayersSuite extends munit.FunSuite:
       override private[scallama] def densePlacement(file: GgufFile): Option[DensePlacement] = Some(split)
       override private[scallama] def overRows: Option[OverRows[Buf, Weight]] = Some(new OverRows[Buf, Weight]:
         def supports(shape: Heads, cap: Option[Float], packed: Boolean): Boolean = packed == (format == KvCacheType.Q8)
-        def attend(q: Buf, rows: HeldRows, span: Span, shape: Heads, scale: Float, out: Buf, sinks: Option[Weight]): Unit =
+        def attend(q: Buf, rows: ForeignRows, span: Span, shape: Heads, scale: Float, out: Buf, sinks: Option[Weight]): Unit =
           calls += span
           // A ring holds the rows from the window of the batch's first row on, no earlier ones.
           val start = if shape.window == Int.MaxValue then 0 else (span.pos0 - shape.window + 1).max(0)
@@ -367,7 +367,7 @@ class DenseLayersSuite extends munit.FunSuite:
           val delayed = new DenseStage:
             def select(layer: Int): Unit = ()
             def prefers(rows: Int) = false
-            override def singleton[A](run: => A): A = { Thread.sleep(8); run }
+            override def singleRow[A](run: => A): A = { Thread.sleep(8); run }
           val passes = mutable.ArrayBuffer.empty[String]
           val clock = new DenseTiming(() => (), msg => passes += msg: Unit)
           val split = DensePlacement(2, cpu, Some(delayed), "fixture split", partner = DensePlacement.Draft(cost = price, host = Option.when(drafting)(hostDraft)),

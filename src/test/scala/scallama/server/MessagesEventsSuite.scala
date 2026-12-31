@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt}
-import scallama.tokenizer.{ChatTemplate, Message, Piece, ResponseReader, Role, ToolCall}
+import scallama.tokenizer.{ChatTemplate, Message, ResponseEvent, ResponseReader, Role, ToolCall}
 import scala.collection.mutable.ArrayBuffer
 
 class MessagesEventsSuite extends munit.FunSuite:
@@ -28,8 +28,8 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Content("Hel"), ev)
-    w.piece(Piece.Content("lo"), ev)
+    w.piece(ResponseEvent.Content("Hel"), ev)
+    w.piece(ResponseEvent.Content("lo"), ev)
     w.finish(result("Hello"), "stop", includeUsage = true, ev)
     assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "content_block_delta",
       "content_block_stop", "message_delta", "message_stop"))
@@ -60,7 +60,7 @@ class MessagesEventsSuite extends munit.FunSuite:
       val ev = Recorded()
       val w = writer(display)
       w.start(ev)
-      w.piece(Piece.Reasoning("why"), ev)
+      w.piece(ResponseEvent.Reasoning("why"), ev)
       w.finish(result(""), "stop", includeUsage = true, ev)
       assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "content_block_delta",
         "content_block_stop", "message_delta", "message_stop"))
@@ -76,10 +76,10 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.CallStart("lookup"), ev)
-    w.piece(Piece.Arguments("""{"q":"""), ev)
-    w.piece(Piece.Arguments("""1}"""), ev)
-    w.piece(Piece.CallEnd(true), ev)
+    w.piece(ResponseEvent.CallStart("lookup"), ev)
+    w.piece(ResponseEvent.Arguments("""{"q":"""), ev)
+    w.piece(ResponseEvent.Arguments("""1}"""), ev)
+    w.piece(ResponseEvent.CallEnd(true), ev)
     w.finish(result(""), "tool_calls", includeUsage = true, ev)
     assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "content_block_delta",
       "content_block_stop", "message_delta", "message_stop"))
@@ -96,7 +96,7 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Calls(Seq(ToolCall("a", ujson.Obj("x" -> 1)), ToolCall("b", ujson.Obj("y" -> 2)))), ev)
+    w.piece(ResponseEvent.Calls(Seq(ToolCall("a", ujson.Obj("x" -> 1)), ToolCall("b", ujson.Obj("y" -> 2)))), ev)
     w.finish(result(""), "tool_calls", includeUsage = true, ev)
     assertEquals(ev.names, Seq("message_start",
       "content_block_start", "content_block_delta", "content_block_stop",
@@ -112,7 +112,7 @@ class MessagesEventsSuite extends munit.FunSuite:
       val ev = Recorded()
       val w = writer()
       w.start(ev)
-      w.piece(Piece.Content("partial"), ev)
+      w.piece(ResponseEvent.Content("partial"), ev)
       w.finish(result("partial", finish), "length", includeUsage = true, ev)
       assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "content_block_stop",
         "message_delta", "message_stop"))
@@ -124,9 +124,9 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.CallStart("lookup"), ev)
-    w.piece(Piece.Arguments("""{"q":"""), ev)
-    w.piece(Piece.CallEnd(true), ev)
+    w.piece(ResponseEvent.CallStart("lookup"), ev)
+    w.piece(ResponseEvent.Arguments("""{"q":"""), ev)
+    w.piece(ResponseEvent.CallEnd(true), ev)
     w.finish(result("", stopSequence = Some("END")), "stop", includeUsage = true, ev)
     val delta = ev.json("message_delta").head("delta")
     assertEquals((delta("stop_reason").str, delta("stop_sequence").str), ("stop_sequence", "END"))
@@ -138,9 +138,9 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.CallStart("lookup"), ev)
-    w.piece(Piece.Arguments("{bad"), ev)
-    w.piece(Piece.CallEnd(false), ev)
+    w.piece(ResponseEvent.CallStart("lookup"), ev)
+    w.piece(ResponseEvent.Arguments("{bad"), ev)
+    w.piece(ResponseEvent.CallEnd(false), ev)
     w.finish(result(""), "stop", includeUsage = true, ev)
     assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "content_block_stop",
       "message_delta", "message_stop"))
@@ -153,8 +153,8 @@ class MessagesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Content("partial"), ev)
-    w.fail(Refusal.invalid("boom"), ev)
+    w.piece(ResponseEvent.Content("partial"), ev)
+    w.fail(HttpError.invalid("boom"), ev)
     assertEquals(ev.names, Seq("message_start", "content_block_start", "content_block_delta", "error"))
     val error = ev.json("error").head
     assertEquals(error("type").str, "error")
@@ -164,7 +164,7 @@ class MessagesEventsSuite extends munit.FunSuite:
 
   test("a stream that fails before its first event starts with message_start") {
     val ev = Recorded()
-    writer().fail(Refusal.invalid("out of time"), ev)
+    writer().fail(HttpError.invalid("out of time"), ev)
     assertEquals(ev.names, Seq("message_start", "error"))
   }
 
@@ -186,7 +186,7 @@ class MessagesEventsSuite extends munit.FunSuite:
     w.alive(ev)
     assertEquals(ev.names.drop(before), Seq("content_block_delta"))
     assertEquals(ev.json("content_block_delta").last("delta")("thinking").str, "")
-    w.piece(Piece.Content("hi"), ev)
+    w.piece(ResponseEvent.Content("hi"), ev)
     assertEquals(ev.names.takeRight(4), Seq("content_block_delta", "content_block_stop", "content_block_start", "content_block_delta"))
   }
 

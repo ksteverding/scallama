@@ -3,8 +3,8 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.JAVA_FLOAT
 import java.util.concurrent.{ExecutionException, Executors}
-import scallama.{Engine, Fixtures}
-import scallama.backend.{Activation, Backend, Closing, CpuBackend, ExpertLoad, Footprint, KvLayout, Preparing}
+import scallama.{Engine, Fixtures, Sizes}
+import scallama.backend.{Activation, Backend, Closing, CpuBackend, ExpertLoad, Footprint, KvLayout, StartProgress}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.collection.mutable
 import scala.util.Using
@@ -16,7 +16,8 @@ class ExpertCacheSuite extends munit.FunSuite:
 
   private val count = 68
   private val first = 0 until 64
-  private val bytes = 3L * JAVA_FLOAT.byteSize()
+  /** An expert has three numbers, and its slot ends on a whole load boundary. */
+  private val bytes = Sizes.aligned(3L * JAVA_FLOAT.byteSize(), DevExperts.LoadBoundary)
 
   /** No layer here has down matrices that the card writes anew. */
   private def unneeded: Driver#Kernel = fail("a kernel was asked for")
@@ -216,7 +217,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       try
         val set = register(cache)
         val decoded = DecodedWeights(memory, () => false)
-        val message = cache.prefetch(0L, false, decoded, Preparing.Silent).get.line(8192)
+        val message = cache.prefetch(0L, false, decoded, StartProgress.Silent).get.line(8192)
         val required = s"one token needs at least ${cap + 1} bytes"
         assert(message.contains(required) && message.contains(s"cap has $cap bytes left"), message)
         assert(intercept[IllegalArgumentException](cache.locate(set, Seq(0), true)).getMessage.contains(required))
@@ -237,10 +238,10 @@ class ExpertCacheSuite extends munit.FunSuite:
         register(cache)
         val free = memory.free
         val cannotFit = free + block
-        assertEquals(cache.prefetch(cannotFit, false, decoded, Preparing.Silent), Some(ExpertLoad.Context))
+        assertEquals(cache.prefetch(cannotFit, false, decoded, StartProgress.Silent), Some(ExpertLoad.Context))
         assertEquals(decoded.heldBytes, block)
         val canLend = free - Footprint.ScratchReserve + block / 2
-        assertEquals(cache.prefetch(canLend, false, decoded, Preparing.Silent), Some(ExpertLoad.Fill(count * bytes)))
+        assertEquals(cache.prefetch(canLend, false, decoded, StartProgress.Silent), Some(ExpertLoad.Fill(count * bytes)))
         assertEquals(decoded.heldBytes, 0L)
         assertEquals(cache.usage.map(_.loaded), Some(count.toLong))
       finally cache.close()
@@ -257,7 +258,7 @@ class ExpertCacheSuite extends munit.FunSuite:
       budget.leave(Footprint.ScratchReserve + count * bytes)
       val _ = operand(4096)
       assert(operand.capacity >= 4096)
-      val choice = cache.prefetch(0L, false, backend.setup.decodedWeights, Preparing.Silent)
+      val choice = cache.prefetch(0L, false, backend.setup.decodedWeights, StartProgress.Silent)
       assertEquals(choice, Some(ExpertLoad.Fill(count * bytes)))
       assertEquals(operand.capacity, 0L)
     }
@@ -459,7 +460,7 @@ class ExpertCacheSuite extends munit.FunSuite:
         val cache = ExpertCache(driver, memory, Some(2 * slot), unneeded)
         try
           val set = cache.register(gate, up, down, used = 2)
-          val choice = cache.start(0L, None, false, DecodedWeights(memory, () => false), Preparing.Silent, None)
+          val choice = cache.start(0L, None, false, DecodedWeights(memory, () => false), StartProgress.Silent, None)
           assert(choice.exists { case ExpertLoad.Hybrid(_) => true; case _ => false }, clues(choice))
           memory.ready(check = true)
           val placed = cache.placement(set).collect { case h: cache.Hybrid => h }.get

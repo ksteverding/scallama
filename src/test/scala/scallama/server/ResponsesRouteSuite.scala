@@ -120,7 +120,7 @@ class ResponsesRouteSuite extends munit.FunSuite:
     val ingress = HttpIngress(ServingLimits.resolve(64L << 20, Map.empty))
     def header(path: String): Option[String] =
       val ex = HttpIngressSuite.Exchange(path, ByteArrayInputStream(Array.emptyByteArray), ByteArrayOutputStream())
-      ingress.refuse(ex, Refusal(500, "tool_call_missing", "no call"))
+      ingress.refuse(ex, HttpError(500, "tool_call_missing", "no call"))
       Option(ex.headers.getFirst("x-should-retry"))
     assertEquals(header("/v1/responses"), None)
     assertEquals(header("/v1/messages"), Some("false"))

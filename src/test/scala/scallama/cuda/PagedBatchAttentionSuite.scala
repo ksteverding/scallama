@@ -129,7 +129,7 @@ class PagedBatchAttentionSuite extends munit.FunSuite:
       val blas = Try(Cublas(driver)).toOption
       assume(blas.isDefined, "needs cuBLAS")
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val shape = Heads(4, 2, 64, 256)
         val positions = 193
@@ -145,7 +145,7 @@ class PagedBatchAttentionSuite extends munit.FunSuite:
         caches.store(paged, 0, Span(0, positions, 0), history, history)
         val query = zeros(shape.heads * shape.headDim)
         val out = zeros(shape.heads * shape.headDim)
-        val store = Remembered(Kept(None), "test device")
+        val store = MeasureStore(FileStore(None), "test device")
         def check(cell: Way, forced: Option[Way], direct: Boolean): Unit =
           store(AttentionPlan.key(shape, positions, 1)) = s"1:$positions:${cell.name}"
           val by = Attention(driver, memory, kernels, false, blas, 9, only = forced, remembered = Some(store))

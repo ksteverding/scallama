@@ -28,9 +28,9 @@ class Qwen4IndexSuite extends munit.FunSuite:
         val model = Transformer(cpu, file, maxBatch = 32)
         val ix = model.config.indexer.get
         val slots = 3
-        val growth = scallama.LoadParts.stateGrowth(model, 64, 256, slots)
+        val growth = scallama.SlotMemory.stateGrowth(model, 64, 256, slots)
         assertEquals(growth, slots * (256 - 64) / ix.block * ix.headDim * 4L)
-        val later = scallama.LoadParts.laterState(model, 256, slots, 64)
+        val later = scallama.SlotMemory.laterState(model, 256, slots, 64)
         assertEquals(later, growth + (slots - 1) * model.config.statePlanes(64).sum)
       }
     }

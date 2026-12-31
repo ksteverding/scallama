@@ -12,7 +12,7 @@ val Qwen35Thinking = Qwen35Format(opensReasoning = true, alwaysThinks = true)
 /** Qwen3.5 whose prompt opens the block only when asked. */
 val Qwen35Switchable = Qwen35Format(opensReasoning = true)
 
-/** The turns of Qwen3.5, Qwen3.6, Qwen3.8 and Ornith. Calls are Coder's XML. No text has white space
+/** The turns of Qwen3.5, Qwen3.6, Qwen3.8 with its Flash Next, and Ornith. Calls are Coder's XML. No text has white space
   * around it, and an answer after the last question has its block for thoughts even if there
   * were none. The models differ in the points below, which `Qwen35Format.of` reads from the
   * template in the file.
@@ -24,9 +24,11 @@ val Qwen35Switchable = Qwen35Format(opensReasoning = true)
   * @param efforts       the sentences that begin the system turn when the model reasons with
   *                      this effort. An effort without a sentence is the one the model has
   *                      without being told.
+  * @param thinksUnasked whether the model reasons when a request leaves it open
   */
 final case class Qwen35Format(opensReasoning: Boolean = false, override val alwaysThinks: Boolean = false, keepsThoughts: Boolean = false,
-    jsonScalars: Boolean = false, efforts: Map[ReasoningEffort, String] = Map.empty, effort: Option[ReasoningEffort] = None) extends Qwen3Family:
+    jsonScalars: Boolean = false, efforts: Map[ReasoningEffort, String] = Map.empty, effort: Option[ReasoningEffort] = None,
+    override val thinksUnasked: Boolean = false) extends Qwen3Family:
   import ReasoningEffort.{High, Max, XHigh}
 
   override def withEffort(level: Option[ReasoningEffort]): Qwen35Format = copy(effort = level)
@@ -62,6 +64,12 @@ final case class Qwen35Format(opensReasoning: Boolean = false, override val alwa
 
 object Qwen35Format:
   private val sentence = """== '(low|medium|xhigh)' %}\s*\{%- set reasoning_instructions = '([^'\\]*)'""".r
+
+  /** Whether a file of Qwen4's architecture has these turns and not Qwen4's own. Flash Next has:
+    * its publisher gives it the template of Qwen3.8.
+    */
+  def recognizes(template: String): Boolean =
+    template.contains("resolved_reasoning_effort") && template.contains("<think>\\n\\n</think>\\n\\n")
 
   /** The format of a file, by what its own template does. */
   def of(template: String): Qwen35Format =

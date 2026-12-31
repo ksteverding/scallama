@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scala.collection.mutable
 import scallama.Sizes.aligned
-import scallama.backend.{BlockChoice, BlockPlaces, BlockTurn, KvCacheType, NgramWeights, Span, StreamMixer, StreamOps, StreamSize}
+import scallama.backend.{BlockChoice, BlockPlaces, BlockRotation, KvCacheType, NgramWeights, Span, StreamMixer, StreamOps, StreamSize}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
 import scallama.cuda.KernelCache.Input
 import scallama.gguf.GgmlType
@@ -81,7 +81,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
   // A mixer for a few rows, run in the three kernels of streams.cu with the arithmetic of `apart`.
   private[cuda] def fused(state: DevBuf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[DevWeight], mixed: DevBuf, into: DevBuf): Unit =
     import size.{count, dim, width}
-    val (lowRows, shareRows) = (mixer.down.rows, mixer.shares.fold(0)(_.rows))
+    val (lowRows, shareRows) = (mixer.down.rows, mixer.streamGates.fold(0)(_.rows))
     val elements = n.toLong * width
     val normalized = floats(streams, elements)
     // Keep each array on a 256-byte boundary. Each group of 32 codes has a float scale and sum.
@@ -95,7 +95,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
     val sharedWarps = if width >= 4096 then 4 else if width >= 2048 then 2 else 1
     val downBlocks = lowRows / CudaStreams.DownRows
     mixDown(mixer.down.tpe).launch(downBlocks + (if shareRows > 0 then 1 else 0), n, CudaStreams.DownRows * sharedWarps * Warp)(
-      mixer.down.ptr, mixer.shares.fold(DevPtr.Null)(_.ptr), xq, xd, xs, raw, into.ptr, count, width, lowRows, shareRows, sharedWarps, downBlocks)
+      mixer.down.ptr, mixer.streamGates.fold(DevPtr.Null)(_.ptr), xq, xd, xs, raw, into.ptr, count, width, lowRows, shareRows, sharedWarps, downBlocks)
     mixUp.launch(dim / CudaStreams.MixWarps, n, CudaStreams.MixRank)(raw, mixer.up.ptr, normalized.ptr, mixed.ptr, count, dim)
 
   private[cuda] def apart(state: DevBuf, n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[DevWeight], mixed: DevBuf, into: DevBuf): Unit =
@@ -103,8 +103,8 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       val (normalized, lows, gates) = (floats(streams, rows.toLong * size.width), floats(low, rows.toLong * mixer.down.rows), floats(gate, rows.toLong * size.width))
       val shares = from(into, first, size.count)
       normalize(from(state, first, size.width), mixer.gain, normalized, rows, size, eps)
-      backend.matmul(normalized, rows)((Seq(mixer.down -> lows) ++ mixer.shares.map(_ -> shares))*)
-      val (lowElems, shareElems) = (rows.toLong * mixer.down.rows, if mixer.shares.isEmpty then 0L else rows.toLong * size.count)
+      backend.matmul(normalized, rows)((Seq(mixer.down -> lows) ++ mixer.streamGates.map(_ -> shares))*)
+      val (lowElems, shareElems) = (rows.toLong * mixer.down.rows, if mixer.streamGates.isEmpty then 0L else rows.toLong * size.count)
       if lowElems.max(shareElems) > 0 then
         small.launch(blocks(lowElems.max(shareElems), 256), 1, 256)(lows.ptr, lowElems, shares.ptr, shareElems, size.count)
       backend.matmul(lows, rows)(mixer.up -> gates)
@@ -158,7 +158,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
 
   private def pooledOf(memory: Recurrent.State, slot: Int) = DevBuf(memory.inputs + slot * memory.inputBytes)
 
-  def keep(keys: DevBuf, memory: Recurrent.State, span: Span, slot: Int, choice: BlockChoice, keyGain: DevWeight, eps: Float, turn: BlockTurn,
+  def keep(keys: DevBuf, memory: Recurrent.State, span: Span, slot: Int, choice: BlockChoice, keyGain: DevWeight, eps: Float, turn: BlockRotation,
       places: Option[BlockPlaces]): Unit = if span.n > 0 then
     import choice.{block, dim}
     plain(keyGain)
@@ -204,7 +204,7 @@ private[cuda] final class CudaStreams(memory: DeviceMemory, kernels: Kernels, re
       backend.copy(fresh, 0, pooled, from * dim, Math.toIntExact(elems))
 
   def choose(keys: DevBuf, queries: DevBuf, memory: Recurrent.State, span: Span, slot: Int, choice: BlockChoice, keyGain: DevWeight, queryGain: DevWeight,
-      eps: Float, turn: BlockTurn, chosen: DevBuf, places: Option[BlockPlaces]): Unit =
+      eps: Float, turn: BlockRotation, chosen: DevBuf, places: Option[BlockPlaces]): Unit =
     import choice.{block, dim, heads, most}
     plain(queryGain)
     keep(keys, memory, span, slot, choice, keyGain, eps, turn, places)

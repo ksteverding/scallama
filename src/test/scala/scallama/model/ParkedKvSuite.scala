@@ -119,7 +119,7 @@ class ParkedKvSuite extends munit.FunSuite:
       assertEquals(slot.commonPrefix(prompt), block)
 
       val going = model.newSession(2 * block, paged = false, first = block, cuts = true, pages = false)
-      assert(going.goesOn)
+      assert(going.slides)
       assertEquals(going.cutAway, 0)
       assert(!rows.parks(going))
       intercept[IllegalArgumentException](rows.back(going, prompt, 0)(() => fail("looked up pages for a sequence that cuts")))
@@ -180,7 +180,7 @@ class ParkedKvSuite extends munit.FunSuite:
       val model   = Transformer(gpu, Fixtures.quantized.get, maxBatch = 128)
       val rows    = ParkedRows[model.type](model)(model.backend.kvParking(model.config.kvWidths.toIndexedSeq, Some(64L << 20)).fold(fail(_), identity))
       val session = model.newSession(256, paged = false, SessionCache.First, cuts = true, pages = false)
-      assert(session.goesOn && !rows.parks(session))
+      assert(session.slides && !rows.parks(session))
       session.eval(Input.tokens(Array.tabulate(200)(i => 11 + (i * 7) % 97))): Unit
       assert(!rows.parks(session))
       session.eval(Input.tokens(Array.tabulate(100)(i => 13 + (i * 5) % 89))): Unit

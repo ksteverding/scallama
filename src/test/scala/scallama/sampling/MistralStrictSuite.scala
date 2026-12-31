@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{Piece, ResponseReader, SampledText, SpecialToken}
+import scallama.tokenizer.{ResponseEvent, ResponseReader, SampledText, SpecialToken}
 import scallama.tokenizer.templates.Mistral
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -35,7 +35,7 @@ class MistralStrictSuite extends munit.FunSuite:
     logits(id) = 50f
     s.sample(logits, greedy) == id
 
-  private def read(ids: Seq[Int], multiple: Boolean = false): Seq[Piece] =
+  private def read(ids: Seq[Int], multiple: Boolean = false): Seq[ResponseEvent] =
     val plain = ResponseReader(template, false, offered, controls = Vocab.controls)
     val reader = if multiple then plain.parallel else plain.automatic
     ids.flatMap { id =>
@@ -51,10 +51,10 @@ class MistralStrictSuite extends munit.FunSuite:
     val accepted = (prefix ++ ordinary("}\"}")).takeWhile(takes(s, _))
     val pieces = read(accepted)
     assertEquals(accepted.size, prefix.size, clues(s.closed, pieces))
-    assertEquals(pieces.collect { case Piece.Content(text) => text }.mkString, prose)
-    assertEquals(pieces.collect { case Piece.CallStart(name) => name }, Seq("f"))
-    assertEquals(pieces.collect { case Piece.Arguments(text) => text }.mkString, "{")
-    assertEquals(pieces.last, Piece.CallEnd(false))
+    assertEquals(pieces.collect { case ResponseEvent.Content(text) => text }.mkString, prose)
+    assertEquals(pieces.collect { case ResponseEvent.CallStart(name) => name }, Seq("f"))
+    assertEquals(pieces.collect { case ResponseEvent.Arguments(text) => text }.mkString, "{")
+    assertEquals(pieces.last, ResponseEvent.CallEnd(false))
   }
 
   test("an ordinary second opener cannot turn a constrained parallel call into prose") {
@@ -64,7 +64,7 @@ class MistralStrictSuite extends munit.FunSuite:
     val accepted = ids.takeWhile(takes(s, _))
     assertEquals(accepted.size, prefix.size, clues(read(accepted, multiple = true)))
     val pieces = read(ids, multiple = true)
-    assertEquals(pieces.collect { case Piece.CallEnd(valid) => valid }, Seq(true, false))
+    assertEquals(pieces.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true, false))
   }
 
   test("automatic calls reject a number and an early stop where a string is required") {
@@ -81,8 +81,8 @@ class MistralStrictSuite extends munit.FunSuite:
     val done = automatic()
     assert(call.forall(takes(done, _)) && takes(done, eos))
     val pieces = read(call)
-    assertEquals(pieces.collect { case Piece.Arguments(text) => text }.mkString, args)
-    assertEquals(pieces.last, Piece.CallEnd(true))
+    assertEquals(pieces.collect { case ResponseEvent.Arguments(text) => text }.mkString, args)
+    assertEquals(pieces.last, ResponseEvent.CallEnd(true))
   }
 
   test("a sampled second opener starts another strict call and EOS ends the pair") {
@@ -90,7 +90,7 @@ class MistralStrictSuite extends munit.FunSuite:
     val s = automatic(multiple = true)
     assert(ids.forall(takes(s, _)) && !s.closed && takes(s, eos))
     val pieces = read(ids, multiple = true)
-    assertEquals(pieces.collect { case Piece.CallStart(name) => name }, Seq("f", "f"))
-    assertEquals(pieces.collect { case Piece.Arguments(text) => text }.mkString, args + args)
-    assertEquals(pieces.collect { case Piece.CallEnd(valid) => valid }, Seq(true, true))
+    assertEquals(pieces.collect { case ResponseEvent.CallStart(name) => name }, Seq("f", "f"))
+    assertEquals(pieces.collect { case ResponseEvent.Arguments(text) => text }.mkString, args + args)
+    assertEquals(pieces.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true, true))
   }

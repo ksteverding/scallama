@@ -49,9 +49,9 @@ private final class PagedAttention(driver: Driver, arena: DeviceMemory, kernels:
     * that dependency. Then a change in the page or its mapping ends the replay before launch.
     * A gather into growing scratch excludes the entire pass.
     */
-  def ahead(sequences: Seq[(DevKv, Int)]): Option[Foresight.Pages] =
+  def earlyPages(sequences: Seq[(DevKv, Int)]): Option[Foresight.Pages] =
     if sequences.forall((cache, _) => cache.paging.isEmpty) then
-      caches.placesAhead(sequences)
+      caches.uploadPlaces(sequences)
       Some(Seq.empty)
     else pagedAhead(sequences)
 

@@ -58,6 +58,10 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Top extends CliOption("top", Value, Set("lens", "generate"))
   case Layers extends CliOption("layers", Value, Set("lens"))
   case Positions extends CliOption("positions", Value, Set("lens"))
+  case MaskPunctuation extends CliOption("mask-punctuation", Flag, Set("lens"))
+  case Lens extends CliOption("lens", Value, Set("lens"))
+  case Html extends CliOption("html", Value, Set("lens"))
+  case From extends CliOption("from", Value, Set("lens"))
 
   def flag: String = s"--$name"
 
@@ -130,10 +134,15 @@ private[scallama] object CommandLine:
 
     if opts.flag(ReasoningEffort) then opts.reasoningEffort: Unit
     if opts.flag(Raw) then reject(Seq(System, Think, ReasoningEffort) ++ Media, "requires a chat prompt, but --raw bypasses the chat template and media.")
+    if command == "lens" then
+      if opts.flag(Html) && opts.flag(Json) then throw UsageError("--html cannot be combined with --json; choose one output format.")
+      if opts.flag(From) then
+        if !opts.flag(Html) then throw UsageError("--from requires --html FILE.")
+        reject(CliOption.values.toSeq.filterNot(Set(From, Html)), "does not apply with --from, which draws a saved reading and loads no model.")
     if command == "generate" then
       val modes = Seq(Logprobs, ReadOut, VideoParts, Speak).filter(opts.flag)
       if modes.size > 1 then throw UsageError(s"${modes.head.flag} cannot be combined with ${modes(1).flag}; choose one generation mode.")
-      if opts.flag(Draft) then reject(Media ++ Seq(Speak, ReadOut, Logprobs), "cannot be combined with --draft.")
+      if DraftChoice.of(opts).model.nonEmpty then reject(Media ++ Seq(Speak, ReadOut, Logprobs), "cannot be combined with a draft model.")
       if !opts.flag(ReadOut) then reject(Seq(Voice, Language), "requires --read-out, which takes the voice and language of the reading.")
       if opts.flag(ReadOut) then
         reject(Seq(System, Think, ReasoningEffort, Raw, MaxTokens) ++ Media ++ DraftSizing, "does not apply with --read-out, which builds its own speech prompt and uses a fixed step limit.")
@@ -144,15 +153,15 @@ private[scallama] object CommandLine:
         reject(Seq(System, Think, ReasoningEffort, Raw, MaxTokens, Image, Audio) ++ Sampling, "does not apply with --video-parts, which makes its own prompts and uses fixed sampling and token limits.")
       if !opts.flag(Logprobs) then reject(Seq(Top), "requires --logprobs when generating.")
       if opts.flag(Logprobs) then
-        if opts.get(Assistant).exists(_ != "off") then throw UsageError("with --logprobs, omit --assistant or set it to off.")
+        if DraftChoice.of(opts).insists then throw UsageError("with --logprobs, omit --draft or set it to off.")
         reject(Seq(MaxTokens) ++ Sampling ++ DraftSizing, "does not apply with --logprobs, which scores the first tokens without generating.")
       if opts.flag(Speak) then reject(DraftSizing, "does not apply with --speak, which generates without a speculative decoder.")
     if opts.text(Backend).contains(Device.Cpu.id) then
       reject(Seq(Gpu, Exact), "requires --backend cuda.")
     if DraftSizing.exists(opts.flag) then
-      val explicit = opts.flag(Draft) || opts.get(Assistant).exists(_ != "off")
+      val explicit = DraftChoice.of(opts).insists
       val allowsAutomatic = command == "chat" || command == "serve" || (command == "generate" && plainGeneration(opts))
       // Assume an eligible layout here. Whether the model has a usable decoder is known at load.
       val automatic = !explicit && allowsAutomatic &&
         Speculation.choosesPaired(EngineArgs(opts, defaultParallel = EngineArgs.DefaultParallel, speculating = true), sharing = false)
-      if !explicit && !automatic then reject(DraftSizing, "requires an active draft model or assistant. Use --draft or --assistant auto|FILE.")
+      if !explicit && !automatic then reject(DraftSizing, "requires an active draft model. Use --draft on|MODEL|FILE.")

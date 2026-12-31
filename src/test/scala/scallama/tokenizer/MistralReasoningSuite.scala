@@ -9,7 +9,7 @@ object MistralReasoningSuite:
 
 class MistralReasoningSuite extends munit.FunSuite:
   import MistralReasoningSuite.*
-  import Piece.*
+  import ResponseEvent.*
 
   private val tokenizer = scallama.server.MistralNamedSuite.tokenizer
   private val tools = Seq(ujson.Obj("name" -> "weather"))
@@ -18,8 +18,8 @@ class MistralReasoningSuite extends munit.FunSuite:
   private val reasoning = select(source)
   private val instruct = select(MistralToolSuite.source)
 
-  private def combined(pieces: Seq[Piece]): Seq[Piece] =
-    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+  private def combined(pieces: Seq[ResponseEvent]): Seq[ResponseEvent] =
+    pieces.foldLeft(Vector.empty[ResponseEvent]) { (out, piece) =>
       (out.lastOption, piece) match
         case (Some(Content(a)), Content(b))     => out.init :+ Content(a + b)
         case (Some(Reasoning(a)), Reasoning(b)) => out.init :+ Reasoning(a + b)

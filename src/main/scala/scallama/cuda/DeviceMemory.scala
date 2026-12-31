@@ -176,7 +176,13 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
     })
     def recover(error: CudaError): DevPtr =
       val errors = mutable.ArrayBuffer.empty[Throwable]
-      def ask(lender: => Boolean): Boolean = Try(lender).fold(e => { errors += e; false }, identity)
+      def ask(lender: => Boolean): Boolean =
+        try lender
+        catch
+          // A retry can free the copy of the recurrent state before we ask for a
+          // conversation. A failed release still takes precedence over a retry.
+          case repeat: Foresight.Repeat if errors.isEmpty => throw repeat
+          case NonFatal(e) => errors += e; false
       def retry(lent: Boolean): Option[DevPtr] = Option.when(lent && errors.isEmpty)(tryAlloc()).flatMap {
         case Success(ptr) => Some(ptr)
         case Failure(e: CudaError) if MemoryFault.allocationFailed(e) => None

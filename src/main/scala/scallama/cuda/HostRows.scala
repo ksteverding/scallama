@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import java.lang.foreign.{Arena, MemorySegment}
-import scallama.backend.{Closing, HostMemory, KvLayout, KvLost, MemorySize, Stowed, WindowRows}
+import scallama.backend.{Closing, HostMemory, KvLayout, KvLost, MemorySize, Spilled, WindowRows}
 import scala.util.control.NonFatal
 import CudaBackend.DevKv
 
@@ -24,14 +24,14 @@ private object HostRows:
   /** Copies `from` out to the host where the host has room, has the owner give the device
     * memory back, and brings the copies to the locations that `places` returns for what `make` makes.
     */
-  private def stow[S, A](driver: Driver, from: Seq[(DevPtr, Long)])(giveBack: => Unit)(make: S => A, release: A => Unit)(places: A => Seq[(DevPtr, Long)]): Option[Stowed[S, A]] =
+  private def stow[S, A](driver: Driver, from: Seq[(DevPtr, Long)])(giveBack: => Unit)(make: S => A, release: A => Unit)(places: A => Seq[(DevPtr, Long)]): Option[Spilled[S, A]] =
     Option.when(HostMemory.has(from.map(_._2).sum) && PinnedExperts.leaves(from.map(_._2).sum)) {
       val host = HostRows(driver, from)
       try giveBack
       catch case NonFatal(error) =>
         host.close()
         throw KvLost("failed to give back device memory whose rows were copied to the host", error)
-      new Stowed[S, A]:
+      new Spilled[S, A]:
         val bytes: Long = from.map(_._2).sum
         def back(size: S): A =
           val made = Closing.constructing { take =>
@@ -45,7 +45,7 @@ private object HostRows:
     }
 
   /** The first `rows` rows of every layer of a cache, or all of a ring that has wrapped around. */
-  def stowed(driver: Driver, caches: CacheStorage, cache: DevKv, rows: Int): Option[Stowed[KvLayout, DevKv]] =
+  def stowed(driver: Driver, caches: CacheStorage, cache: DevKv, rows: Int): Option[Spilled[KvLayout, DevKv]] =
     stow(driver, caches.places(cache, rows))(caches.release(cache))(caches.allocate, caches.release)(caches.places(_, rows))
 
   /** What the windowed layers of `cache` hold of the positions before `end` (`Backend.windowRows`).
@@ -74,6 +74,6 @@ private object HostRows:
     }
 
   /** The first `part` of what each layer keeps in `state`. */
-  def stowed(driver: Driver, memories: Recurrent, state: Recurrent.State, part: MemorySize): Option[Stowed[MemorySize, Recurrent.State]] =
+  def stowed(driver: Driver, memories: Recurrent, state: Recurrent.State, part: MemorySize): Option[Spilled[MemorySize, Recurrent.State]] =
     def places(s: Recurrent.State) = (0 until s.layers).flatMap(l => Seq((s.maps + l * s.mapBytes) -> part.matrices * 4L, (s.inputs + l * s.inputBytes) -> part.window * 4L))
     stow(driver, places(state))(memories.release(state))(memories.state(state.layers, _), memories.release)(places)

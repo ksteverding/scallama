@@ -25,7 +25,7 @@ class PreTokenizerSuite extends munit.FunSuite:
       "1 2 ĊĊ a b ĊĊ 1"  -> Seq("qwen2", "deepseek-r1-qwen", "megrez", "kormo", "f2llmv2", "qwen35"),
       "1 2 ĊĊ ab ĊĊ 1"   -> Seq("tekken", "pixtral", "qwen4"),
       "12 ĊĊ a b ĊĊ 1"   -> Seq("dbrx", "smaug-bpe", "gpt-4o", "kanana2", "flint"),
-      "12 ĊĊ ab ĊĊ 1"    -> Seq("llama3", "llama-v3", "llama-bpe", "lfm2", "midm-2.0"),
+      "12 ĊĊ ab ĊĊ 1"    -> Seq("llama3", "llama-v3", "llama-bpe", "lfm2", "midm-2.0", "glm4"),
     )
     for (split, names) <- expected; name <- names do assertEquals(pieces(Some(name), "12\n\nab\n\n1"), split, name)
     assertEquals(pieces(None, "12\n\nab\n\n1"), "12 Ċ Ċ a b Ċ Ċ 1")

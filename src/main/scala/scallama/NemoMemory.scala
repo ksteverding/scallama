@@ -3,7 +3,7 @@ package scallama
 import java.util.Locale
 import scallama.backend.{Backend, HostMemory}
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, ModelConfig, SessionCache, Transformer}
+import scallama.model.{Architecture, LightningConfig, ModelConfig, SessionCache, Transformer}
 
 private[scallama] object NemoMemory:
   /** Each slot can keep a copy of its recurrent state at every mark. Count the address
@@ -31,10 +31,21 @@ private[scallama] object NemoMemory:
   /** A mapping can be larger than RAM. Warn before a partial placement starts reading experts
     * from it, while the host can still make room for the file cache.
     */
-  def warn(file: GgufFile): Unit =
-    warning(file, HostMemory.besidesCache.orElse(HostMemory.total)).foreach(Console.err.println)
+  def checked(file: GgufFile): GgufFile =
+    val weights = active(file)
+    message(weights, HostMemory.besidesCache.orElse(HostMemory.total)).foreach(Console.err.println)
+    weights
+
+  private def active(file: GgufFile): GgufFile =
+    if !LightningConfig.hasPrediction(file) then file
+    else
+      val prefix = s"blk.${file[Int]("nemotron_h_moe.block_count") - 1}."
+      file.presented(file.metadata, file.tensors.filterNot((name, _) => name.startsWith(prefix)))
 
   def warning(file: GgufFile, available: Option[Long]): Option[String] =
+    message(active(file), available)
+
+  private def message(file: GgufFile, available: Option[Long]): Option[String] =
     available.filter(_ < file.byteSize).map { bytes =>
       val experts = file.tensors.valuesIterator.filter(t => t.name.endsWith(".ffn_up_exps.weight") || t.name.endsWith(".ffn_down_exps.weight"))
         .map(_.data.byteSize()).sum

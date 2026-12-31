@@ -72,6 +72,15 @@ class GgufSuite extends munit.FunSuite:
     }
     assert(refused(claimed).contains("rank"))
 
+  test("the directory names the unreadable IQ1_S expert tensor"):
+    val name = "blk.3.ffn_down_exps.weight"
+    val file = fileWith(1, 0) { buffer =>
+      text(buffer, name)
+      buffer.putInt(3).putLong(256).putLong(256).putLong(2).putInt(19).putLong(0): Unit
+    }
+    val message = refused(file)
+    assert(message.contains(name) && message.contains("IQ1_S"), message)
+
   test("NVFP4 blocks of 40 bytes, which some files have under the same number, are refused"):
     def file(blockBytes: Int) =
       val at = blockBytes * 32 // a whole number of alignments

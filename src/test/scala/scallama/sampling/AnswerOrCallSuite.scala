@@ -1,6 +1,6 @@
 package scallama.sampling
 
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, SampledText, SpecialToken, Utf8Assembler}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader, SampledText, SpecialToken, Utf8Assembler}
 import scallama.tokenizer.templates.{Qwen3Coder, Qwen35}
 import java.nio.charset.StandardCharsets.UTF_8
 
@@ -60,7 +60,7 @@ class AnswerOrCallSuite extends munit.FunSuite:
     val plain = ResponseReader(f.template, false, offered, SampledText(opening), controls = vocab.controls)
     if repeated then plain.parallel else plain.automatic
 
-  private def read(f: Family, ids: List[Int], opening: String = "", repeated: Boolean = false): Seq[Piece] =
+  private def read(f: Family, ids: List[Int], opening: String = "", repeated: Boolean = false): Seq[ResponseEvent] =
     val reader = responseReader(f, opening, repeated)
     val utf8 = Utf8Assembler()
     ids.flatMap { id =>
@@ -69,7 +69,7 @@ class AnswerOrCallSuite extends munit.FunSuite:
     } ++ reader.finish()
 
   /** Each token's text arrives one character at a time, with its special span. */
-  private def readStreamed(f: Family, ids: List[Int]): Seq[Piece] =
+  private def readStreamed(f: Family, ids: List[Int]): Seq[ResponseEvent] =
     val reader = responseReader(f)
     val utf8 = Utf8Assembler()
     ids.flatMap { id =>
@@ -79,7 +79,7 @@ class AnswerOrCallSuite extends munit.FunSuite:
     } ++ reader.finish()
 
   /** The whole answer arrives in one chunk. */
-  private def readWhole(f: Family, ids: List[Int]): Seq[Piece] =
+  private def readWhole(f: Family, ids: List[Int]): Seq[ResponseEvent] =
     val reader = responseReader(f)
     val utf8 = Utf8Assembler()
     val text = new StringBuilder
@@ -91,9 +91,9 @@ class AnswerOrCallSuite extends munit.FunSuite:
       if vocab.isSpecial(id) then specials += SpecialToken(id, from, text.length)
     }
     reader.feed(SampledText(text.result(), specials.result())) ++ reader.finish()
-  private def content(pieces: Seq[Piece]) = pieces.collect { case Piece.Content(s) => s }.mkString
-  private def reasoning(pieces: Seq[Piece]) = pieces.collect { case Piece.Reasoning(s) => s }.mkString
-  private def calls(pieces: Seq[Piece]) = pieces.collect { case Piece.CallStart(s) => s }
+  private def content(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Content(s) => s }.mkString
+  private def reasoning(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString
+  private def calls(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.CallStart(s) => s }
 
   for marker <- Seq("<think>", "<tool_call>") do
     test(s"an unfinished thought marker cannot be followed by a fresh $marker token") {
@@ -134,12 +134,12 @@ class AnswerOrCallSuite extends munit.FunSuite:
       val text = """{"text":"a <tool_call> or <|tool_call> in 雪 & <b>"}"""
       val ids = vocab.encode(text, marks = false)
       assert(takesAll(said, ids) && said.closed)
-      assertEquals(read(f, ids).collect { case Piece.Content(s) => s; case other => fail(other.toString) }.mkString, text)
+      assertEquals(read(f, ids).collect { case ResponseEvent.Content(s) => s; case other => fail(other.toString) }.mkString, text)
       val calling = sampler(f).get
       assert(takesAll(calling, vocab.encode(f.call)) && calling.closed)
       val pieces = read(f, vocab.encode(f.call))
       assertEquals(calls(pieces), Seq("find"))
-      assertEquals(ujson.read(pieces.collect { case Piece.Arguments(s) => s }.mkString), ujson.Obj("city" -> "Bern"))
+      assertEquals(ujson.read(pieces.collect { case ResponseEvent.Arguments(s) => s }.mkString), ujson.Obj("city" -> "Bern"))
       assertEquals(content(pieces), "")
     }
 
@@ -198,7 +198,7 @@ class AnswerOrCallSuite extends munit.FunSuite:
       assert(takesAll(calling, callIds) && calling.closed)
       for pieces <- Seq(read(f, callIds), readStreamed(f, callIds), readWhole(f, callIds)) do
         assertEquals(calls(pieces), Seq("find"))
-        assertEquals(ujson.read(pieces.collect { case Piece.Arguments(s) => s }.mkString), ujson.Obj("city" -> "Bern"))
+        assertEquals(ujson.read(pieces.collect { case ResponseEvent.Arguments(s) => s }.mkString), ujson.Obj("city" -> "Bern"))
         assertEquals(content(pieces), "")
       val text = """{"text":"x"}"""
       val answerIds = vocab.encode("\n" + text)

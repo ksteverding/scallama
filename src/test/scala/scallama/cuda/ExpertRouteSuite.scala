@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.foreign.{Arena, ValueLayout}
 import scallama.ExpertFixture.quantized
 import scallama.Fixtures
-import scallama.backend.{Activation, Backend, CpuBackend, ExpertBias, Foreseen, StablePass}
+import scallama.backend.{Activation, Backend, CpuBackend, ExpertBias, EarlyLaunches, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.Architecture
 import scala.collection.mutable
@@ -395,7 +395,7 @@ class ExpertRouteSuite extends munit.FunSuite:
       val cache    = b.kvCache(64, Seq(32))
       val (x, via) = (b.alloc(n * dim), b.alloc(n * dim))
       val results = (0 until steps).map { step =>
-        b.foreseen("steps through experts", Seq((cache, step)), () => ()) {
+        b.launchEarly("steps through experts", Seq((cache, step)), () => ()) {
           b.write(x, Fixtures.randomVector(n * dim, 200 + step), n * dim)
           for (gain, router, set) <- sets do b.expertBlock(x, gain, n, dim, 1e-6f, via)(router, set, used, Activation.Silu)
           val result = new Array[Float](n * dim)
@@ -403,7 +403,7 @@ class ExpertRouteSuite extends munit.FunSuite:
           result.toSeq
         }
       }
-      val seen = b.foreseenPasses.getOrElse(Foreseen(0L, 0L))
+      val seen = b.foreseenPasses.getOrElse(EarlyLaunches(0L, 0L))
       (results, (seen.launched, seen.repeated))
     for n <- Seq(1, 4) do
       val (ahead, (early, missed)) = Using.resource(CudaBackend())(stepped(_, n, 40))
@@ -520,7 +520,7 @@ class ExpertRouteSuite extends munit.FunSuite:
     }
   }
 
-  for (count, used) <- Seq((4, 3), (97, 8), (1024, 32)) do
+  for (count, used) <- Seq((4, 3), (97, 8), (512, 10), (1024, 32)) do
     test(s"device routing handles ties, infinite scores and invalid bias sums among $count experts") {
       assume(Fixtures.hasCuda, "no CUDA device")
       Using.resource(CudaBackend()) { b =>

@@ -29,7 +29,7 @@ import scala.util.Try
   */
 object VectorModule:
   /** Where a load's arithmetic runs, as far as this module is concerned. */
-  enum Place:
+  enum ComputePlace:
     /** Every layer on the card: the processor's kernels are not touched. */
     case Card
     /** A dense split, which keeps its first layers on the processor. */
@@ -42,7 +42,7 @@ object VectorModule:
     case Processor(products: Boolean, experts: Boolean)
 
   /** What a load does when the module is absent. */
-  enum Act:
+  enum MissingAction:
     /** Nothing: the module is here, or this load does not need it. */
     case Nothing
     /** The launcher keeps the record and starts the command again with the module. */
@@ -58,26 +58,26 @@ object VectorModule:
   def present: Boolean = ModuleLayer.boot().findModule(Module).isPresent
 
   /** Whether a load at `place` requires the vector module. */
-  def computes(place: Place): Boolean = place match
-    case Place.Card                                => false
-    case Place.ProcessorLayers | Place.HostExperts => true
-    case Place.Processor(products, experts)        => products || experts
+  def computes(place: ComputePlace): Boolean = place match
+    case ComputePlace.Card                                => false
+    case ComputePlace.ProcessorLayers | ComputePlace.HostExperts => true
+    case ComputePlace.Processor(products, experts)        => products || experts
 
   /** Whether the module must be in the JVM: the load computes with it, or `SCALLAMA_VECTOR=1`
     * asks for it. `SCALLAMA_VECTOR=0` does not remove a requirement from a load that needs the
     * module. It forbids adding the module, and [[act]] then refuses.
     */
-  def needed(place: Place, asked: Option[Boolean] = None): Boolean =
+  def needed(place: ComputePlace, asked: Option[Boolean] = None): Boolean =
     asked.contains(true) || computes(place)
 
   /** What a load at `place` does. `asked` is `SCALLAMA_VECTOR`, and `launcher` is
     * `SCALLAMA_LAUNCHER`. The launcher may start the load again only when the module is not
     * forbidden.
     */
-  def act(place: Place, asked: Option[Boolean], present: Boolean, launcher: Boolean): Act =
-    if !needed(place, asked) || present then Act.Nothing
-    else if launcher && !asked.contains(false) then Act.Again
-    else Act.Refused
+  def act(place: ComputePlace, asked: Option[Boolean], present: Boolean, launcher: Boolean): MissingAction =
+    if !needed(place, asked) || present then MissingAction.Nothing
+    else if launcher && !asked.contains(false) then MissingAction.Again
+    else MissingAction.Refused
 
   /** A requirement from a load that reached the processor's kernels without the module. [[again]]
     * says that the launcher named by `SCALLAMA_LAUNCHER` can start the command once more. The
@@ -94,11 +94,11 @@ object VectorModule:
     * process and keeps no record itself: [[atBoundary]] does both. A request in a live engine
     * that catches the requirement has neither a retry to tell nor a record to keep.
     */
-  def demand(place: Place, subject: String): Unit =
+  def demand(place: ComputePlace, subject: String): Unit =
     act(place, asked, present, launcher) match
-      case Act.Nothing => ()
-      case Act.Again   => throw Requirement(subject, again = true)
-      case Act.Refused => throw Requirement(subject, again = false)
+      case MissingAction.Nothing => ()
+      case MissingAction.Again   => throw Requirement(subject, again = true)
+      case MissingAction.Refused => throw Requirement(subject, again = false)
 
   // A server may land on the CPU after an automatic device choice. Offer the faster path only
   // to a launcher with the module, before listening. A one-shot command for this model can

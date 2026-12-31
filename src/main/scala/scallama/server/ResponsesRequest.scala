@@ -4,15 +4,15 @@ import scallama.Preparation
 import scallama.tokenizer.BoundedJson
 import scallama.server.AgentHistory.{AssistantPart, Capabilities, ContentPiece, chatEffort, chatMessage}
 import scallama.server.JsonFields.{Result, eachObject, refuse}
-import scallama.server.Refusal.invalid
+import scallama.server.HttpError.invalid
 
 /** Reads a Codex Responses request into the fields of a chat request that `RequestParser`
   * reads. Those fields go through the same tool schemas, sampling ranges and media parts.
   */
 private[server] object ResponsesRequest:
-  final case class Reading(parsed: Parsed, table: Map[String, ResponsesTools.Tool])
+  final case class ParsedRequest(parsed: Parsed, table: Map[String, ResponsesTools.Tool])
 
-  def parse(body: Array[Byte], parser: RequestParser, caps: Capabilities): Result[Reading] =
+  def parse(body: Array[Byte], parser: RequestParser, caps: Capabilities): Result[ParsedRequest] =
     for
       json    <- RequestParser.document(body)
       request <- JsonFields.request(json)
@@ -20,11 +20,11 @@ private[server] object ResponsesRequest:
       tools   <- ResponsesTools.read(request)
       chat    <- chatFields(request, tools, caps)
       parsed  <- parser.parse(chat, chat = true)
-    yield Reading(parsed, tools.table)
+    yield ParsedRequest(parsed, tools.table)
 
   // The chat request
 
-  private def chatFields(request: JsonFields, tools: ResponsesTools.Offer, caps: Capabilities): Result[ujson.Obj] =
+  private def chatFields(request: JsonFields, tools: ResponsesTools.OfferedTools, caps: Capabilities): Result[ujson.Obj] =
     for
       messages     <- inputMessages(request, caps)
       instructions <- request.string("instructions").map(_.filter(_.nonEmpty))

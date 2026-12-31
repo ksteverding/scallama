@@ -57,6 +57,34 @@ class KvPagesSuite extends munit.FunSuite:
     assert(pool.live.isEmpty)
   }
 
+  test("a partial shared page stays alive until both appends commit or roll back"):
+    val pool = Pool()
+    val a = pool.table()
+    val b = pool.table()
+    a.prepare(0, 2 * block)
+    b.shareFrom(a, 2 * block)
+    val end = 2 * block - 1
+    val original = a(1)
+    List(a, b).foreach(_.truncate(end))
+    def rewrite(fail: Boolean): Unit =
+      a.preservingTail(end) {
+        b.preservingTail(end) {
+          a.prepare(end, end + 2)
+          b.prepare(end, end + 1)
+          if fail then throw OutOfMemoryError("after both copies")
+        }
+      }
+    assertEquals(outOfMemory(rewrite(true)).getMessage, "after both copies")
+    assert(a(1) eq original)
+    assert(b(1) eq original)
+    assertEquals(pool.live.size, 2)
+    rewrite(false)
+    assert(a(1) ne b(1))
+    assert(!pool.live.contains(original))
+    assertEquals(pool.live.size, 4)
+    List(a, b).foreach(_.truncate(0))
+    assert(pool.live.isEmpty)
+
   test("an aligned prefix can fan out and replace an overlapping target without losing its owner") {
     val a = Pool()
     val b = Pool()

@@ -177,7 +177,7 @@ class LoopPassCudaSuite extends munit.FunSuite:
       // Steps 0..2 record 1 add/step (3 adds); step 3 launches ahead (1 add), misses on the 2nd add,
       // restores state to after-step-2 (3 adds), and retries both adds -> 5 adds total, not 6.
       for step <- 0 to 3 do
-        gpu.foreseen("rec", Seq(cache -> step), () => (), Seq(state)) {
+        gpu.launchEarly("rec", Seq(cache -> step), () => (), Seq(state)) {
           gpu.add(sBuf, dBuf, 128)
           if step == 3 then gpu.add(sBuf, dBuf, 128)
         }
@@ -185,6 +185,6 @@ class LoopPassCudaSuite extends munit.FunSuite:
       gpu.read(sBuf, 0, actual)
       val expected = Array.tabulate(128)(i => initial(i) + 5f * delta(i))
       assert(Fixtures.relativeError(actual, expected) < 1e-5)
-      assertEquals(gpu.foreseenPasses, Some(scallama.backend.Foreseen(1L, 1L)))
+      assertEquals(gpu.foreseenPasses, Some(scallama.backend.EarlyLaunches(1L, 1L)))
     }
   }

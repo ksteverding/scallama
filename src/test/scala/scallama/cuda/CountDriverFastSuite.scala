@@ -13,7 +13,7 @@ import scallama.model.{Input, Transformer}
 
 /** Driver call counts for fast mode (integer products on Q4_K and Q6_K weights, float16 KV
   * cache, fused norm+quantize and gated+quantize, tensor-core tiles, and joint multi-sequence
-  * decode attention). All load-time choices are fixed via saved `Remembered` records and
+  * decode attention). All load-time choices are fixed via saved `MeasureStore` records and
   * `powerThrottled = Some(false), adapting = false` so `model.calibrate` runs zero trials.
   */
 class CountDriverFastSuite extends munit.FunSuite:
@@ -53,9 +53,13 @@ class CountDriverFastSuite extends munit.FunSuite:
     "norm_quantize 1x2x1", "matmul_q4_k_i8_n2 64x1x1", "gated_quantize 1x2x1", "matmul_q6_k_i8_n2 32x1x1",
   )
 
-  private def outputEnd(sequences: Int): List[String] =
+  /** The last rows of a step lie side by side and are copied at once, 256 values to a block;
+    * those of several prompts are copied one by one.
+    */
+  private def outputEnd(sequences: Int, adjoining: Boolean = true): List[String] =
     val outMatmul = if sequences == 1 then "matmul_q6_stock_i8_n1 4x1x1" else s"matmul_q6_k_i8_n$sequences 4x1x1"
-    List.fill(sequences)("copy_floats 1x1x1") ++ List(s"rms_norm ${sequences}x1x1", s"quantize_i8 1x${sequences}x1", outMatmul)
+    val copies = if adjoining then List(s"copy_floats ${sequences}x1x1") else List.fill(sequences)("copy_floats 1x1x1")
+    copies ++ List(s"rms_norm ${sequences}x1x1", s"quantize_i8 1x${sequences}x1", outMatmul)
 
   private def insertBefore(calls: List[String], target: String, extra: List[String]): List[String] =
     val at = calls.indexOf(target)
@@ -98,7 +102,7 @@ class CountDriverFastSuite extends munit.FunSuite:
       assertEquals(CountDriver.calls(trace, "decode 4"), d1Replay)
       assertEquals(CountDriver.calls(trace, "decode 5"), d1Replay)
 
-      val twoPromptKernels = List.fill(2)(fewLayer(2, 2)).flatten ++ outputEnd(2)
+      val twoPromptKernels = List.fill(2)(fewLayer(2, 2)).flatten ++ outputEnd(2, adjoining = false)
       val twoPromptBody =
         val step1 = insertBefore(twoPromptKernels.map("launch " + _), "launch norm_quantize 1x4x1", List("alloc 2048", "alloc 256", "alloc 256"))
         insertBefore(step1, "launch prepare_qkv_f16 8x1x1", List("alloc 512", "upload 512"))
@@ -193,7 +197,7 @@ object CountDriverFastProbe:
       for (tpe, r) <- Seq(GgmlType.Q4_K -> Dim, GgmlType.Q4_K -> HeadDim, GgmlType.Q6_K -> Dim) do
         gpu.remembered(s"product $tpe $r $Dim 64") = batch.written
       gpu.remembered("more than the cache holds") = (8L << 20).toString
-      val attentionStore = Remembered(gpu.setup.kept, s"${gpu.setup.calibration.source}|attention|q8=${gpu.setup.packedKv}|cuBLAS=${gpu.setup.blas.map(_.version)}")
+      val attentionStore = MeasureStore(gpu.setup.kept, s"${gpu.setup.calibration.source}|attention|q8=${gpu.setup.packedKv}|cuBLAS=${gpu.setup.blas.map(_.version)}")
       val attnPlan = AttentionPlan.Plan(Seq(
         AttentionPlan.Cell(1, Context, AttentionPlan.Way.Rows),
         AttentionPlan.Cell(MaxBatch, Context, AttentionPlan.Way.Kernel),

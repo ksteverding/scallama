@@ -4,7 +4,7 @@ import scallama.backend.Footprint
 import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, StandardOpenOption}
-import scallama.{ExpertFixture, Fixtures, LoadParts, Qwen35MoeFixture}
+import scallama.{ExpertFixture, Fixtures, Qwen35MoeFixture, SlotMemory}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.Transformer
 import scala.util.Using
@@ -119,7 +119,7 @@ class VisionWeightsSuite extends munit.FunSuite:
             val experts = gpu.setup.expertStore.fresh.map(s => s.count * s.slotBytes).sum
             budget.leave(experts + Footprint.ScratchReserve + room)
             val before = budget.used
-            val _ = LoadParts.beforeFirst(model, context, None, model.config.statePlanes(context, context))(scallama.vision.Qwen3Vision(file).encoder(gpu))
+            val _ = SlotMemory.beforeFirst(model, context, None, model.config.statePlanes(context, context))(scallama.vision.Qwen3Vision(file).encoder(gpu))
             if first then { val _ = model.newSession(context) }
             (budget.used - before, gpu.holdsExperts(0))
           }

@@ -43,7 +43,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, stableBatching = true)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, stableBatching = true)
       try
         def upload(bytes: MemorySegment): DevPtr =
           val native = host.allocate(bytes.byteSize())
@@ -120,7 +120,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, stacksEverywhere = true)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, stacksEverywhere = true)
       try
         def upload(bytes: MemorySegment): DevPtr =
           val native = host.allocate(bytes.byteSize())
@@ -246,7 +246,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val width = 96 // 3 groups of 32: small normal, subnormal, and NaN
         val input = new Array[Float](width)
@@ -310,7 +310,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val rows = 23
         val width = cols
@@ -370,7 +370,7 @@ class StableDecodeRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val rows = 27
         val width = cols

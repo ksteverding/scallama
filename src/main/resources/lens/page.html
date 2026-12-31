@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page loads nothing. This line keeps it so, whatever the texts of a reading contain. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>scallama lens</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page:  light-dark(#ffffff, #191919);
+  --panel: light-dark(#f5f6f8, #232323);
+  --text:  light-dark(#191919, #efefef);
+  --quiet: light-dark(#5c5c5c, #a8a8a8);
+  --line:  light-dark(#dadada, #3c3c3c);
+  /* A token at 100 %. The text has a contrast of at least 5 on every step from the page to here. */
+  --full:  light-dark(#338ced, #1b64be);
+  --rank:  light-dark(#257de0, #338ced);
+  --mark:  light-dark(#c8500c, #ff9a5c);
+}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 14px 18px; background: var(--page); color: var(--text); font: 13px/1.45 system-ui, sans-serif; }
+h1 { margin: 0; font-size: 17px; }
+h2 { margin: 0; font-size: 13px; font-weight: 600; }
+p { margin: 4px 0 10px; color: var(--quiet); max-width: 75em; }
+bdi { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
+section { background: var(--panel); border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
+svg { display: block; width: 100%; height: 120px; }
+svg text { fill: var(--quiet); font-size: 11px; }
+svg .rule { stroke: var(--line); }
+svg .here { stroke: var(--quiet); }
+svg polyline { fill: none; stroke: var(--rank); stroke-width: 2; stroke-linejoin: round; }
+svg circle { fill: var(--rank); stroke: var(--panel); stroke-width: 2; }
+svg circle.unlisted { fill: var(--panel); stroke: var(--rank); }
+svg rect { fill: transparent; cursor: pointer; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; min-height: 26px; }
+button { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+button:hover { border-color: var(--quiet); }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+#tokens { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 5px; margin: 4px 0 0; padding: 0; list-style: none; min-height: 76px; align-content: start; }
+#tokens button { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; width: 100%; padding: 3px 7px 5px; text-align: left; }
+#tokens bdi { overflow: hidden; text-overflow: ellipsis; }
+#tokens i { grid-column: 1 / 3; height: 4px; border-radius: 2px; width: calc(100% * var(--p)); min-width: 1px; background: var(--rank); }
+#tokens .marked { border-color: var(--mark); box-shadow: inset 0 0 0 1px var(--mark); }
+.scale { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.scale span { width: 140px; height: 10px; border: 1px solid var(--line); background: linear-gradient(to right in oklab, var(--page), var(--full)); }
+#box { overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: separate; border-spacing: 0; }
+th, td { height: 24px; min-width: 4.8em; max-width: 8em; padding: 2px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; border: solid var(--line); border-width: 0 1px 1px 0; }
+th { position: sticky; background: var(--panel); font-weight: 600; }
+thead th { top: 0; z-index: 1; vertical-align: bottom; }
+thead th:first-child, tbody th { left: 0; min-width: 4em; text-align: right; }
+thead th:first-child { z-index: 2; }
+th small { display: block; color: var(--quiet); font-weight: 400; }
+td { background: color-mix(in oklab, var(--full) calc(100% * var(--p, 0)), var(--page)); cursor: pointer; }
+td:focus { outline: 2px solid var(--text); outline-offset: -2px; }
+.first { box-shadow: inset 0 0 0 2px var(--mark), inset 0 0 0 3px var(--page); font-weight: 700; }
+.among { box-shadow: inset 0 -3px 0 var(--mark), inset 0 -4px 0 var(--page); }
+tr.here th { color: var(--page); background: var(--quiet); }
+</style>
+</head>
+<body>
+<h1 id="model"></h1>
+<p id="about"></p>
+<section>
+  <div class="head"><h2 id="rank-title"></h2><span id="rank-here"></span></div>
+  <svg id="ranks" role="img"></svg>
+</section>
+<section>
+  <div class="head"><h2 id="cell-title"></h2><span id="marked" hidden><span id="mark-title"></span> <button type="button" id="unmark">Unmark (Esc)</button></span></div>
+  <ol id="tokens"></ol>
+</section>
+<p class="scale">Probability of the token shown: 0% <span></span> 100%. Arrow keys move, Enter marks a token in the whole grid.</p>
+<div id="box"><table id="grid" role="grid" aria-label="The likeliest token of each layer at each position"></table></div>
+<script id="reading" type="application/json">READING</script>
+<script>
+"use strict";
+// tokens: [text, bytes in hex]. columns: {position, token, followed}. cells[layer][column]: {top, rank} or null, with
+// the likeliest tokens as [token, probability], and the place of the followed token in the vocabulary, where it is known.
+const { model, lens, answer, leftOut, tokens, layers, columns, cells } = JSON.parse(document.getElementById("reading").textContent);
+const $ = id => document.getElementById(id);
+
+// A text of the reading comes into the page only as text (`append`, `textContent`), never as markup.
+function make(tag, ...children) {
+  const made = document.createElement(tag);
+  made.append(...children);
+  return made;
+}
+function draw(tag, attributes, ...children) {
+  const made = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+  made.append(...children);
+  return made;
+}
+const text = t => make("bdi", tokens[t][0]);
+const percent = p => (100 * p).toFixed(1) + "%";
+/** What the column is about: a layer shows what comes after a token of the prompt, or what it would put in place of one of the answer. */
+const place = c => [answer ? "in place of " : "after ", text(columns[c].token)];
+
+let layer = layers.length - 1;
+let column = answer ? 0 : columns.length - 1;
+let marked = null;
+
+/** The rank of token `t` in a cell, or null if it is not among the likeliest ones that the cell lists. */
+function rank(l, c, t) {
+  const cell = cells[l][c];
+  if (cell?.rank && t === columns[c].followed) return cell.rank;
+  const at = cell ? cell.top.findIndex(([other]) => other === t) : -1;
+  return at < 0 ? null : at + 1;
+}
+const listed = Math.max(...cells.flat().map(cell => cell?.top.length ?? 0));
+const ranked = r => r ?? "not among the first " + listed;
+
+/** Draws the rank of the marked token, or else of the one the column follows, from layer to layer. */
+function showRanks() {
+  const followed = marked ?? columns[column].followed;
+  const ranks = layers.map((_, l) => rank(l, column, followed));
+  const unlisted = ranks.includes(null);
+  const most = Math.max(10, ...ranks) * (unlisted ? 2 : 1);
+  const svg = $("ranks"), left = 44, right = svg.clientWidth - 14, top = 10, bottom = 98;
+  const wide = (right - left) / Math.max(1, layers.length - 1);
+  const x = l => layers.length < 2 ? (left + right) / 2 : left + wide * l;
+  const y = r => top + (bottom - top) * Math.log(r ?? most) / Math.log(most);
+  const label = (at, name) => draw("text", { x: left - 8, y: at + 4, "text-anchor": "end" }, name);
+  svg.replaceChildren();
+  for (let tick = 1; tick <= most; tick *= 10)
+    svg.append(draw("line", { class: "rule", x1: left, x2: right, y1: y(tick), y2: y(tick) }), label(y(tick), tick < 1000 ? tick : tick / 1000 + "k"));
+  if (unlisted) svg.append(label(bottom, ">" + listed));
+  svg.append(draw("line", { class: "here", x1: x(layer), x2: x(layer), y1: top, y2: bottom }),
+    draw("polyline", { points: ranks.map((r, l) => x(l) + "," + y(r)).join(" ") }));
+  const step = Math.ceil(30 / wide);
+  layers.forEach((name, l) => {
+    svg.append(draw("circle", { cx: x(l), cy: y(ranks[l]), r: 4.5, class: ranks[l] ? "" : "unlisted" }));
+    if (l % step === 0) svg.append(draw("text", { x: x(l), y: 116, "text-anchor": "middle" }, name));
+  });
+  // A layer is pointed at anywhere above its number.
+  layers.forEach((_, l) => {
+    const target = draw("rect", { x: x(l) - wide / 2, y: 0, width: wide, height: 120 });
+    target.addEventListener("pointerenter", () => select(l, column));
+    target.addEventListener("click", () => focusOn(l, column));
+    svg.append(target);
+  });
+  svg.setAttribute("aria-label", "Rank in each layer: " + layers.map((name, l) => name + ": " + ranked(ranks[l])).join(", "));
+  $("rank-title").replaceChildren("Rank of ", text(followed), " at position " + columns[column].position + ", from layer to layer");
+  $("rank-here").textContent = "layer " + layers[layer] + ": " + ranked(ranks[layer]);
+}
+
+function showCell() {
+  $("cell-title").replaceChildren("Layer " + layers[layer] + ", position " + columns[column].position + ", ", ...place(column));
+  $("tokens").replaceChildren(...(cells[layer][column]?.top ?? []).map(([t, p]) => {
+    const bar = make("i"), button = make("button", text(t), percent(p), bar);
+    bar.style.setProperty("--p", p);
+    button.type = "button";
+    button.title = "bytes " + tokens[t][1];
+    button.className = t === marked ? "marked" : "";
+    button.addEventListener("click", () => mark(t));
+    return make("li", button);
+  }));
+}
+
+function select(l, c) {
+  grid[layer][column].tabIndex = -1;
+  grid[layer][column].parentElement.classList.remove("here");
+  layer = Math.min(Math.max(l, 0), layers.length - 1);
+  column = Math.min(Math.max(c, 0), columns.length - 1);
+  grid[layer][column].tabIndex = 0;
+  grid[layer][column].parentElement.classList.add("here");
+  showCell();
+  showRanks();
+}
+function focusOn(l, c) {
+  select(l, c);
+  grid[layer][column].focus({ preventScroll: true });
+  grid[layer][column].scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+/** Marks a token wherever a cell lists it. Marking it again takes the mark away. */
+function mark(t) {
+  marked = t === marked ? null : t;
+  let first = 0, among = 0;
+  cells.forEach((row, l) => row.forEach((cell, c) => {
+    const at = marked === null || !cell ? -1 : cell.top.findIndex(([other]) => other === marked);
+    grid[l][c].classList.toggle("first", at === 0);
+    grid[l][c].classList.toggle("among", at > 0);
+    if (at === 0) first += 1; else if (at > 0) among += 1;
+  }));
+  $("marked").hidden = marked === null;
+  if (marked !== null) $("mark-title").replaceChildren("cells with ", text(marked), ` first: ${first}, further down: ${among}`);
+  showCell();
+  showRanks();
+}
+
+document.title = $("model").textContent = model + ", " + lens;
+$("about").textContent = "Each row is a layer, the last one on top, and shows the token it finds likeliest: " +
+  (answer ? "what it would have put in place of the token of the answer above." : "what would come after the token of the prompt above.") +
+  (leftOut && " Left out: " + leftOut + ".");
+
+$("grid").createTHead().insertRow().append(make("th", "layer"), ...columns.map(({ position, token }) => {
+  const name = make("th", make("small", position), text(token));
+  name.scope = "col";
+  name.title = "position " + position + ", bytes " + tokens[token][1];
+  return name;
+}));
+const grid = [], body = $("grid").createTBody();
+for (let l = layers.length - 1; l >= 0; l--) {
+  const name = make("th", layers[l]);
+  name.scope = "row";
+  grid[l] = columns.map(({ position }, c) => {
+    const [t, p] = cells[l][c]?.top[0] ?? [];
+    const cell = make("td");
+    if (t !== undefined) {
+      cell.append(text(t));
+      cell.style.setProperty("--p", p);
+      cell.setAttribute("aria-label", `layer ${layers[l]}, position ${position}: ${tokens[t][0]}, ${percent(p)}`);
+    }
+    cell.tabIndex = -1;
+    cell.dataset.at = l + " " + c;
+    return cell;
+  });
+  body.insertRow().append(name, ...grid[l]);
+}
+
+/** Calls `act` with the layer and the column of the cell in which an event happened. */
+const inCell = act => event => {
+  const at = event.target.closest("td")?.dataset.at.split(" ").map(Number);
+  if (at) act(at[0], at[1], event);
+};
+const steps = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], PageUp: [10, 0], PageDown: [-10, 0], Home: [0, -Infinity], End: [0, Infinity] };
+const markFirst = (l, c) => { if (cells[l][c]) mark(cells[l][c].top[0][0]); };
+body.addEventListener("pointerover", inCell(select));
+body.addEventListener("focusin", inCell(select));
+body.addEventListener("click", inCell(markFirst));
+body.addEventListener("keydown", inCell((l, c, event) => {
+  const step = steps[event.key];
+  if (step) focusOn(l + step[0], c + step[1]);
+  else if (event.key === "Enter" || event.key === " ") markFirst(l, c);
+  else return;
+  event.preventDefault();
+}));
+const unmark = () => { if (marked !== null) mark(marked); };
+document.addEventListener("keydown", event => { if (event.key === "Escape") unmark(); });
+$("unmark").addEventListener("click", unmark);
+new ResizeObserver(showRanks).observe($("ranks"));
+select(layer, column);
+// The end of a prompt is where the answer begins.
+if (!answer) $("box").scrollLeft = $("box").scrollWidth;
+</script>
+</body>
+</html>

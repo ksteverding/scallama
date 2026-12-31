@@ -6,7 +6,7 @@ import scala.annotation.tailrec
   * result to its call by ID, so two tools can finish in either order.
   */
 private object ToolHistory:
-  type Result[A] = Either[Refusal, A]
+  type Result[A] = Either[HttpError, A]
 
   private def field(value: ujson.Value, key: String) = value.objOpt.flatMap(_.get(key))
   private def role(value: ujson.Value) = field(value, "role").flatMap(_.strOpt)
@@ -36,9 +36,9 @@ private object ToolHistory:
       val wanted = ids(callsWithIds)
       val received = ids(resultIds)
       if wanted.size != calls.size || wanted.distinct.size != wanted.size then
-        Left(Refusal.invalid("each tool call in an ID-bearing batch needs a unique, nonempty id"))
+        Left(HttpError.invalid("each tool call in an ID-bearing batch needs a unique, nonempty id"))
       else if received.size != results.size || received.size != wanted.size || received.toSet != wanted.toSet then
-        Left(Refusal.invalid("each tool call in an ID-bearing batch needs exactly one result with a matching tool_call_id"))
+        Left(HttpError.invalid("each tool call in an ID-bearing batch needs exactly one result with a matching tool_call_id"))
       else
         val byId = received.iterator.zip(results).toMap
         Right(wanted.iterator.map(byId).toList)

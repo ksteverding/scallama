@@ -58,7 +58,7 @@ private[scallama] final class LookupGate:
   /** Choose up to `room` rows to add. The pass yields `tokens` expected tokens across its
     * rows. A further `k` rows would add `cost(k)` times its measured duration.
     */
-  def burst(room: Int, tokens: Double, cost: Int => Option[Double]): Option[Int] =
+  def draftRows(room: Int, tokens: Double, cost: Int => Option[Double]): Option[Int] =
     quiet += 1
     if keepsLittle then Option.when(room > 0 && quiet >= pause)(1) else choose(room, tokens, cost)
 

@@ -68,7 +68,7 @@ class CompileTargetSuite extends munit.FunSuite:
     val source = "kernel source"
     val version = "12.4"
     // The name of a card's own kernels: source, capability, compiler and the compiler's options.
-    val legacy = Kept.key(Seq(source, card.toString, version) ++ Nvrtc.Options*)
+    val legacy = FileStore.key(Seq(source, card.toString, version) ++ Nvrtc.Options*)
     assertEquals(KernelCache.keptName(source, target(card, Cuda124), version, device = false, Map.empty, None), legacy)
   }
 

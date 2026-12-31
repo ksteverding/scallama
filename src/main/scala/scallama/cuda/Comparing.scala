@@ -71,7 +71,7 @@ private object Profile:
   */
 private object Comparing:
   /** The request counts whose choice is compared, each the key number that stands for its range. */
-  val Keys: Seq[Int] = RowSharing.AtWork.toSeq
+  val Keys: Seq[Int] = RowSharing.ServingRows.toSeq
 
   /** The key that stands for `n` requests, where their choice is compared. */
   def key(n: Int): Option[Int] = Option.when(n >= 2 && n <= Kernels.MaxRowsPerPass)(Keys.find(_ >= n)).flatten
@@ -176,10 +176,10 @@ private object Comparing:
       attempts: Map[(CardState, Int), Int] = Map.empty, spent: Map[(CardState, Int), Long] = Map.empty, run: Option[Run] = None, singletonDiffers: Boolean = false, interruptions: Long = 0,
   ):
     /** The set that is current for the requests of `key`. */
-    def stands(key: Int): Profile = standing.getOrElse(key, verdict)
+    def currentFor(key: Int): Profile = standing.getOrElse(key, verdict)
 
     /** The set that the requests of `key` use in the next pass. */
-    def profile(key: Int): Profile = run.filter(r => r.key == key && r.onOther).fold(stands(key))(_ => stands(key).other)
+    def profile(key: Int): Profile = run.filter(r => r.key == key && r.onOther).fold(currentFor(key))(_ => currentFor(key).other)
 
     /** Whether a pair is left undecided in this process, with all its attempts spent. */
     def gaveUp(pair: (CardState, Int)): Boolean = attempts.getOrElse(pair, 0) >= MostAttempts
@@ -204,7 +204,7 @@ private object Comparing:
       else
         val standing = Keys.map { k =>
           val found = decided.get((now, k)).orElse(looked.get((now, k))).map(_.profile)
-          k -> found.getOrElse(if now == CardState.ByHeat then stands(k) else verdict)
+          k -> found.getOrElse(if now == CardState.ByHeat then currentFor(k) else verdict)
         }.toMap
         dropped.copy(state = Some(now), standing = standing)
 
@@ -262,7 +262,7 @@ private object Comparing:
       val other  = (blocks(1) + blocks(2)) / 2
       val gain   = stand / other - 1
       val margin = Comparison.threshold(Seq(Seq(blocks(0), blocks(3))))
-      val before = stands(run.key)
+      val before = currentFor(run.key)
       run.won match
         case None if gain > margin && !run.early =>
           // The current set continues into the first block of the next four, so nothing settles.
@@ -286,7 +286,7 @@ private object Comparing:
     */
   def basis(build: String, choices: Seq[String]): String =
     val parts = Seq(BasisVersion, build) ++ choices.sorted
-    Kept.key(parts*)
+    FileStore.key(parts*)
 
   /** The key under which the set that won for a pair is kept between runs, in the store of a
     * card with a model (`PowerLimit.store`).

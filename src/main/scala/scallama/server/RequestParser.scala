@@ -31,7 +31,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
                           @unroll thinksUnasked: Boolean = false, @unroll defaultEffort: Option[ReasoningEffort] = Some(ReasoningEffort.Medium),
                           @unroll reasonsBeforeJson: Boolean = false):
   import RequestParser.*
-  import Refusal.invalid
+  import HttpError.invalid
 
   /** @param chat whether the request is a chat completion (messages) or a plain one (a prompt) */
   def parse(body: Array[Byte], chat: Boolean): Result[Parsed] =
@@ -44,7 +44,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
     for
       obj    <- json.objOpt.toRight(invalid("request body must be a JSON object"))
       _ <- Either.cond(!checkModel || obj.get("model").filterNot(_.isNull).forall(matchesModel),
-        (), Refusal(404, "model_not_found", s"completions are served by '$modelName'"))
+        (), HttpError(404, "model_not_found", s"completions are served by '$modelName'"))
       parsed <- request(chat)(using Fields(obj.toMap))
     yield parsed
 
@@ -68,6 +68,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       format   = fields.get("response_format")
       parallel <- field("parallel_tool_calls")(flag)
       logProbs <- logProbsRequested(chat)
+      lens     <- LensOption.parse
       textOnly = !spoken.contains(true) && !parts.contains(true)
       output   <- StructuredOutput.read(prompt, format, toolFormat, parallel,
                  bindThinkingCall = history => logProbs.isEmpty && reasonsBeforeCall(history),
@@ -75,12 +76,13 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       request = CompletionRequest(output.prompt, sampling, limit.orElse(older).fold(Int.MaxValue)(_.toInt), stop.getOrElse(Nil),
         grammar = output.grammar, strictTool = output.tool, autoTools = output.autoTools, coderTools = output.coderTools,
         gemmaTools = output.gemmaTools, lfmTools = output.lfmTools, parallelToolCalls = output.parallelToolCalls, cacheSalt = salt.getOrElse(""), logProbs = logProbs,
-        oneCall = output.oneCall).nativeEnvelope(toolFormat, reasonsBeforeCall, reasonsBeforeJson)
+        oneCall = output.oneCall, lens = lens).nativeEnvelope(toolFormat, reasonsBeforeCall, reasonsBeforeJson)
       unconstrained = request.grammar.isEmpty && !request.constrainedNativeTools
       _        <- Either.cond(unconstrained || (textOnly && stop.forall(_.isEmpty)),
                     (), invalid("structured generation requires text output without custom stop strings"))
       _        <- Either.cond(request.logProbs.isEmpty || (unconstrained && request.strictTool.isEmpty && textOnly),
                     (), invalid("log probabilities are not available with structured generation, tools, or a spoken/video-part answer"))
+      _        <- Either.cond(lens.isEmpty || textOnly, (), invalid("'lens' is not supported with spoken or video-part answers"))
     yield Parsed(
       request,
       stream = stream.getOrElse(false),
@@ -113,7 +115,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       "logit_bias" -> (bias => bias.objOpt.exists(_.values.forall(zero)) || bias.arrOpt.exists(_.isEmpty)))
     fields.values.collectFirst { case (name, value) if !value.isNull && harmless.get(name).exists(rule => !rule(value)) =>
       val why = if name == "n" then "one choice is returned, so 'n' must be 1" else s"'$name' has no effect here: leave it out"
-      Refusal(400, "unsupported", why)
+      HttpError(400, "unsupported", why)
     }.toLeft(())
 
   private def logProbsRequested(chat: Boolean)(using fields: Fields): Result[Option[Int]] =
@@ -181,7 +183,7 @@ final class RequestParser(modelName: String, supportsTools: Boolean, supportsIma
       _        <- toolSchemas(offered)
       chosen   <- toolChoice(fields.get("tool_choice"), offered)
       usesTools = chosen.tools.nonEmpty || messages.exists(m => m.role == Role.Tool || m.toolCalls.nonEmpty)
-      _        <- Either.cond(supportsTools || !usesTools, (), Refusal(400, "tools_not_supported", s"tool calling is not supported for $modelName"))
+      _        <- Either.cond(supportsTools || !usesTools, (), HttpError(400, "tools_not_supported", s"tool calling is not supported for $modelName"))
       reasoning <- reasoning
     yield Prompt.Chat(messages, reasoning.on, chosen.tools, chosen.choice, reasoning.effort)
 
@@ -383,7 +385,7 @@ private[scallama] object RequestParser:
   private def field[A](name: String)(read: PartialFunction[ujson.Value, A])(using fields: Fields): Result[Option[A]] =
     fields.get(name) match
       case None        => Right(None)
-      case Some(value) => read.lift(value).map(Some(_)).toRight(Refusal.invalid(s"'$name' has the wrong type"))
+      case Some(value) => read.lift(value).map(Some(_)).toRight(HttpError.invalid(s"'$name' has the wrong type"))
 
   private val number: PartialFunction[ujson.Value, Double]        = { case ujson.Num(n) => n }
   private val text: PartialFunction[ujson.Value, String]          = { case ujson.Str(s) => s }
@@ -408,14 +410,15 @@ private[scallama] object RequestParser:
       case _ => None
     }.nextOption()
 
-  def document(body: ujson.Readable): Result[ujson.Value] =
+  /** The JSON of `body`, which a refusal calls by its `name`. */
+  def document(body: ujson.Readable, name: String = "request body"): Result[ujson.Value] =
     BoundedJson.read(body, Preparation.depth, keepFieldDecimals = true).left.map {
       case BoundedJson.Problem.TooDeep(path, limit) => tooDeep("$", path, limit)
-      case BoundedJson.Problem.Invalid => Refusal(400, "invalid_json", s"request body is not valid JSON, or has a number of more than ${BoundedJson.LongestNumber} characters")
+      case BoundedJson.Problem.Invalid => HttpError(400, "invalid_json", s"$name is not valid JSON, or has a number of more than ${BoundedJson.LongestNumber} characters")
     }
 
-  private[server] def tooDeep(root: String, path: String, limit: Int): Refusal =
-    Refusal.invalid(s"$root${path.drop(1)} exceeds the maximum JSON depth of $limit")
+  private[server] def tooDeep(root: String, path: String, limit: Int): HttpError =
+    HttpError.invalid(s"$root${path.drop(1)} exceeds the maximum JSON depth of $limit")
 
   private def isRequiredList(value: ujson.Value): Boolean =
     value.arrOpt.exists(_.forall(_.strOpt.isDefined))

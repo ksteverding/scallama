@@ -3,10 +3,11 @@ package scallama
 import scallama.audio.{AudioInput, PreparedAudio, Waveform}
 import scallama.model.{Input, Reading, SourceId}
 import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar}
-import scallama.tokenizer.{ChatTemplate, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, SampledText, SoundPlace, Tokenizer, ToolChoice}
-import scallama.tokenizer.templates.{Harmony, Mistral}
-import scallama.video.{Shown, Video}
+import scallama.tokenizer.{ChatTemplate, DeclaredTypes, Markers, Media, Message, PromptText, RenderHistory, ResponseReader, Role, SampledText, SoundPosition, Tokenizer, ToolChoice}
+import scallama.tokenizer.templates.{Harmony, Mistral, Qwen3CoderXml}
+import scallama.video.{VideoPiece, Video}
 import scallama.vision.{Idefics3Vision, Image, ImageInput, Inkling2Vision, MuseVision, PixtralVision, PreparedImage}
+import java.text.Normalizer
 import scala.collection.mutable
 
 /** An image or a segment of sound, ready to be turned into rows of a model's input. */
@@ -31,6 +32,9 @@ enum Prepared:
 final case class Encoded(inputs: Array[Input], sources: Seq[(SourceId, Prepared)]):
   private[scallama] def ordinaryText(spoken: Boolean, constrained: Boolean): Boolean =
     !spoken && !constrained && sources.isEmpty && inputs.forall(_.isToken)
+
+  /** The inputs up to the end of the last image or sound, 0 where there is none. */
+  private[scallama] lazy val mediaEnd: Int = inputs.lastIndexWhere(!_.isToken) + 1
 
   /** How many inputs this prompt and `other` begin with alike. Rows of a picture or of sound
     * count as alike only when their numbers and the pictures or sounds behind them are the same.
@@ -91,8 +95,8 @@ final class PromptEncoder(
   // Where sound goes: between markers that the vocabulary has, or bare. None if the model's
   // format has no way to include sound.
   private val soundMarkers: Option[Option[Markers[Int]]] = template.sound(vision.isDefined && imageMarkers.isDefined).flatMap {
-    case SoundPlace.Between(texts) => markers(Some(texts)).map(Some(_))
-    case SoundPlace.Bare           => Some(None)
+    case SoundPosition.Between(texts) => markers(Some(texts)).map(Some(_))
+    case SoundPosition.Bare           => Some(None)
   }
 
   val supportsJsonTools: Boolean = template.toolSyntax.exists(_.jsonArguments)
@@ -170,7 +174,7 @@ final class PromptEncoder(
     if !demandsCall(chat) then chat.thinking || template.alwaysThinks
     else template match
       case ChatTemplate.Qwen3Instruct => false
-      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron | _: scallama.tokenizer.templates.Lfm2MoeTemplate => chat.thinking || template.alwaysThinks
+      case _: ChatTemplate.Qwen3Family | _: ChatTemplate.Gemma4Family | ChatTemplate.Granite4 | ChatTemplate.Glm4 | _: ChatTemplate.NemoChonk | _: scallama.tokenizer.templates.Qwen4 | scallama.tokenizer.templates.Nemotron | _: scallama.tokenizer.templates.Lfm2MoeTemplate => chat.thinking || template.alwaysThinks
       case m: scallama.tokenizer.templates.Mistral if m.reasoning => chat.thinking || template.alwaysThinks
       case _ => framed
 
@@ -296,7 +300,27 @@ final class PromptEncoder(
   // If calls are forbidden, a template without room for the tools can leave them out.
   private def offeredTools(chat: Prompt.Chat): Either[Rejection, Seq[ujson.Value]] =
     val tools = if chat.choice == ToolChoice.Never && template.unfit(chat.messages, chat.tools).nonEmpty then Nil else chat.tools
-    template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(tools)
+    if supportsTools && tokenizer.usesNfc && changesToolName(chat, tools) then
+      Left(Rejection.InvalidInput("a function or parameter name changes under NFC normalization in the prompt. Use a name that keeps its spelling."))
+    else template.unfit(chat.messages, tools).map(Rejection.InvalidInput(_)).toLeft(tools)
+
+  // The grammar and reader look up exact names. NFC can even join the equals sign
+  // in <function= or <parameter= with a combining character at the start of a name.
+  private def changesToolName(chat: Prompt.Chat, tools: Seq[ujson.Value]): Boolean =
+    val xml = template.toolSyntax.contains(Qwen3CoderXml) || template == ChatTemplate.Granite4
+    def changed(name: String): Boolean =
+      !Normalizer.isNormalized(if xml then "=" + name else name, Normalizer.Form.NFC)
+    def keys(value: ujson.Value): Boolean = value.objOpt.exists(_.keysIterator.exists(changed))
+    def parameters(schema: ujson.Value): Boolean =
+      DeclaredTypes.dereferenced(schema).objOpt.exists { fields =>
+        fields.get("properties").exists(keys) ||
+          fields.get("required").flatMap(_.arrOpt).exists(_.exists(_.strOpt.exists(changed)))
+      }
+    def offered(tool: ujson.Value): Boolean = ChatTemplate.functionObject(tool).exists { fn =>
+      fn.obj.get("name").flatMap(_.strOpt).exists(changed) || xml && fn.obj.get("parameters").exists(parameters)
+    }
+    chat.choice != ToolChoice.Never && (demandedName(chat).exists(changed) || tools.exists(offered)) ||
+      chat.messages.exists(m => m.role == Role.Assistant && m.toolCalls.exists(call => changed(call.name) || xml && keys(call.arguments)))
 
   private def encodeParts(prompt: Rendered): Either[Rejection, Encoded] =
     val Rendered(text, media) = prompt
@@ -510,9 +534,9 @@ final class PromptEncoder(
       yield
         // Frames are images among words that say when they were taken; sound has no markers here.
         val pieces = shown.map {
-          case Shown.Words(text)                 => Placed(Input.tokens(tokenizer.encode(text)).toSeq, Nil)
-          case Shown.Picture(image)              => picture(input, markers, image)
-          case Shown.Sound(audio, first, count)  => sound(None, audio, first, count)
+          case VideoPiece.Words(text)                 => Placed(Input.tokens(tokenizer.encode(text)).toSeq, Nil)
+          case VideoPiece.Picture(image)              => picture(input, markers, image)
+          case VideoPiece.Sound(audio, first, count)  => sound(None, audio, first, count)
         }
         val around = videoMarkers.fold(Markers(Seq.empty[Input], Seq.empty[Input]))(m => Markers(Seq(Input.token(m.open)), Seq(Input.token(m.close))))
         Placed(around.open ++ pieces.flatMap(_.inputs) ++ around.close, pieces.flatMap(_.sources))

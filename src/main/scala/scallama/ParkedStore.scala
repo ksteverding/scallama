@@ -41,7 +41,7 @@ final case class ParkedUse(bytes: Long = 0, budget: Long = 0, pages: Long = 0, l
   * @param host      where the memory comes from; `P` is the type of a page
   */
 private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, host: ParkedStore.Host[P]):
-  import ParkedStore.{Key, Rows, Went}
+  import ParkedStore.{Key, Rows, Continuation}
   require(pageBytes > 0 && budget >= 0, "a store of pages that take memory, within a budget")
 
   // In order of use. `used` touches a chain from its last page to its first. Each page is
@@ -59,7 +59,7 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
 
   // The last whole page of every prompt that arrived, with what later prompts had after
   // it. It tells a conversation apart from a prompt that is asked once.
-  private val ends = Lru[Key, Went](ParkedStore.Ends)
+  private val ends = Lru[Key, Continuation](ParkedStore.Ends)
 
   /** A prompt with chain `keys` arrives. If the chain holds the last whole page of an earlier
     * prompt and the page after it, the prompt continued from that earlier prompt. The first
@@ -70,11 +70,11 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     */
   def arrived(keys: IndexedSeq[Key]): Unit =
     for (key, next) <- keys.zip(keys.drop(1)) do ends.get(key).foreach {
-      case Went.Nowhere                      => ends.put(key, Went.On(next))
-      case Went.On(other) if other != next   => ends.put(key, Went.Apart)
+      case Continuation.Nowhere                      => ends.put(key, Continuation.On(next))
+      case Continuation.On(other) if other != next   => ends.put(key, Continuation.Apart)
       case _                                 => ()
     }
-    keys.lastOption.foreach(ends.getOrElseUpdate(_)(Went.Nowhere): Unit)
+    keys.lastOption.foreach(ends.getOrElseUpdate(_)(Continuation.Nowhere): Unit)
 
   /** Whether the conversation of chain `keys` has come back. The chain holds the last whole
     * page of an earlier prompt, followed by the page a later prompt continued with. Only such
@@ -82,7 +82,7 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     * reading a short prompt again. A prompt that was asked once and does return is read again.
     */
   def cameBack(keys: IndexedSeq[Key]): Boolean =
-    keys.zip(keys.drop(1)).exists((key, next) => ends.get(key).contains(Went.On(next)))
+    keys.zip(keys.drop(1)).exists((key, next) => ends.get(key).contains(Continuation.On(next)))
 
   /** Whether the next parked page takes its memory from the host. It does when no page waits
     * to be reused and the budget has room for another page.
@@ -94,7 +94,7 @@ private[scallama] final class ParkedStore[P](pageBytes: Long, val budget: Long, 
     */
   def grows: Boolean = pages.size < most
 
-  /** Takes in memory reserved in advance. `ahead` is asked for the memory that `count` more
+  /** Takes in memory reserved in advance. `reservePages` is asked for the memory that `count` more
     * pages need and gives what it has.
     */
   def stock(count: Int)(ahead: Int => Seq[P]): Unit =
@@ -214,7 +214,7 @@ private[scallama] object ParkedStore:
   val Ends: Int = 65536
 
   /** What later prompts had after a prompt's last whole page. */
-  private enum Went:
+  private enum Continuation:
     /** No prompt continued from it. */
     case Nowhere
     /** A prompt continued from it with page `next`. */

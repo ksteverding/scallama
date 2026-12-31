@@ -13,6 +13,7 @@ private[cuda] final class NemoDelta(kernels: Kernels, memory: DeviceMemory):
   private val module = kernels.load("nemo_delta.cu")
   private val convolve = module.kernel("nemo_delta_conv")
   private val prepare = module.kernel("nemo_delta_prepare")
+  private lazy val prepareBounded = module.kernel("nemo_delta_prepare_bounded")
   private val rule = module.kernel("nemo_delta_rule")
   private val finish = module.kernel("nemo_delta_finish")
 
@@ -37,7 +38,10 @@ private[cuda] final class NemoDelta(kernels: Kernels, memory: DeviceMemory):
         val head = first.toLong * heads
         val output = out.floats(head * values)
         convolve.launch(blocks(width, 256), 1, 256)(p.floats(first.toLong * width), conv, history, mixed, width, n)
-        prepare.launch(heads, n, 4 * Warp)(mixed, alpha.floats(head), beta.floats(3 * head), a, bias, coeff, heads, keys, values)
+        if decayMin < 0f then
+          prepareBounded.launch(heads, n, 4 * Warp)(mixed, alpha.floats(head), beta.floats(3 * head), a, bias, coeff, heads, keys, values, decayMin)
+        else
+          prepare.launch(heads, n, 4 * Warp)(mixed, alpha.floats(head), beta.floats(3 * head), a, bias, coeff, heads, keys, values)
         rule.launch(blocks(heads * values, 4), 1, 4 * Warp)(mixed, coeff, state, output, heads, keys, values, n)
         finish.launch(heads, n, 64)(output, gate.floats(head * values), gain, heads, values)
 
@@ -47,9 +51,11 @@ private[cuda] object NemoDelta:
 
   def dimensions(shape: DeltaShape, eps: Float): Shape =
     require(shape.updates == 3 && shape.kernel == 4 && shape.keyHeads == shape.valueHeads &&
-      !shape.sigmoidGate && shape.decayMin == 0f && eps == 1e-5f, "unsupported NemoChonk delta rule")
-    Shape(shape.keyHeads, shape.headDim, shape.valueHeadDim)
+      !shape.sigmoidGate && shape.decayMin.isFinite && shape.decayMin <= 0f && eps == 1e-5f,
+      "unsupported NemoChonk delta rule")
+    Shape(shape.keyHeads, shape.headDim, shape.valueHeadDim, shape.decayMin)
 
-  final case class Shape(heads: Int, keys: Int, values: Int):
-    require(heads > 0 && keys > 0 && keys <= 128 && values > 0 && values <= 64, "invalid NemoChonk recurrent head dimensions")
+  final case class Shape(heads: Int, keys: Int, values: Int, decayMin: Float = 0f):
+    require(heads > 0 && keys > 0 && keys <= 128 && values > 0 && values <= 64 && decayMin.isFinite && decayMin <= 0f,
+      "invalid NemoChonk recurrent head dimensions")
     val width: Int = Math.multiplyExact(heads, 4 * keys + 3 * values)

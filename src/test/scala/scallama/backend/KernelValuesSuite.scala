@@ -17,7 +17,7 @@ class KernelValuesSuite extends munit.FunSuite:
     assertEquals(number("loop.cu", """(?m)^#define\s+STATE_EPS\s+(\S+)f$"""), Inkling2Mix.StateEps)
 
   test("sigmoid routing adds the same epsilon to the sum of the chosen shares"):
-    assertEquals(number("kernels.cu", """Sigmoid\s*\?\s*sum\s*\+\s*(\S+)\s*:"""), Routing.ShareEps)
+    assertEquals(number("expert_route.cuh", """Sigmoid\s*\?\s*sum\s*\+\s*(\S+)\s*:"""), Routing.ShareEps)
 
   test("both precisions of the n-gram gate use the processor's score floor"):
     assertEquals(number("streams.cu", """fmax\(fabs\(s\),\s*([^)]+)\)"""), CpuStreams.NgramFloor)

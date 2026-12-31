@@ -97,6 +97,38 @@ class ExactExpertSuite extends munit.FunSuite:
     assertEquals(sums(first) ++ sums(second), sums(first ++ second))
   }
 
+  test("GroupedExperts.packTables matches separate contiguous uploads byte for byte") {
+    import java.lang.foreign.ValueLayout.{JAVA_FLOAT_UNALIGNED, JAVA_INT_UNALIGNED, JAVA_LONG_UNALIGNED}
+    for (longs, slotRow, slotOf, weights, all) <- Seq(
+      (Array(0x1122334455667788L, 0x0000000300000001L), Array(0, 1, 0), Array(0, 2, 1), Array(0.25f, -0.5f, 1.25f), 3),
+      (Array.empty[Long], Array(0, 2), Array(0, 2, 1, 2), Array(0.1f, 0.2f, 0.3f, 0.4f), 4),
+      (Array.empty[Long], Array.empty[Int], Array(0, 0), Array(0.6f, 0.4f), 2),
+      (Array(0x0102030405060708L, 2L, 0x090a0b0c0d0e0f10L), Array(1), Array(0, 1), Array(-0.0f, Float.MinPositiveValue, 99f), 2),
+    ) do
+      val packed = GroupedExperts.packTables(longs, slotRow, slotOf, weights, all)
+      val seg = MemorySegment.ofArray(packed)
+      assertEquals(seg.byteSize(), longs.length * 8L + (slotRow.length + 2 * all) * 4L)
+      for i <- longs.indices do assertEquals(seg.get(JAVA_LONG_UNALIGNED, i * 8L), longs(i))
+      val rowOff = longs.length * 8L
+      for i <- slotRow.indices do assertEquals(seg.get(JAVA_INT_UNALIGNED, rowOff + i * 4L), slotRow(i))
+      val slotOff = rowOff + slotRow.length * 4L
+      for i <- 0 until all do assertEquals(seg.get(JAVA_INT_UNALIGNED, slotOff + i * 4L), slotOf(i))
+      val shareOff = slotOff + all * 4L
+      for i <- 0 until all do
+        assertEquals(java.lang.Float.floatToRawIntBits(seg.get(JAVA_FLOAT_UNALIGNED, shareOff + i * 4L)),
+          java.lang.Float.floatToRawIntBits(weights(i)))
+  }
+
+  test("ExpertRouter.unpackChoices splits contiguous shares and IDs bit for bit") {
+    for count <- Seq(1, 2, 3, 7) do
+      val weights = Array.tabulate(count)(i => if i % 2 == 0 then 0.125f * (i + 1) else -Float.MinPositiveValue * (i + 1))
+      val ids = Array.tabulate(count)(i => 100 + 7 * i)
+      val both = weights.map(java.lang.Float.floatToRawIntBits) ++ ids
+      val routes = ExpertRouter.unpackChoices(both, count)
+      assertEquals(routes.experts.toSeq, ids.toSeq)
+      assertEquals(routes.weights.map(java.lang.Float.floatToRawIntBits).toSeq, weights.map(java.lang.Float.floatToRawIntBits).toSeq)
+  }
+
   test("expert_mix sums grouped products in routing order on the card") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(CudaBackend(exact = true)) { gpu =>

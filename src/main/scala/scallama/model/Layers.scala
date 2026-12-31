@@ -1,13 +1,13 @@
 package scallama.model
 
 import scallama.{chained, runs}
-import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, DeltaShape, Heads, HeldRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
+import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, DeltaShape, Heads, ForeignRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
 
 /** What a layer computes for the rows of a pass: the scratch activations of a batch and the
   * kinds of layer a model can be made of. [[Transformer]] decides what a pass is and which
   * rows belong to which sequence. This class works from those rows and sequences.
   */
-private[model] final class Layers[B <: Backend & Singleton](val weights: Weights[B], config: ModelConfig, maxBatch: Int, maxPass: Int):
+private[model] final class Layers[B <: Backend & Singleton](val weights: Weights[B], config: ModelConfig, private[model] val maxBatch: Int, maxPass: Int):
   def this(weights: Weights[B], config: ModelConfig, maxBatch: Int) = this(weights, config, maxBatch, maxBatch)
 
   /** The backend the weights are on. */
@@ -35,7 +35,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   // layer, the gate and up scratch also hold the shared expert's products.
   private val shared = blocks.map(_.ffn).collect { case weights.Routed(_, _, Some(expert)) => expert }
   private val separateExperts = shared.nonEmpty || blocks.exists(_.ffn match
-    case _: weights.Beside => true
+    case _: weights.DenseRouted => true
     case _ => false)
   private val dense = separateExperts || blocks.exists(_.ffn match
     case _: weights.Dense => true
@@ -128,12 +128,12 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     case Some(gain) if !weights.turned.exists(_.weights(w)) => backend.normalizedMatmul(x, gain, n, dim, normEps, h)(w -> out)
     case _ => normalized(x, norm, n)(w -> out)
 
-  private val streams = weights.streamed.map(Streams[backend.type](_, config, maxBatch, maxPass))
+  private[model] val streams = weights.streamed.map(Streams[backend.type](_, config, maxBatch, maxPass))
   private[model] val looped = weights.looped.map(Loop[backend.type](_, config, maxBatch, maxPass))
   private[model] val indexing = config.indexer.filter(_ => backend.choosesBlocks).map(Indexing[backend.type](backend, _, maxBatch, config.ropeAxes))
 
   private val lightningPass = weights.lightningWeights.map(_ => LightningPass[B, this.type](this, config, maxBatch))
-  private val nano = weights.nano.map(_ => NemoPass[B, this.type](this, config, maxBatch, maxPass))
+  private[model] val nano = weights.nano.map(_ => NemoPass[B, this.type](this, config, maxBatch, maxPass))
 
   /** Lengthens the pass of a model of several streams to `rows` rows. The streams hold their
     * state for a whole pass (`Transformer.lengthenPasses`). The passes of a looped model have
@@ -192,7 +192,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
       stored: Option[weights.Borrowing] = None): Unit = apply(l, x, n, Batch(runs, fixed), staged, stored)
 
   def apply(l: Int, x: Buf, n: Int, batch: Batch, staged: Option[Attend], stored: Option[weights.Borrowing]): Unit = looped match
-    case Some(loop) => loop.visit(l, x, n, batch.first, batch.runs.map(run => run.cache -> run.span), for run <- batch.runs; memory <- run.memory yield memory -> run.span)
+    case Some(loop) => loop.runLayer(l, x, n, batch.first, batch.runs.map(run => run.cache -> run.span), for run <- batch.runs; memory <- run.memory yield memory -> run.span)
     case None => lightningPass match
       case Some(pass) => pass.layer(l, x, n, batch)
       case None => nano match
@@ -243,7 +243,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         if straight then backend.gatedMatmulAdding(gate, up, n, d.hidden, architecture.activation)(d.down, dim, x, h)
         else denseInto(d, n, plain)
         straight
-      case weights.Beside(d, denseAfter, routed, before, after) =>
+      case weights.DenseRouted(d, denseAfter, routed, before, after) =>
         normalized(x, b.ffnNorm, n)(d.gate -> gate, d.up -> up)
         denseInto(d, n, plain)
         backend.rmsNorm(h, denseAfter, n, dim, normEps, h)
@@ -352,7 +352,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     * with the run, which `keep` stored there before. `last` is the last run of a batch of a
     * fixed size. The rows after it take their projections.
     */
-  def attendOver(l: Int, n: Int, runs: Seq[(Run, HeldRows)], last: Option[Span], q: Buf, out: Buf): Unit =
+  def attendOver(l: Int, n: Int, runs: Seq[(Run, ForeignRows)], last: Option[Span], q: Buf, out: Buf): Unit =
     val over = backend.overRows.getOrElse(throw IllegalStateException("this backend attends to its own caches only"))
     val a = streamingAttention(l)
     import a.shape.{headDim, kvHeads, window}
@@ -451,12 +451,12 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     * rows. But when nothing came after them (`used` is `rows`), all that the ring holds belongs
     * to them.
     */
-  def turnFirst(cache: backend.KvCache, layout: KvLayout, rows: Int, by: Int, used: Int): Unit =
+  def rotateFirst(cache: backend.KvCache, layout: KvLayout, rows: Int, by: Int, used: Int): Unit =
     for (b, index) <- blocks.zipWithIndex; l = index + weights.first; layer = layout.layers(l) if layer.width > 0 do
       val present = if used <= layer.capacity then rows else if rows >= used then layer.capacity else 0
       b.mixer match
         case a: weights.Attention if present > 0 =>
-          backend.turnKv(cache, l, 0, present, a.shape.kvHeads, a.shape.headDim, Rotation(a.frequencies, a.pairing), by)
+          backend.rotateKv(cache, l, 0, present, a.shape.kvHeads, a.shape.headDim, Rotation(a.frequencies, a.pairing), by)
         case _ => ()
 
   /** Padding participates only in row-wise math. Use initialized projections for those rows. */

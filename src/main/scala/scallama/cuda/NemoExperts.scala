@@ -1,8 +1,7 @@
 package scallama.cuda
 
-import scallama.backend.{ExpertGating, ExpertRouting, Routes, Routing}
-import scallama.gguf.GgmlType
-import Kernels.{blocks, MaxGridY, PairInputs, PairWarps, Warp}
+import scallama.backend.{ExpertGating, ExpertRouting, NemoOps, RouterBiasSpace, Routes, Routing}
+import Kernels.{blocks, MaxGridY, PairInputs, Warp}
 
 /** The router and the latent projection use the same saved read. Only latent rows enter the
   * two expert products. Even when the processor serves some of a row's experts, one ordered
@@ -12,8 +11,8 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
   private val driver = kernels.driver
   private val module = kernels.load("nemo_experts.cu")
   private val normalize = module.kernel("nemo_shares")
+  private lazy val logitRoute = module.kernel("nemo_route_logit")
   private val squared = module.kernel("nemo_relu_squared")
-  private val pairs = kernels.nemoPairs
   private val choices = memory.scratch()
   private val permutation = memory.scratch()
   private val inputs = memory.scratch()
@@ -25,16 +24,20 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
     if count > 0 then squared.launch(blocks(count, 256), 1, 256)(values, count)
 
   /** Scores are raw router logits. Bias affects selection alone. */
-  def route(scores: DevPtr, bias: DevPtr, ids: DevPtr, shares: DevPtr, rows: Int, count: Int, used: Int): Unit =
+  def route(scores: DevPtr, bias: DevPtr, ids: DevPtr, shares: DevPtr, rows: Int, count: Int, used: Int,
+      biasSpace: RouterBiasSpace = RouterBiasSpace.Score): Unit =
     require(rows > 0 && rows <= MaxGridY && bias != DevPtr.Null)
-    require(used > 0 && used <= count && count <= ExpertFfn.MostExperts && used <= ExpertFfn.MostUsed)
-    kernels.sigmoidRoute.launch(1, rows, blocks(count, Warp) * Warp)(
-      scores, DevPtr.Null, DevPtr.Null, shares, ids, count, used, DevPtr.Null, 0, 1f, bias)
-    normalize.launch(blocks(rows, 128), 1, 128)(shares, rows, used)
+    require(used > 0 && used <= count && count <= ExpertRouting.MostExperts && used <= ExpertRouting.MostUsed)
+    val threads = blocks(count, Warp) * Warp
+    biasSpace match
+      case RouterBiasSpace.Logit => logitRoute.launch(1, rows, threads)(scores, shares, ids, count, used, bias)
+      case RouterBiasSpace.Score =>
+        kernels.sigmoidRoute.launch(1, rows, threads)(scores, DevPtr.Null, DevPtr.Null, shares, ids, count, used, DevPtr.Null, 0, 1f, bias)
+        normalize.launch(blocks(rows, 128), 1, 128)(shares, rows, used)
 
   def ungated(x: DevPtr, scores: DevPtr, n: Int, set: DevExperts, bias: DevPtr, used: Int, routing: ExpertRouting, out: DevPtr): Unit =
     require(set.ungated && set.used == used)
-    require(routing == ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 3.16f), s"unsupported NemoChonk routing $routing")
+    require(routing.gating == ExpertGating.Sigmoid && routing.normalize && routing.scale == 3.16f, s"unsupported NemoChonk routing $routing")
     // Bound scratch by the same number of expert slots as the sliced expert products.
     val step = ExpertTiles.SliceSlots / used
     for first <- 0 until n by step do
@@ -57,7 +60,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
     private val gathered = inputs(slots * 4L * dim)
     private val h = hidden(slots * 4L * set.hidden)
     private val y = results(slots * 4L * dim)
-    private val mx = set.up.tpe == GgmlType.MXFP4
+    private val pairs = ExpertTiles.pairs(set)
     private lazy val inverse = new Array[Int](slots)
 
     private def fetch(from: DevPtr, to: Array[Int] | Array[Float]): Unit =
@@ -74,7 +77,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
       val pick = new Array[Float](set.count)
       fetch(scores, raw)
       fetch(bias, pick)
-      Routing.select(raw, rows, set.count, used, policy, Some(IArray.unsafeFromArray(pick)), minimum = 1.0 / 16384)
+      Routing.select(raw, rows, set.count, used, policy, Some(IArray.unsafeFromArray(pick)), NemoOps.leastSum(policy.biasSpace))
 
     def run(scores: DevPtr, bias: DevPtr, policy: ExpertRouting, out: DevPtr): Unit =
       if way.contains(ExpertWay.Host) then
@@ -82,8 +85,8 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
         driver.upload(shares, picks.weights, slots)
         placed(picks, out)
       else
-        route(scores, bias, ids, shares, rows, set.count, used)
-        val table = if mx && way.isEmpty then store.table(set) else None
+        route(scores, bias, ids, shares, rows, set.count, used, policy.biasSpace)
+        val table = if pairs && way.isEmpty then store.table(set) else None
         table match
           case Some(at) =>
             // One descriptor per pair, with room for one short group per expert.
@@ -139,7 +142,7 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
           order.served.foreach(run => single(stream.address(set, run.value, run.until - run.from), run.from, run.until, dst))
         case _ =>
           val addresses = locate(order.served.map(_.value))
-          if mx then
+          if pairs then
             val table = order.served.flatMap { run =>
               val base = addresses(run.value)
               (run.from until run.until by PairInputs).map(i => GroupedSlots.Group(base, i, PairInputs.min(run.until - i)))
@@ -155,11 +158,9 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
 
     private def paired(n: Int, count: Int, dst: DevPtr): Unit =
       gather(n)
-      def product(offset: Long, in: DevPtr, result: DevPtr, height: Int, width: Int): Unit =
-        pairs.launch(blocks(height, PairWarps), count, PairWarps * Warp)(desc, offset, in, result, height, width)
-      product(0L, gathered, h, set.hidden, dim)
+      ExpertTiles.paired(kernels, set.up.tpe, desc, count, 0L, gathered, h, set.hidden, dim)
       squaredRelu(h, Math.multiplyExact(n, set.hidden))
-      product(set.downAt, h, dst, dim, set.hidden)
+      ExpertTiles.paired(kernels, set.down.tpe, desc, count, set.downAt, h, dst, dim, set.hidden)
 
     private def single(base: DevPtr, from: Int, until: Int, dst: DevPtr): Unit =
       val size = until - from

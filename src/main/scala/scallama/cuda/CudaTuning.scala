@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Backend, Heads, Measuring, TrialReading}
+import scallama.backend.{Backend, Heads, MeasureMode, TrialConditions}
 
 /** Load trials and the choices that can be compared again while serving. */
 private[cuda] trait CudaTuning extends Backend:
@@ -9,11 +9,11 @@ private[cuda] trait CudaTuning extends Backend:
 
   // An allocation failure can stop the entire calibration, a disturbance just one shape.
   private val unfinished = scala.collection.mutable.Set.empty[String]
-  override private[scallama] def trialBasis = TrialReading.Result((), unfinished.headOption.map(t => s"missing timings for $t"))
+  override private[scallama] def trialBasis = TrialConditions.Result((), unfinished.headOption.map(t => s"missing timings for $t"))
   private def calibrating(what: String)(measure: => Boolean): Unit = if !widthIndependent then
     unfinished += what
     Trials.optional(what, setup.arena.settle, () => trialReading) { if measure then unfinished -= what }
-  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: Measuring): Unit = calibrating("products") {
+  override def calibrate(groups: Seq[Seq[(Weight, Int)]], measuring: MeasureMode): Unit = calibrating("products") {
     products.calibrate(groups, measuring, expertStore, mixtures)
     products.complete
   }
@@ -26,4 +26,4 @@ private[cuda] trait CudaTuning extends Backend:
     heads.forall(attending.plan(_).isDefined)
   }
 
-  override private[scallama] def trialReading: TrialReading = meter.fold(TrialReading.host)(_.reading)
+  override private[scallama] def trialReading: TrialConditions = meter.fold(TrialConditions.host)(_.reading)

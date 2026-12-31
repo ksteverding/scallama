@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.backend.HeapMemory
 import scallama.{DenseLoading, Embedding, EmbeddingLimits, EmbeddingCancellation, EncoderTiming, Rejection, loop}
-import scallama.backend.{Backend, CpuBackend, EncoderLayout, EncoderRegion, EncoderSpans, Measuring, Preparing, Rotation, Span}
+import scallama.backend.{Backend, CpuBackend, EncoderLayout, EncoderRegion, EncoderSpans, MeasureMode, StartProgress, Rotation, Span}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import java.util.concurrent.atomic.LongAdder
 import scala.annotation.tailrec
@@ -112,7 +112,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
   private val hostWorkspace = EmbeddingLimits.forModel(config)
   private val blocks = Vector.tabulate(config.layers)(Block(_))
 
-  def calibrate(measuring: Measuring): Unit =
+  def calibrate(measuring: MeasureMode): Unit =
     ops.calibrate(blocks.map(_.matrices), maxRows, measuring)
 
   private def layout(rows: Int, sentences: Int) = EncoderLayout(rows, sentences, dim, ffnDim, rotary)
@@ -156,7 +156,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
     * is synchronized. Pooling and readback finish outside the deadline and count in wall
     * time.
     */
-  def warmup(ids: Array[Int], report: Preparing, now: () => Long = System.nanoTime): Unit =
+  def warmup(ids: Array[Int], report: StartProgress, now: () => Long = System.nanoTime): Unit =
     val start = now()
     val submitted = mutable.BitSet.empty
     pass(Vector(ids), true, (s, mask) => blocks.iterator.zipWithIndex.takeWhile { _ =>
@@ -164,7 +164,7 @@ private[scallama] final class TextEncoder(val backend: Backend, file: GgufFile, 
       now() - start < TextEncoder.WarmupMillis * 1_000_000L
     }.foreach { (block, index) =>
       block(s, mask)
-      if submitted.add(index) then report.advanced(Preparing.Step.EncoderWarmup, 1)
+      if submitted.add(index) then report.advanced(StartProgress.Step.EncoderWarmup, 1)
     }): Unit
 
   /** Splits batches between sentences and checks free memory again between passes. If

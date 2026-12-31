@@ -51,42 +51,42 @@ class Qwen3CoderSuite extends munit.FunSuite:
 
   test("every split and single-character chunks return the same typed call and stream valid JSON fragments") {
     for chunks <- wire.indices.map(i => Seq(wire.take(i), wire.drop(i))) :+ wire.map(_.toString) do
-      assertEquals(pieces(chunks, false), Seq(Piece.Calls(Seq(expected))))
+      assertEquals(pieces(chunks, false), Seq(ResponseEvent.Calls(Seq(expected))))
       val out = pieces(chunks, true)
-      assertEquals(out.head, Piece.CallStart("lookup"))
-      assertEquals(out.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(out.collect { case Piece.Arguments(s) => s }.mkString), expected.arguments)
+      assertEquals(out.head, ResponseEvent.CallStart("lookup"))
+      assertEquals(out.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(out.collect { case ResponseEvent.Arguments(s) => s }.mkString), expected.arguments)
   }
 
   test("stream announces the function and emits escaped string bytes before the parameter closes") {
     val r = ResponseReader(template, false, Seq(tool)).streaming
     val out = r.feed("<tool_call>\n<function=lookup>\n<parameter=city>\nPar")
-    assertEquals(out, Seq(Piece.CallStart("lookup"), Piece.Arguments("{"), Piece.Arguments("\"city\":\""), Piece.Arguments("Par")))
-    assertEquals(r.finish(), Seq(Piece.CallEnd(false)))
+    assertEquals(out, Seq(ResponseEvent.CallStart("lookup"), ResponseEvent.Arguments("{"), ResponseEvent.Arguments("\"city\":\""), ResponseEvent.Arguments("Par")))
+    assertEquals(r.finish(), Seq(ResponseEvent.CallEnd(false)))
   }
 
   test("named and required prefills, zero-argument calls and literal tags in ordinary text") {
     for name <- Seq(None, Some("lookup")) do
       val prefill = Qwen3CoderXml.opening(name)
-      assertEquals(pieces(Seq(wire.stripPrefix(prefill)), false, prefill), Seq(Piece.Calls(Seq(expected))))
+      assertEquals(pieces(Seq(wire.stripPrefix(prefill)), false, prefill), Seq(ResponseEvent.Calls(Seq(expected))))
     val empty = "<tool_call><function=lookup></function></tool_call>"
     assertEquals(pieces(Seq("start" + empty + empty + "end"), false),
-      Seq(Piece.Content("start"), Piece.Calls(Seq(ToolCall("lookup", ujson.Obj()))), Piece.Calls(Seq(ToolCall("lookup", ujson.Obj()))), Piece.Content("end")))
+      Seq(ResponseEvent.Content("start"), ResponseEvent.Calls(Seq(ToolCall("lookup", ujson.Obj()))), ResponseEvent.Calls(Seq(ToolCall("lookup", ujson.Obj()))), ResponseEvent.Content("end")))
     val plain = ResponseReader(template, false, Nil)
-    assertEquals(plain.feed("<think>x</think>" + empty), Seq(Piece.Content("<think>x</think>" + empty)))
+    assertEquals(plain.feed("<think>x</think>" + empty), Seq(ResponseEvent.Content("<think>x</think>" + empty)))
   }
 
   test("malformed or truncated envelopes never complete a call") {
     for bad <- Seq(wire.stripSuffix("</tool_call>"), wire.replace("{\"ready\":true}", "invalid"), wire.replace("<parameter=extra>", "<parameter=city>")) do
-      assertEquals(pieces(Seq(bad), false), Seq(Piece.Content(bad)))
-      assertEquals(pieces(Seq(bad), true).last, Piece.CallEnd(false))
+      assertEquals(pieces(Seq(bad), false), Seq(ResponseEvent.Content(bad)))
+      assertEquals(pieces(Seq(bad), true).last, ResponseEvent.CallEnd(false))
   }
 
   test("a bare tool opener at the end of the follow-up emits neither markup nor a call") {
     val answer = "The secret code for Paris is 4837.\n"
     for streaming <- Seq(false, true) do
       val seen = pieces(Seq(answer + "<tool_", "call>\n"), streaming)
-      assertEquals(seen, Seq(Piece.Content(answer)))
+      assertEquals(seen, Seq(ResponseEvent.Content(answer)))
   }
 
   test("CRLF framing preserves raw multiline values across every chunk boundary") {
@@ -95,10 +95,10 @@ class Qwen3CoderSuite extends munit.FunSuite:
     for (body, value) <- Seq("\r\n\n" -> "", "\r\n\n\n" -> "\n", "\r\n\r\r\n" -> "\r", "\r\n\n🌍\r\n\n" -> "\n🌍\r\n");
         chunks <- body.indices.map(i => Seq(open + body.take(i), body.drop(i) + close)) :+ (open + body + close).map(_.toString) do
       val args = ujson.Obj("city" -> value)
-      assertEquals(pieces(chunks, false), Seq(Piece.Calls(Seq(ToolCall("lookup", args)))))
+      assertEquals(pieces(chunks, false), Seq(ResponseEvent.Calls(Seq(ToolCall("lookup", args)))))
       val events = pieces(chunks, true)
-      assertEquals(events.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(events.collect { case Piece.Arguments(s) => s }.mkString), args: ujson.Value)
+      assertEquals(events.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(events.collect { case ResponseEvent.Arguments(s) => s }.mkString), args: ujson.Value)
   }
 
   private val strictLookup = ujson.read("""{"name":"lookup","strict":true,"parameters":{"type":"object","properties":{
@@ -109,11 +109,11 @@ class Qwen3CoderSuite extends munit.FunSuite:
     def automatic(chunks: String*) =
       val reader = ResponseReader(template, false, Seq(strictLookup)).automatic
       chunks.flatMap(reader.feed) ++ reader.finish()
-    assertEquals(automatic(answer + "<tool_", "call>\n"), Seq(Piece.Content(answer)))
-    assertEquals(automatic(answer + "<tool_", "call>\n<function=loo"), Seq(Piece.Content(answer), Piece.CallEnd(false)))
-    assertEquals(automatic(answer + "<tool_", "cal"), Seq(Piece.Content(answer), Piece.Content("<tool_cal")))
+    assertEquals(automatic(answer + "<tool_", "call>\n"), Seq(ResponseEvent.Content(answer)))
+    assertEquals(automatic(answer + "<tool_", "call>\n<function=loo"), Seq(ResponseEvent.Content(answer), ResponseEvent.CallEnd(false)))
+    assertEquals(automatic(answer + "<tool_", "cal"), Seq(ResponseEvent.Content(answer), ResponseEvent.Content("<tool_cal")))
     val cut = "<tool_call>\n<function=loo"
-    assertEquals(pieces(Seq(cut), false), Seq(Piece.Content(cut)))
+    assertEquals(pieces(Seq(cut), false), Seq(ResponseEvent.Content(cut)))
   }
 
   test("SDK argument fragments retain integer digits inside nested JSON") {
@@ -122,8 +122,8 @@ class Qwen3CoderSuite extends munit.FunSuite:
     val message = s"<tool_call><function=lookup><parameter=extra>$data</parameter></function></tool_call>"
     val reader = ResponseReader(template, false, Seq(strictLookup)).automatic
     val events = message.grouped(3).toVector.flatMap(reader.feed) ++ reader.finish()
-    assertEquals(events.last, Piece.CallEnd(true))
-    assertEquals(events.collect { case Piece.Arguments(s) => s }.mkString, s"""{"extra":$data}""")
+    assertEquals(events.last, ResponseEvent.CallEnd(true))
+    assertEquals(events.collect { case ResponseEvent.Arguments(s) => s }.mkString, s"""{"extra":$data}""")
   }
 
   test("mixed automatic choice and ordinary calls use the selected function's declared types") {
@@ -136,8 +136,8 @@ class Qwen3CoderSuite extends munit.FunSuite:
     for (name, expected) <- Seq("other" -> ujson.Null, "onlyText" -> ujson.Str("null")) do
       val reader = ResponseReader(template, false, Seq(strict, ordinary)).automatic
       val out = reader.feed(s"<tool_call><function=$name><parameter=p>null</parameter></function></tool_call>") ++ reader.finish()
-      assertEquals(out.last, Piece.CallEnd(true))
-      assertEquals(ujson.read(out.collect { case Piece.Arguments(s) => s }.mkString)("p"), expected)
+      assertEquals(out.last, ResponseEvent.CallEnd(true))
+      assertEquals(ujson.read(out.collect { case ResponseEvent.Arguments(s) => s }.mkString)("p"), expected)
   }
 
   test("convert Python collection history, nullable values and scalar fields using the offered schema") {

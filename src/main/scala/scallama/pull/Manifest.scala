@@ -55,9 +55,12 @@ final case class Manifest(text: String, layers: Seq[Layer], declarations: Seq[La
 object Manifest:
   private[pull] def bytes(layers: Seq[Layer]): Long = layers.foldLeft(0L)((n, l) => Math.addExact(n, l.size))
 
-  val Licence = "application/vnd.ollama.image.license"
-  val Weights = "application/vnd.ollama.image.model"
-  val Template = "application/vnd.ollama.image.template"
+  val Licence   = "application/vnd.ollama.image.license"
+  val Weights   = "application/vnd.ollama.image.model"
+  val Projector = "application/vnd.ollama.image.projector"
+  val Draft     = "application/vnd.ollama.image.draft"
+  val Template  = "application/vnd.ollama.image.template"
+  val Settings  = "application/vnd.ollama.image.params"
 
   /** Parses the manifest in `text`. Returns none if `text` is not a manifest, or if the
     * manifest names a file by something that is not a digest.

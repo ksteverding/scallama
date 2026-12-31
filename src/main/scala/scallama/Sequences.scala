@@ -4,20 +4,20 @@ import java.security.MessageDigest
 import scala.annotation.tailrec
 
 /** A range of equal neighbouring items: their value, and the indices `from until until`. */
-final case class Stretch[A](value: A, from: Int, until: Int):
+final case class Run[A](value: A, from: Int, until: Int):
   def length: Int = until - from
   /** This range in two parts that meet at `at`, or unchanged if `at` is not inside it. */
-  def cutAt(at: Int): List[Stretch[A]] = if from < at && at < until then List(copy(until = at), copy(from = at)) else List(this)
+  def cutAt(at: Int): List[Run[A]] = if from < at && at < until then List(copy(until = at), copy(from = at)) else List(this)
 
 extension [A](xs: IndexedSeq[A])
   /** The ranges of equal neighbouring items, in order. `Seq(a, a, b, a).runs` is
     * `List(Stretch(a, 0, 2), Stretch(b, 2, 3), Stretch(a, 3, 4))`.
     */
-  def runs: List[Stretch[A]] =
-    xs.indices.foldRight(List.empty[Stretch[A]]) { (i, later) =>
+  def runs: List[Run[A]] =
+    xs.indices.foldRight(List.empty[Run[A]]) { (i, later) =>
       later match
         case next :: rest if next.value == xs(i) => next.copy(from = i) :: rest
-        case _                                   => Stretch(xs(i), i, i + 1) :: later
+        case _                                   => Run(xs(i), i, i + 1) :: later
     }
 
 extension [A](xs: Seq[A])

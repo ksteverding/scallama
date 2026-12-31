@@ -9,7 +9,7 @@ import scallama.model.SlidingWindowFixture
   * JVM lacks the vector module. The launcher's own cases are in `tools/measure/test_launcher.py`.
   */
 class VectorModuleSuite extends munit.FunSuite:
-  import VectorModule.{Act, Place}
+  import VectorModule.{MissingAction, ComputePlace}
 
   /** A child JVM without the module, as `Fixtures.testJvm` starts one. */
   private def probe(mode: String, args: Seq[String] = Seq.empty, record: Option[Path] = None, launcher: Boolean = true): (Int, String) =
@@ -24,48 +24,48 @@ class VectorModuleSuite extends munit.FunSuite:
     finally if child.isAlive then { child.destroyForcibly().waitFor(); () }
 
   test("a load on the card alone does not need the module") {
-    assertEquals(VectorModule.needed(Place.Card), false)
+    assertEquals(VectorModule.needed(ComputePlace.Card), false)
   }
 
   test("a dense split with layers on the processor needs it") {
-    assertEquals(VectorModule.needed(Place.ProcessorLayers), true)
+    assertEquals(VectorModule.needed(ComputePlace.ProcessorLayers), true)
   }
 
   test("experts read by the processor need it") {
-    assertEquals(VectorModule.needed(Place.HostExperts), true)
+    assertEquals(VectorModule.needed(ComputePlace.HostExperts), true)
   }
 
   test("the processor backend needs it where its dense products or expert kernel run") {
     // `CpuBackend.forModel` gives GPT-OSS `DenseProducts`, and `CpuExperts` gives a biased or
     // MXFP4 model its `ExpertKernel`; both are written against jdk.incubator.vector. A plain
     // dense model, and experts the scalar kernel serves, are not.
-    assertEquals(VectorModule.needed(Place.Processor(products = false, experts = false)), false)
-    assertEquals(VectorModule.needed(Place.Processor(products = true, experts = false)), true)
-    assertEquals(VectorModule.needed(Place.Processor(products = false, experts = true)), true)
+    assertEquals(VectorModule.needed(ComputePlace.Processor(products = false, experts = false)), false)
+    assertEquals(VectorModule.needed(ComputePlace.Processor(products = true, experts = false)), true)
+    assertEquals(VectorModule.needed(ComputePlace.Processor(products = false, experts = true)), true)
   }
 
   test("the override asks for the module, or forbids adding it") {
-    assertEquals(VectorModule.needed(Place.Card, Some(true)), true)
-    assertEquals(VectorModule.needed(Place.Card, Some(false)), false)
+    assertEquals(VectorModule.needed(ComputePlace.Card, Some(true)), true)
+    assertEquals(VectorModule.needed(ComputePlace.Card, Some(false)), false)
     // A load that computes on the processor needs it even where the override forbids the module;
     // what the override changes is that it is not added, so the load refuses instead.
-    assertEquals(VectorModule.needed(Place.ProcessorLayers, Some(false)), true)
-    assertEquals(VectorModule.act(Place.ProcessorLayers, Some(false), present = false, launcher = true), Act.Refused)
-    assertEquals(VectorModule.act(Place.Card, Some(false), present = false, launcher = true), Act.Nothing)
+    assertEquals(VectorModule.needed(ComputePlace.ProcessorLayers, Some(false)), true)
+    assertEquals(VectorModule.act(ComputePlace.ProcessorLayers, Some(false), present = false, launcher = true), MissingAction.Refused)
+    assertEquals(VectorModule.act(ComputePlace.Card, Some(false), present = false, launcher = true), MissingAction.Nothing)
   }
 
   test("an absent module asks the launcher to start again, or refuses without one") {
-    assertEquals(VectorModule.act(Place.ProcessorLayers, None, present = false, launcher = true), Act.Again)
-    assertEquals(VectorModule.act(Place.HostExperts, None, present = false, launcher = true), Act.Again)
-    assertEquals(VectorModule.act(Place.ProcessorLayers, None, present = false, launcher = false), Act.Refused)
-    assertEquals(VectorModule.act(Place.ProcessorLayers, Some(true), present = false, launcher = false), Act.Refused)
+    assertEquals(VectorModule.act(ComputePlace.ProcessorLayers, None, present = false, launcher = true), MissingAction.Again)
+    assertEquals(VectorModule.act(ComputePlace.HostExperts, None, present = false, launcher = true), MissingAction.Again)
+    assertEquals(VectorModule.act(ComputePlace.ProcessorLayers, None, present = false, launcher = false), MissingAction.Refused)
+    assertEquals(VectorModule.act(ComputePlace.ProcessorLayers, Some(true), present = false, launcher = false), MissingAction.Refused)
   }
 
   test("a present module or a load that does not need it does nothing") {
-    assertEquals(VectorModule.act(Place.ProcessorLayers, None, present = true, launcher = false), Act.Nothing)
-    assertEquals(VectorModule.act(Place.Card, Some(true), present = true, launcher = false), Act.Nothing)
-    assertEquals(VectorModule.act(Place.Card, None, present = false, launcher = true), Act.Nothing)
-    VectorModule.demand(Place.Card, "a resident model"): Unit
+    assertEquals(VectorModule.act(ComputePlace.ProcessorLayers, None, present = true, launcher = false), MissingAction.Nothing)
+    assertEquals(VectorModule.act(ComputePlace.Card, Some(true), present = true, launcher = false), MissingAction.Nothing)
+    assertEquals(VectorModule.act(ComputePlace.Card, None, present = false, launcher = true), MissingAction.Nothing)
+    VectorModule.demand(ComputePlace.Card, "a resident model"): Unit
   }
 
   test("an ordinary load on a JVM without the module never asks for it") {
@@ -74,7 +74,7 @@ class VectorModuleSuite extends munit.FunSuite:
     // class. The child JVM below loads a plain dense model on the CPU without the module and
     // succeeds, which is the same path with a real model; a resident model on a card is the
     // one case left to a manual check.
-    assertEquals(VectorModule.act(Place.Card, None, present = false, launcher = false), Act.Nothing)
+    assertEquals(VectorModule.act(ComputePlace.Card, None, present = false, launcher = false), MissingAction.Nothing)
   }
 
   test("this suite runs the engine with the module, as sbt passes it") {

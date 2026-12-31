@@ -8,6 +8,7 @@ import scallama.cuda.{CudaBackend, DeviceBudget}
 import scallama.gguf.GgufFile
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
+import scallama.vision.{Image, ImageEncoder, PreparedImage}
 import scala.util.Using
 
 /** Prompt lookup for models that remember: a pass checks up to seven proposals for a sequence that it reads alone, and goes
@@ -75,8 +76,18 @@ class RememberingLookupSuite extends munit.FunSuite:
       }
     }
 
-  /** The answers to `requests`, each to its end before the next, or all at once. */
-  private def answers(backend: Backend, file: GgufFile, requests: Seq[CompletionRequest], lookup: Boolean, together: Boolean = false): (Seq[CompletionResult], Metrics) =
+  private val source  = SourceId(1, Reading.InOrder)
+  private val picture = PreparedImage(Image(1, 1, new Array[Byte](3)), 2, 2, "four rows")
+  /** Where the image ends that `imaged` puts behind the fourth token. */
+  private val behind  = 4 + picture.tokens
+  private def imaged(text: Array[Input]): Encoded =
+    Encoded(text.take(4) ++ Array.tabulate(picture.tokens)(Input.row(source, _)) ++ text.drop(4), Seq(source -> Prepared.Picture(picture, picture.columns)))
+  private def eyes(model: Transformer): ImageEncoder = shown => Fixtures.randomVector(shown.tokens * model.config.inputWidth, 11L)
+
+  /** The answers to `requests`, each to its end before the next, or all at once. With `image`, one of two rows by two
+    * stands behind the fourth letter of each prompt, and the model keeps its state behind it.
+    */
+  private def answers(backend: Backend, file: GgufFile, requests: Seq[CompletionRequest], lookup: Boolean, together: Boolean = false, image: Boolean = false): (Seq[CompletionResult], Metrics) =
     val tokenizer = Tokenizer.fromGguf(file)
     val metrics = Metrics()
     val inbox = new LinkedBlockingQueue[Command]
@@ -84,7 +95,8 @@ class RememberingLookupSuite extends munit.FunSuite:
       val text = request.prompt match
         case Prompt.Raw(text) => text
         case _ => fail("a plain prompt")
-      Job(request, Encoded(Input.tokens(tokenizer.encode(text)), Nil), _ => (), metrics, tokenizer)
+      val prompt = Input.tokens(tokenizer.encode(text))
+      Job(request, if image then imaged(prompt) else Encoded(prompt, Nil), _ => (), metrics, tokenizer, if image then Seq(behind) else Nil)
     }
     def put(jobs: Seq[Job]): Unit = jobs.foreach(job => inbox.put(Command.Generate(job)))
     if together then
@@ -95,7 +107,7 @@ class RememberingLookupSuite extends munit.FunSuite:
       jobs.last.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
       put(jobs.take(1))
     val model = Transformer(backend, file, maxBatch = 64, positions = 256)
-    Scheduler(model, None, None, None, None, EngineOptions(contextSize = 256, parallel = 2), false, metrics, Set.empty, inbox, lookup = lookup).run()
+    Scheduler(model, None, Some(eyes(model)), None, None, EngineOptions(contextSize = 256, parallel = 2), false, metrics, Set.empty, inbox, lookup = lookup).run()
     (jobs.map(_.result.join().ok), metrics)
 
   private def ask(text: String, tokens: Int, sampling: SamplingParams = SamplingParams.Greedy) =
@@ -117,6 +129,19 @@ class RememberingLookupSuite extends munit.FunSuite:
         assert(kept >= keeps(name) && kept < proposed, s"$kept of $proposed")
         assertEquals((metrics.draftedTokens.sum(), metrics.acceptedDrafts.sum()), (proposed.toLong, kept.toLong))
         assertEquals((plain.map(_.draftedTokens).sum, none.verifyPasses.sum()), (0, 0L))
+      }
+    }
+
+  for (name, open) <- models do
+    test(s"$name drafts behind an image too, whose rows have positions of their own, and answers as by plain steps") {
+      assume(Fixtures.hasCuda, "no CUDA device")
+      open { file =>
+        val requests = ask("abcabcabcabc", 150) +:
+          (1 to 4).map(seed => ask("abcdefgh abcdefgh", 150, SamplingParams(temperature = 0.2f * seed, topK = 5, topP = 0.95f, seed = Some(seed.toLong))))
+        def run(lookup: Boolean) = Using.resource(card(file))(answers(_, file, requests, lookup, image = true))
+        val (drafted, metrics) = run(lookup = true)
+        assertEquals(drafted.map(shown), run(lookup = false)._1.map(shown))
+        assert(metrics.draftedTokens.sum() > 0)
       }
     }
 
@@ -142,8 +167,11 @@ class RememberingLookupSuite extends munit.FunSuite:
 
   /** Drafting for `session`, which goes on in `text` with `known` tokens and the one after them, where `cost(k)` is the time of a pass of `k` rows more. */
   private def lane(model: Transformer & Singleton)(session: model.Session, text: Array[Int], known: Int, cost: Int => Long): (LookupDrafting[model.type], BatchEntry[model.Session]) =
+    lane(model, Encoded(Input.tokens(text.take(5)), Nil))(session, text, known, cost)
+
+  private def lane(model: Transformer & Singleton, prompt: Encoded)(session: model.Session, text: Array[Int], known: Int, cost: Int => Long): (LookupDrafting[model.type], BatchEntry[model.Session]) =
     val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cuda))
-    val job = Job(ask("abc", 60), Encoded(Input.tokens(text.take(5)), Nil), _ => (), Metrics(), Tokenizer.fromGguf(model.gguf))
+    val job = Job(ask("abc", 60), prompt, _ => (), Metrics(), Tokenizer.fromGguf(model.gguf))
     job.completionTokens = 5
     val lane = BatchEntry(job, session, Input.tokens(text.slice(session.position, session.position + known + 1)))
     for _ <- 1 to DraftLength.Trials; extra <- 0 to 7 do lookup.timed(Seq(lane), 1 + extra, Some(1), cost(extra))
@@ -169,6 +197,25 @@ class RememberingLookupSuite extends munit.FunSuite:
         for known <- 0 to 3 do assertEquals(prepared(20, known, extra => 100L << (3 * extra)), (1 + known, Seq(1 + known), known))
         for before <- 1 to 9 do assertEquals(prepared(boundary - before, 0, _ => 100L)._1, before.min(8), before)
         assertEquals(prepared(boundary, 0, _ => 100L)._1, 8)
+      }
+    }
+  }
+
+  test("nothing is proposed behind an image that a failed check would have to read again") {
+    Qwen4File { file =>
+      Using.resource(scallama.backend.CpuBackend()) { cpu =>
+        val model  = Transformer(cpu, file, maxBatch = 64, positions = 128)
+        val text   = Array.tabulate(40)(_ % 11)
+        val prompt = imaged(Input.tokens(text.take(20)))
+        val rows   = Rows(eyes(model).encode(picture), picture.columns)
+        for marked <- Seq(true, false) do Using.resource(model.newSession(128)) { session =>
+          session.eval(prompt.inputs.take(behind), _ => rows)
+          if marked then session.mark()
+          session.eval(prompt.inputs.drop(behind))
+          // The next token of the text, which repeats itself from the eleventh on.
+          val (lookup, lane) = this.lane(model, prompt)(session, text.drop(20).prependedAll(new Array[Int](session.position)), known = 0, _ => 100L)
+          assertEquals(lookup.prepare(Seq(lane)).head.inputs.length, if marked then 8 else 1, clues(marked))
+        }
       }
     }
   }
@@ -234,13 +281,14 @@ class RememberingLookupSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "no CUDA device")
     PredictionFixture.file(4) { file =>
       val requests = Seq("abcabcabcabc", "bcdbcdbcdbcd").map(ask(_, 150))
-      val (plain, _) = Using.resource(CudaBackend())(answers(_, file, requests, lookup = false))
-      // Reading the winners of the rows is the last step, after every layer has written its state.
-      val budget = DeviceBudget()
-      budget.refuseTop(file.tensor("token_embd.weight").rows, 2)
-      val (refused, metrics) = budget.withBackend(answers(_, file, requests, lookup = true))
-      assertEquals(refused.map(shown), plain.map(shown))
-      assertEquals((metrics.verifyPasses.sum(), refused.map(_.draftedTokens)), (2L, Seq(0, 0)))
+      for image <- Seq(false, true) do
+        val (plain, _) = Using.resource(CudaBackend())(answers(_, file, requests, lookup = false, image = image))
+        // Reading the winners of the rows is the last step, after every layer has written its state.
+        val budget = DeviceBudget()
+        budget.refuseTop(file.tensor("token_embd.weight").rows, 2)
+        val (refused, metrics) = budget.withBackend(answers(_, file, requests, lookup = true, image = image))
+        assertEquals(refused.map(shown), plain.map(shown))
+        assertEquals((metrics.verifyPasses.sum(), refused.map(_.draftedTokens)), (2L, Seq(0, 0)), s"image: $image")
     }
   }
 

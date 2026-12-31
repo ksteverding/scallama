@@ -86,9 +86,9 @@ private[cuda] final class LoopAttention(memory: DeviceMemory, kernels: Kernels, 
           if few(span.n) then asWritten(span, shape, sms)
           else (0 until span.n by MaxGridY).map { first =>
             val n = Math.min(MaxGridY, span.n - first)
-            Stretch(first, n, rowSlices(n * kvHeads, Math.min(span.pos0.toLong + first + n, window.toLong).toInt, sms))
+            LaunchRows(first, n, rowSlices(n * kvHeads, Math.min(span.pos0.toLong + first + n, window.toLong).toInt, sms))
           }
-        for Stretch(first, n, wanted) <- stretches do
+        for LaunchRows(first, n, wanted) <- stretches do
           val Sliced(slices, sums) = sliced(wanted, n, shape.heads)
           val Seq(queries, numbered, sinking) = rows(first)
           byRows.launch(kvHeads * slices, n, RowWarps * Warp)(
@@ -201,7 +201,7 @@ private[cuda] object LoopAttention:
     filled(Math.clamp(4L * multiprocessors / blocks, 1, MostSlices), reach / ShortestRowSlice, blocks)
 
   /** Rows of a span that share a launch: the first row, how many rows, and the slices for each. */
-  final case class Stretch(first: Int, n: Int, slices: Int)
+  final case class LaunchRows(first: Int, n: Int, slices: Int)
 
   /** The few rows of a sequence, each with the slices it has when it runs alone, so a
     * check of drafted tokens matches a plain step for every row, to the last bit
@@ -209,14 +209,14 @@ private[cuda] object LoopAttention:
     * have room. Eight rows under a window took 0.050 ms, where slices cut for the eight
     * took 0.034.
     */
-  def asWritten(span: Span, shape: RelativeHeads, multiprocessors: Int): Seq[Stretch] =
+  def asWritten(span: Span, shape: RelativeHeads, multiprocessors: Int): Seq[LaunchRows] =
     import shape.{headDim, heads, kvHeads, window}
     val sums = RelativeHeads.SlicedValues / (heads.toLong * (headDim + 2))
-    (0 until span.n).foldLeft(Vector.empty[Stretch]) { (made, row) =>
+    (0 until span.n).foldLeft(Vector.empty[LaunchRows]) { (made, row) =>
       val slices = rowSlices(kvHeads, Math.min(span.pos0 + row + 1L, window.toLong).toInt, multiprocessors).toLong.min(sums).max(1L).toInt
       made.lastOption.filter(last => last.slices == slices && (slices == 1 || (last.n + 1L) * slices <= sums && (last.n + 1) * kvHeads <= Counters)) match
         case Some(last) => made.init :+ last.copy(n = last.n + 1)
-        case None       => made :+ Stretch(row, 1, slices)
+        case None       => made :+ LaunchRows(row, 1, slices)
     }
 
   /** How many slices `loop_attend_tiles` cuts the `reach` positions a block processes into.

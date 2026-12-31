@@ -7,14 +7,14 @@ import scala.annotation.unroll
   * the native format was asked for or fits; otherwise it says why the 8-bit cache was taken
   * or the native one kept.
   */
-final case class KvChoice(format: KvCacheType, said: Option[String])
+final case class KvChoice(format: KvCacheType, note: Option[String])
 
 object KvChoice:
   /** The native format, with nothing to say about it. */
   val Native: KvChoice = KvChoice(KvCacheType.Native, None)
 
   /** The format that the user asked for. `Auto` is the native format here, because this
-    * does not know what the engine would have the caches hold (`KvWanted`).
+    * does not know what the engine would have the caches hold (`KvFormatNeeds`).
     */
   def asked(format: KvCacheType): KvChoice = if format == KvCacheType.Q8 then KvChoice(KvCacheType.Q8, None) else Native
 
@@ -56,7 +56,7 @@ object KvChoice:
   *                    asked for
   * @param remembered  the bytes a sequence of so many positions keeps beside its keys and values
   */
-final case class KvWanted(positions: Int, sequences: Int, native: Footprint, packed: Footprint, heads: Set[Int], needsNative: Option[String],
+final case class KvFormatNeeds(positions: Int, sequences: Int, native: Footprint, packed: Footprint, heads: Set[Int], needsNative: Option[String],
     called: String = "float16", floor: Option[Int] = None, @unroll remembered: Int => Long = _ => 0L):
   require(positions > 0 && sequences > 0, "a cache for a position of a sequence at least")
 
@@ -99,7 +99,7 @@ final case class KvWanted(positions: Int, sequences: Int, native: Footprint, pac
             s"${listed(fast.toSeq.sorted)} only, and this model's are ${listed(slow)} (--kv-cache q8 takes it all the same)."))
         case None => KvChoice(KvCacheType.Q8, Some(s"The keys and values are kept in 8 bits: $counted (--kv-cache native keeps $called)."))
 
-object KvWanted:
+object KvFormatNeeds:
   /** The positions a sequence keeps in the native format when the engine picks the context,
     * before the 8-bit cache is taken for a longer context.
     */

@@ -68,16 +68,17 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
 
   /** The `n` rows of `x` on their way through a layer's experts. Each row takes `used` experts
     * of `set`, and their mix is written into `out`, or added to it where `adding` is set.
+    * The router reads `x` too, or the rows of `routerInput` where there are any.
     */
   private final case class Pass(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Activation, out: DevPtr,
-      policy: ExpertRouting, adding: Boolean = false, score: Score = products.router):
+      policy: ExpertRouting, adding: Boolean = false, score: Score = products.router, routerInput: Option[DevPtr] = None):
     require(ExpertRouter.supports(policy), s"unsupported CUDA expert routing $policy")
     /** The expert slots of the pass, `used` for each row. */
     def slots: Int = n * used
     /** Scores the rows for all experts of the layer. */
     def scored(): DevPtr =
       val scores = routerScores(n.toLong * set.count * 4L)
-      score(x, n, router, scores)
+      score(routerInput.getOrElse(x), n, router, scores)
       scores
 
   private type IntegerProducts = Seq[KernelRows.Experts[kernels.Kernel]]
@@ -89,9 +90,12 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     val few = !way.contains(ExpertWay.ByUse) && !products.isBatch(n) && n * used <= MostSlots && set.dim % Warp == 0 && set.hidden % Warp == 0
     Option.when(few)(Seq(set.gate, set.up, set.down).flatMap(t => kernels.integer.get(t.tpe).flatMap(_.experts))).filter(_.sizeIs == 3)
 
-  /** `out` = the experts' mix for the `n` rows of `x`; `x` may be `out`. */
-  def apply(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Activation, out: DevPtr, policy: ExpertRouting = ExpertRouting()): Unit =
-    val pass = Pass(x, n, router, set, used, activation, out, policy)
+  /** `out` = the experts' mix for the `n` rows of `x`; `x` may be `out`. When `routerInput` is
+    * given, the router reads those rows instead of `x` (latent experts).
+    */
+  def apply(x: DevPtr, n: Int, router: DevWeight, set: DevExperts, used: Int, activation: Activation, out: DevPtr,
+      policy: ExpertRouting = ExpertRouting(), routerInput: Option[DevPtr] = None): Unit =
+    val pass = Pass(x, n, router, set, used, activation, out, policy, routerInput = routerInput)
     fewRows(set, n, used) match
       case Some(integer) =>
         val rows = form(kernels, rowForm, n, set.dim)
@@ -234,7 +238,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     import set.{dim, hidden}
     val activation = pass.activation.code
     val threads = RowsPerBlock * Warp
-    val shares = ExpertRouter.sharesAt(bases, slots)
+    val shares = ExpertRouter.weightsAt(bases, slots)
     val ids = ExpertRouter.idsAt(shares, slots)
     // For all expert slots of the rows, even where this pass uses only some of them.
     val room = n * used.max(set.used)
@@ -303,7 +307,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     // batch needs space here for a second copy of the addresses.
     val prefix = if selected.isDefined then 0L else slots * ExpertRouter.SlotBytes
     val bases = expertTables(prefix + slots * 16L + total * Group.Bytes)
-    val shares = selected.fold(ExpertRouter.sharesAt(bases, slots))(_.shares)
+    val shares = selected.fold(ExpertRouter.weightsAt(bases, slots))(_.routeWeights)
     val ids = selected.fold(ExpertRouter.idsAt(shares, slots))(_.ids)
     val groups = bases + prefix
     val ordered = afterGroups(groups, total)
@@ -318,17 +322,17 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
       case tiles.Pairs =>
         val rows = expertInput(slots.toLong * dim * 4L)
         kernels.expertGather.launch(blocks(dim, 256), slots, 256)(x, rowOf, rows, dim)
-        tiles.paired(set.gate.tpe, groups, total, 0L, rows, g, hidden, dim)
-        if !set.ungated then tiles.paired(set.up.tpe, groups, total, set.upAt, rows, u, hidden, dim)
+        ExpertTiles.paired(kernels, set.gate.tpe, groups, total, 0L, rows, g, hidden, dim)
+        if !set.ungated then ExpertTiles.paired(kernels, set.up.tpe, groups, total, set.upAt, rows, u, hidden, dim)
         activateRows(set, activation, slots, g, u, ordered)
-        tiles.paired(set.down.tpe, groups, total, set.downAt, g, y, dim, hidden)
+        ExpertTiles.paired(kernels, set.down.tpe, groups, total, set.downAt, g, y, dim, hidden)
       case plan: tiles.Plan =>
         val rows = form(kernels, expertInput, n, dim)
         kernels.quantize.launch(blocks(dim / Warp, RowsPerBlock), n, RowsPerBlock * Warp)(x, rows.values, rows.scales, rows.sums, dim)
         val q = products.quantized(slots, dim.max(hidden))
         kernels.expertGatherForms.launch(blocks(dim / 16, 256), slots, 256)(rows.values, rows.scales, rows.sums, rowOf, q.values, q.scales, q.sums, dim)
         plan.multiply(set, groups, total, q, g, u, y)(tiles.activate(set, activation, slots, g, u, q, ordered))
-      case halves: tiles.Halves => halves.sliced(set, groups, total, x, rowOf, slotOf, shares, n, used, slice, activation, g, u, y, out)
+      case halves: tiles.Float16Tiles => halves.sliced(set, groups, total, x, rowOf, slotOf, shares, n, used, slice, activation, g, u, y, out)
     if !tile.mixes then mix(set, n, used, y, shares, slotOf, out, false, bases)
 
 private object ExpertFfn:
@@ -344,10 +348,5 @@ private object ExpertFfn:
     val values = scratch(codes + 2L * scales)
     Quantized(values, values + codes, values + codes + scales)
 
-  /** The most experts of a layer and the most experts a row uses, among which the device
-    * chooses (ROUTE_MAX and ROUTE_USED in kernels.cu), and the most expert slots in a pass of
-    * a few rows (EXPERT_SLOTS).
-    */
-  val MostExperts = 1024
-  val MostUsed    = 32
-  val MostSlots   = 256
+  /** The most expert slots in a pass of a few rows (EXPERT_SLOTS in kernels.cu). */
+  val MostSlots = 256

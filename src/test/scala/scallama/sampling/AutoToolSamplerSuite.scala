@@ -3,7 +3,7 @@ package scallama.sampling
 import scallama.{CompletionRequest, Encoded, Fixtures, Job, Metrics, Prompt}
 import scallama.gguf.GgufFile
 import scallama.model.ModelStore
-import scallama.tokenizer.{ChatTemplate, Piece, ResponseReader, Tokenizer, Utf8Assembler}
+import scallama.tokenizer.{ChatTemplate, ResponseEvent, ResponseReader, Tokenizer, Utf8Assembler}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.util.Using
 
@@ -67,10 +67,10 @@ class AutoToolSamplerSuite extends munit.FunSuite:
       assume(path.isDefined, s"requires the local $model tokenizer")
       val tokenizer = Using.resource(GgufFile.open(path.get))(Tokenizer.fromGguf)
       val offered = tools.keys.toSeq.map(n => ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> n)))
-      def run(text: String, call: Boolean): Seq[Piece] =
+      def run(text: String, call: Boolean): Seq[ResponseEvent] =
         val reader = ResponseReader(template, false, offered).automatic
         val utf8 = Utf8Assembler()
-        val out = Vector.newBuilder[Piece]
+        val out = Vector.newBuilder[ResponseEvent]
         val end = tokenizer.encode(text).foldLeft(initial(template)) { (here, token) =>
           val payload = tokenizer.bytes(token)
           out ++= reader.feed(utf8.feed(payload))
@@ -83,14 +83,14 @@ class AutoToolSamplerSuite extends munit.FunSuite:
         if template == llama then s"""<think>ignore <tool_call></think><|python_tag|>{"name":"find","parameters":$args}"""
         else s"""<think>ignore <tool_call></think><tool_call>{"name":"find","arguments":$args}</tool_call>"""
       val pieces = run(call, true)
-      assertEquals(pieces.collect { case Piece.CallStart(name) => name }, Seq("find"))
-      assertEquals(pieces.collect { case Piece.Arguments(text) => text }.mkString, args)
-      assertEquals(pieces.collect { case Piece.CallEnd(valid) => valid }, Seq(true))
-      assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString, "ignore <tool_call>")
+      assertEquals(pieces.collect { case ResponseEvent.CallStart(name) => name }, Seq("find"))
+      assertEquals(pieces.collect { case ResponseEvent.Arguments(text) => text }.mkString, args)
+      assertEquals(pieces.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true))
+      assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString, "ignore <tool_call>")
       val plain = """{"year":2026,"name":"unchecked","parameters":{"bad":1}}"""
       val answer = run(plain, false)
-      assertEquals(answer.collect { case Piece.Content(s) => s }.mkString, plain)
-      assert(!answer.exists { case Piece.CallStart(_) | Piece.Calls(_) => true; case _ => false })
+      assertEquals(answer.collect { case ResponseEvent.Content(s) => s }.mkString, plain)
+      assert(!answer.exists { case ResponseEvent.CallStart(_) | ResponseEvent.Calls(_) => true; case _ => false })
     }
 
   /** Ordinary tokens include complete cross-boundary pieces and many higher-ranked illegal

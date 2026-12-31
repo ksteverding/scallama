@@ -24,7 +24,7 @@ private[scallama] final class WorkQueue(limits: ServingLimits, clock: () => Long
   // The lease is withdrawn whatever failed, before the error is passed on.
   @nowarn("msg=Catching Throwable")
   def offer(inbox: BlockingQueue[Command], command: Command): Option[Command] = command match
-    case Command.Shutdown | Command.Fault | _: Command.Aside => Option.when(inbox.offer(command))(command)
+    case Command.Shutdown | Command.Fault | _: Command.BetweenPasses => Option.when(inbox.offer(command))(command)
     case _ =>
       WorkScope.check()
       val now = clock()

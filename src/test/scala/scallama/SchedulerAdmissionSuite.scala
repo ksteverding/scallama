@@ -119,7 +119,7 @@ class SchedulerAdmissionSuite extends munit.FunSuite:
       val cpu = new CpuBackend():
         override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
           if now.compareAndSet(0L, second) then
-            inbox.put(Command.Aside(() => { events += "next turn"; () }, CompletableFuture()))
+            inbox.put(Command.BetweenPasses(() => { events += "next turn"; () }, CompletableFuture()))
       Using.resource(cpu) { backend =>
         val tokenizer = Tokenizer.fromGguf(file)
         val model = Transformer(backend, file, maxBatch = 4)

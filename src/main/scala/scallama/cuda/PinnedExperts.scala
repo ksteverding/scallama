@@ -181,7 +181,16 @@ private[cuda] object PinnedExperts:
     *               the card once it serves
     */
   def of(layers: Seq[DevExperts], driver: Driver, files: Long, onCard: Long, libraryCode: Long): PinnedExperts =
-    new PinnedExperts(layers, Host(driver, Read(files, layers.map(_.storedBytes).sum, onCard), libraryCode))
+    new PinnedExperts(layers, Host(driver, reading(layers, files, onCard), libraryCode))
+
+  /** Expanded slots free fewer bytes in the file cache than they take on the card.
+    * Before the pool chooses its experts, allow for the smallest stored pair.
+    */
+  private[cuda] def reading(layers: Seq[DevExperts], files: Long, onCard: Long): Read =
+    val resident = layers.iterator.filter(_.expands).foldLeft(onCard) { (least, layer) =>
+      least.min(onCard / layer.slotBytes * (layer.storedBytes / layer.count))
+    }
+    Read(files, layers.map(_.storedBytes).sum, resident)
 
   private val Lately = 1_000_000_000L // nanoseconds within which passes count as still under way
   private val Rest   = 4L             // the thread rests for this multiple of the time that pinning a piece took

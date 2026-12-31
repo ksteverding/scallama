@@ -23,7 +23,7 @@ object LayerCapture:
 
   private final class Pass(val model: Transformer, residualsOnly: Boolean, emit: Record => Unit):
     import model.{backend, config}
-    import model.walk.{stack, x}
+    import model.layerPass.{stack, x}
     import stack.weights
 
     def run(tokens: Array[Int]): Unit =

@@ -107,11 +107,36 @@ object ExpertGating:
   /** The gating function a file names by its GGUF number. */
   def parse(code: Int): Option[ExpertGating] = values.find(_.code == code)
 
+/** Where a per-expert selection bias is added when ranking experts: to the sigmoid score
+  * (`Score`) or to the router logit before the sigmoid (`Logit`). In both cases the routing
+  * weights come from the unbiased sigmoid scores.
+  */
+enum RouterBiasSpace(val id: String):
+  case Score extends RouterBiasSpace("score")
+  case Logit extends RouterBiasSpace("logit")
+
+object RouterBiasSpace:
+  /** The router bias space a file names in its GGUF metadata. */
+  def parse(id: String): Option[RouterBiasSpace] = values.find(_.id == id)
+
 /** How a mixture-of-experts layer turns router scores into shares. It applies `gating` to the
   * scores. Where `normalize` holds, it normalizes the shares to sum to one. Where `scale` is
-  * not 1, it multiplies them by `scale`.
+  * not 1, it multiplies them by `scale`. When a selection bias is supplied with sigmoid gating,
+  * `biasSpace` picks whether it is added after or before the sigmoid.
   */
-final case class ExpertRouting(gating: ExpertGating = ExpertGating.Softmax, normalize: Boolean = true, scale: Float = 1f)
+final case class ExpertRouting(
+    gating: ExpertGating = ExpertGating.Softmax,
+    normalize: Boolean = true,
+    scale: Float = 1f,
+    biasSpace: RouterBiasSpace = RouterBiasSpace.Score,
+)
+
+object ExpertRouting:
+  /** The most experts of a layer and the most that a row uses, among which a device chooses
+    * (ROUTE_MAX and ROUTE_USED in expert_route.cuh).
+    */
+  val MostExperts = 1024
+  val MostUsed    = 32
 
 object Routing:
   // All the chosen sigmoid shares can round to zero. Keep the denominator positive even then.
@@ -151,12 +176,14 @@ object Routing:
     Routes(experts, weights)
 
   /** The same, with the router's gating function, normalization and scale. With `choice`, which
-    * holds one number per expert, a row chooses its experts by their sigmoid shares plus that
-    * number. The shares alone give the weights. NemoChonk puts a lower bound of `minimum` on
+    * holds one number per expert, a row ranks its experts either by `sigmoid(logit) + choice`
+    * (`RouterBiasSpace.Score`) or by `logit + choice` (`RouterBiasSpace.Logit`). In both cases
+    * the unbiased sigmoid shares give the weights. NemoChonk puts a lower bound of `minimum` on
     * their sum.
     */
   def select(scores: Array[Float], n: Int, count: Int, used: Int, routing: ExpertRouting, choice: Option[IArray[Float]] = None, @unroll minimum: Double = 0.0): Routes =
     require(choice.forall(c => routing.gating == ExpertGating.Sigmoid && c.length == count), "a bias to choose by goes with sigmoid shares, one number per expert")
+    require(routing.biasSpace == RouterBiasSpace.Score || routing.gating == ExpertGating.Sigmoid, "logit router bias goes with sigmoid shares")
     if routing.gating == ExpertGating.Softmax && routing.normalize && routing.scale == 1f then
       select(scores, n, count, used)
     else
@@ -171,7 +198,11 @@ object Routing:
           val score = scores(t * count + i)
           row(i) = if score.isNaN then Float.NegativeInfinity else score
         }
-        val chosen = scallama.topIndices(choice.fold(row)(bias => Array.tabulate(count)(i => (1.0 / (1.0 + Math.exp(-row(i).toDouble))).toFloat + bias(i))), k)
+        val chosen = scallama.topIndices(choice.fold(row) { bias =>
+          routing.biasSpace match
+            case RouterBiasSpace.Score => Array.tabulate(count)(i => (1.0 / (1.0 + Math.exp(-row(i).toDouble))).toFloat + bias(i))
+            case RouterBiasSpace.Logit => Array.tabulate(count)(i => row(i) + bias(i))
+        }, k)
         if k > 0 then
           routing.gating match
             case ExpertGating.Sigmoid =>
@@ -192,6 +223,8 @@ object Routing:
           val total =
             routing.gating match
               case ExpertGating.Softmax if !routing.normalize => scallama.sumOf(count)(all(_)) + ShareEps
+              // Mistral 5 Flash divides by the plain sum. Shares that are all zero stay zero here.
+              case _ if routing.biasSpace == RouterBiasSpace.Logit => Some(scallama.sumOf(k)(shares(_))).filter(_ > 0.0).getOrElse(1.0)
               case _ => (scallama.sumOf(k)(shares(_)) + ShareEps).max(minimum)
           val normalized = routing.normalize || routing.gating == ExpertGating.Softmax
           scallama.loop(k) { i =>

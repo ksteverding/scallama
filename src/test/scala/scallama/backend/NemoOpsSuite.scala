@@ -92,7 +92,7 @@ class NemoOpsSuite extends munit.FunSuite:
     x(32) = -16f
     val tiny = -Math.log(65535.0).toFloat
     val out = Array.fill(64)(Float.NaN)
-    processor.nemoOps.get.experts(x, Array(log3, -log3, tiny, tiny), 2, up, down, vector(0f, 1f), 2, routing, out)
+    processor.nemoOps.get.experts(x, Array(log3, -log3, tiny, tiny), 2, up, down, vector(0f, 1f), 2, routing, out, NemoOps.leastSum(routing.biasSpace))
     def positive(a: Double): Double = Math.pow(16 * Math.tanh(a / 16), 2)
     assertEqualsDouble(out(3).toDouble, 3.16 * (1.5 * positive(16) - 0.25 * positive(32)), 1e-4)
     // Each probability is 2^-16, so dividing by 2^-14 gives each expert a quarter.
@@ -106,3 +106,77 @@ class NemoOpsSuite extends munit.FunSuite:
     processor.nemoOps.get.choose(keys.takeRight(2), Array(1f, 1f), Array(1f), memory, Span(0, 1, 3), 0,
       BlockChoice(heads = 1, dim = 2, most = 3, block = 1), chosen)
     assertEquals(chosen.toList, List(1f, 2f, 3f))
+
+  test("the log-decay floor matches the independent double-precision reference and rejects invalid bounds"):
+    for bad <- Seq(1f, Float.NaN, Float.NegativeInfinity, Float.PositiveInfinity) do
+      intercept[IllegalArgumentException](DeltaShape(1, 1, 4, 4, decayMin = bad))
+    import FlashMath.{decay as d, floats}
+    val heads = d("heads").num.toInt
+    val keyDim = d("key_dim").num.toInt
+    val valueDim = d("value_dim").num.toInt
+    val kernel = d("kernel").num.toInt
+    val updates = d("updates").num.toInt
+    val rows = d("rows").num.toInt
+    val eps = d("eps").num.toFloat
+    val history = floats(d("history"))
+    val state0 = floats(d("state0"))
+    val mixed = floats(d("mixed"))
+    val conv = floats(d("conv"))
+    val alpha = floats(d("alpha"))
+    val beta = floats(d("beta"))
+    val ssmA = floats(d("ssm_a"))
+    val dtBias = floats(d("dt_bias"))
+    val gate = floats(d("gate"))
+    val gain = floats(d("gain"))
+
+    for (label, decayMin) <- Seq("unbounded" -> 0f, "bounded" -> d("decay_min").num.toFloat) do
+      val shape = DeltaShape(heads, heads, keyDim, kernel, updates = updates, valueWidth = Some(valueDim), decayMin = decayMin)
+      val state = processor.memory(1, shape.memory)
+      Array.copy(history, 0, state.inputs(0), 0, history.length)
+      Array.copy(state0, 0, state.maps(0), 0, state0.length)
+      val weights = processor.DeltaWeights(
+        Matrix(conv, shape.mixedDim, kernel),
+        Matrix(dtBias, 1, heads),
+        Matrix(ssmA, 1, heads),
+        Matrix(gain, 1, heads * valueDim),
+      )
+      val out = processor.alloc(rows * heads * valueDim)
+      processor.deltaNet(mixed, gate, beta, alpha, Seq(processor.Continued(state, Span(0, rows, 0))), 0, weights, shape, eps, out)
+      val expectedOut = floats(d(label)("out"))
+      val expectedState = floats(d(label)("state"))
+      for i <- expectedOut.indices do
+        assertEqualsDouble(out(i).toDouble, expectedOut(i).toDouble, 1e-5 * (1.0 + Math.abs(expectedOut(i).toDouble)), clues(label, i))
+      for i <- expectedState.indices do
+        assertEqualsDouble(state.maps(0)(i).toDouble, expectedState(i).toDouble, 1e-5 * (1.0 + Math.abs(expectedState(i).toDouble)), clues(label, i))
+    val unclipped = floats(d("unbounded")("out"))
+    val clipped = floats(d("bounded")("out"))
+    assert(unclipped.indices.map(i => Math.abs(unclipped(i) - clipped(i))).max > 1e-2f)
+
+  test("logit-space and score-space router bias match the independent double-precision reference"):
+    for routed <- FlashMath.routing do
+      val got = RouterBiasSpace.values.map(space => space -> routed.selected(space)).toMap
+      assert(!got(RouterBiasSpace.Score).experts.sameElements(got(RouterBiasSpace.Logit).experts), clues(routed.name))
+      for (space, expected) <- routed.expected do
+        assertEquals(got(space).experts.toSeq, expected.experts.toSeq, clues(routed.name, space))
+        for i <- expected.weights.indices do
+          assertEqualsDouble(got(space).weights(i).toDouble, expected.weights(i).toDouble, 1e-6, clues(routed.name, space, i))
+
+  test("Flash divides the shares of the chosen experts by their sum however small it is, as its publisher does, and Nano has a floor"):
+    val tiny = -Math.log(65535.0).toFloat
+    def shares(space: RouterBiasSpace) =
+      val policy = routing.copy(biasSpace = space)
+      Routing.select(Array(tiny, tiny, tiny - 4f), 1, 3, 2, policy, Some(IArray(0f, 0f, 5f)), NemoOps.leastSum(space))
+    val chosen = 1 / (1 + Math.exp(4.0 - tiny))
+    val (flash, nano) = (shares(RouterBiasSpace.Logit), shares(RouterBiasSpace.Score))
+    assertEquals((flash.experts.toList, nano.experts.toList), (List(2, 0), List(2, 0)))
+    assertEqualsDouble(flash.weights(0).toDouble, 3.16 * chosen / (chosen + 1.0 / 65536), 1e-5)
+    assertEqualsDouble(flash.weights(1).toDouble, 3.16 / 65536 / (chosen + 1.0 / 65536), 1e-5)
+    // 2^-16 over the floor of 2^-14.
+    assertEqualsDouble(nano.weights(1).toDouble, 3.16 / 4, 1e-5)
+    def alike(logit: Float) =
+      Routing.select(Array(logit, logit), 1, 2, 2, routing.copy(biasSpace = RouterBiasSpace.Logit), Some(IArray(0f, 0f))).weights.toList
+    for logit <- Seq(-50f, -110f, -700f) do alike(logit).foreach(share => assertEqualsDouble(share.toDouble, 1.58, 1e-5, clues(logit)))
+    // Zero over zero would be no number.
+    assertEquals(alike(-1000f), List(0f, 0f))
+    intercept[IllegalArgumentException](
+      Routing.select(Array(1f, 2f), 1, 2, 1, ExpertRouting(ExpertGating.Softmax, biasSpace = RouterBiasSpace.Logit)))

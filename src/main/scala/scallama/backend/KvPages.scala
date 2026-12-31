@@ -70,6 +70,28 @@ private[scallama] final class KvPages[A](val capacity: Int, allocate: () => A, r
         dropAll(changed.iterator.takeWhile(_ < old.length).map(old))
       else prepared = prepared.max(until)
 
+  /** An append after a partial rewind can replace a shared page. Hold its
+    * reference through the append on both devices. On failure, truncation
+    * alone would keep the private copy that replaced it.
+    */
+  @nowarn("msg=Catching Throwable") // A later allocation can fail on the heap.
+  def preservingTail[B](from: Int)(append: => B): B =
+    if from != prepared || from % BlockSize == 0 || !mapping.refs.last.shared then append
+    else
+      val saved = mapping
+      val tail = saved.refs.last
+      tail.retain()
+      val result =
+        try append
+        catch case error: Throwable =>
+          val discard = mapping.refs.iterator.drop(saved.length - 1)
+          mapping = saved
+          prepared = from
+          dropAll(discard, Some(error))
+          throw error
+      tail.drop()
+      result
+
   def truncate(keep: Int): Unit =
     require(0 <= keep && keep <= prepared, "invalid KV truncation")
     val count = Math.ceilDiv(keep, BlockSize)

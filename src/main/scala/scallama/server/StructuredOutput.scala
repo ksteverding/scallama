@@ -19,7 +19,7 @@ private object StructuredOutput:
 
   private def field(value: ujson.Value, key: String): Option[ujson.Value] = value.objOpt.flatMap(_.get(key))
   private def compile(schema: ujson.Value): Result[JsonGrammar] =
-    JsonGrammar.compile(schema).left.map(Refusal.invalid)
+    JsonGrammar.compile(schema).left.map(HttpError.invalid)
 
   def read(prompt: Prompt, format: Option[ujson.Value], native: StrictToolFormat, parallel: Option[Boolean], holdNames: Boolean = false,
            bindThinkingCall: Prompt.Chat => Boolean = _.thinking): Result[StructuredOutput] =
@@ -47,21 +47,21 @@ private object StructuredOutput:
       case Some("json_object") => Right(Some(JsonGrammar.anyObject))
       case Some("json_schema") =>
         for
-          spec   <- field(value, "json_schema").toRight(Refusal.invalid("response_format.json_schema is required"))
-          _      <- Either.cond(field(spec, "strict").forall(_.boolOpt.isDefined), (), Refusal.invalid("json_schema.strict must be a boolean"))
-          schema <- field(spec, "schema").toRight(Refusal.invalid("response_format.json_schema.schema is required"))
+          spec   <- field(value, "json_schema").toRight(HttpError.invalid("response_format.json_schema is required"))
+          _      <- Either.cond(field(spec, "strict").forall(_.boolOpt.isDefined), (), HttpError.invalid("json_schema.strict must be a boolean"))
+          schema <- field(spec, "schema").toRight(HttpError.invalid("response_format.json_schema.schema is required"))
           parsed <- compile(schema)
         yield Some(parsed)
       case _ => refuse("unsupported response_format.type")
 
   /** Why an answer held to a schema cannot be used with these tools, if it cannot. */
-  private def answerBesideTools(chat: Prompt.Chat, native: StrictToolFormat): Option[Refusal] = native match
+  private def answerBesideTools(chat: Prompt.Chat, native: StrictToolFormat): Option[HttpError] = native match
     case _ if chat.choice != ToolChoice.Auto =>
-      Some(Refusal.invalid("an output schema together with tools needs tool_choice \"auto\": a demanded call leaves no answer to hold to the schema"))
+      Some(HttpError.invalid("an output schema together with tools needs tool_choice \"auto\": a demanded call leaves no answer to hold to the schema"))
     case StrictToolFormat.LlamaJson =>
-      Some(Refusal.invalid("Llama 3 writes a tool call as plain JSON, which cannot be told from an answer held to a schema: send response_format or tools, not both"))
+      Some(HttpError.invalid("Llama 3 writes a tool call as plain JSON, which cannot be told from an answer held to a schema: send response_format or tools, not both"))
     case StrictToolFormat.Unsupported | StrictToolFormat.Inkling =>
-      Some(Refusal.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, Muse Glimmer 1.5, Mistral 3 and NemoChonk can"))
+      Some(HttpError.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, Muse Glimmer 1.5, Mistral 3 and NemoChonk can"))
     case _ => None
 
   private final case class NamedFunction(name: String, definition: ujson.Value)
@@ -127,18 +127,18 @@ private object StructuredOutput:
     private def constrained: Result[StructuredOutput] =
       val candidates = if selectName then functions else forced
       for
-        _ <- Either.cond(candidates.nonEmpty, (), Refusal.invalid("tool_choice names a function that the tools do not offer"))
+        _ <- Either.cond(candidates.nonEmpty, (), HttpError.invalid("tool_choice names a function that the tools do not offer"))
         // A notation whose reader keeps only the first call reaches this point with strict
         // tools, or with an answer held to a schema.
-        _ <- Either.cond(native.constrains, (), Refusal.invalid(
+        _ <- Either.cond(native.constrains, (), HttpError.invalid(
           if limitOne && !native.keepsFirstCall then "this template cannot enforce parallel_tool_calls=false"
           else "structured outputs in tool calls are not supported by this model's template: send its tools without 'strict'"))
-        _ <- Either.cond(!selectName || onlyFunctions, (), Refusal.invalid("constrained tool choices must be functions"))
+        _ <- Either.cond(!selectName || onlyFunctions, (), HttpError.invalid("constrained tool choices must be functions"))
         named <- candidates.map { fn =>
           val name = functionName(fn)
-          name.filter(native.validName).toRight(Refusal.invalid(native.nameProblem(name.getOrElse("")))).map(NamedFunction(_, fn))
+          name.filter(native.validName).toRight(HttpError.invalid(native.nameProblem(name.getOrElse("")))).map(NamedFunction(_, fn))
         }.sequence
-        _ <- Either.cond(named.map(_.name).distinct.size == named.size, (), Refusal.invalid("constrained tool choices require unique function names"))
+        _ <- Either.cond(named.map(_.name).distinct.size == named.size, (), HttpError.invalid("constrained tool choices require unique function names"))
         prompt = if selectName then chat
           else named.headOption.fold(chat)(fn => chat.copy(choice = ToolChoice.Function(fn.name)))
         output <- grammars(prompt, named)
@@ -167,11 +167,11 @@ private object StructuredOutput:
     functions.map { case NamedFunction(name, fn) =>
       val parameters = field(fn, "parameters")
       val grammar = if field(fn, "strict").contains(ujson.True) then
-        objectSchema(name, parameters).flatMap(schema => compile(schema).left.map(e => Refusal.invalid(s"tool '$name': $e")))
+        objectSchema(name, parameters).flatMap(schema => compile(schema).left.map(e => HttpError.invalid(s"tool '$name': $e")))
       else Right(loose(parameters.getOrElse(ujson.Obj())))
       grammar.map(name -> _)
     }.sequence.map(VectorMap.from)
 
   private def objectSchema(name: String, parameters: Option[ujson.Value]): Result[ujson.Value] =
     parameters.filter(v => field(DeclaredTypes.dereferenced(v), "type").contains(ujson.Str("object")))
-      .toRight(Refusal.invalid(s"strict tool '$name' requires an object schema"))
+      .toRight(HttpError.invalid(s"strict tool '$name' requires an object schema"))

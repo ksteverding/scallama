@@ -5,7 +5,7 @@ import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 import scallama.model.{Assisting, GemmaAssistantConfig, Input, ModelStore, Sources, Transformer}
 import scallama.sampling.{JsonGrammar, SamplingParams}
-import scallama.tokenizer.{Message, Role, Tokenizer}
+import scallama.tokenizer.{Media, Message, Role, Tokenizer}
 import java.util.concurrent.{CountDownLatch, FutureTask, TimeUnit}
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
@@ -188,6 +188,23 @@ class GemmaAssistantServingSuite extends munit.FunSuite:
     val reference = exercise(None, parallel = 1)
     assertEquals(reference(0), reference(1).take(texts.length))
     assertEquals(exercise(Some("auto"), parallel = 8), reference)
+  }
+
+  test("the assistant drafts behind an image too, with the text of the target alone") {
+    assume(ModelStore.resolve(model).isRight && ModelStore.assistant(model).isRight, s"requires the local $model pair")
+    assume(Fixtures.hasCuda, "requires CUDA")
+    def about(colour: Int, words: String) =
+      val disc = Media.Image(VisionSuite.disc(300, colour, background = 0))
+      CompletionRequest(Prompt.Chat(Seq(Message(Role.User, Message.MediaMark + words, media = Seq(disc)))), greedy, maxTokens = 40)
+    val requests = Seq(about(0x00c000, "Describe this picture in two sentences."), about(0xd00000, "What colour is the disc? Answer in a sentence."))
+    def answers(assistant: Option[String]) =
+      Using.resource(Engine.load(model, EngineOptions(contextSize = 1024, exact = true, draftLength = 3, assistantModel = assistant, parallel = 2, promptLookup = false))) { engine =>
+        // The second picture is read in the passes that check drafts for the first request.
+        val results = requests.map(request => Future(engine.complete(request)().ok)).map(Await.result(_, Duration(5, "min")))
+        if assistant.isDefined then assert(results.map(_.acceptedDraftTokens).sum > 0, results.map(r => s"${r.text}: ${r.draftedTokens}").mkString("; "))
+        results.map(r => (r.text, r.completionTokens, r.finish))
+      }
+    assertEquals(answers(Some("auto")), answers(None))
   }
 
   for stable <- Seq(false, true) do

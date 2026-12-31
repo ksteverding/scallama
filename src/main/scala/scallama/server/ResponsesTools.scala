@@ -17,7 +17,7 @@ private[server] object ResponsesTools:
   /** @param chat  the tools as chat functions; `None` if the request has no list of tools, not even an empty one
     * @param table the client's tools by the names the model sees
     */
-  final case class Offer(chat: Option[Vector[ujson.Value]], table: Map[String, Tool], choice: Option[ujson.Value])
+  final case class OfferedTools(chat: Option[Vector[ujson.Value]], table: Map[String, Tool], choice: Option[ujson.Value])
 
   /** A list of tools in the request, not yet read, and where it stands. */
   private final case class ToolList(items: Seq[ujson.Value], path: String)
@@ -31,7 +31,7 @@ private[server] object ResponsesTools:
 
   import Entry.{LeftOut, Shown}
 
-  def read(request: JsonFields): Result[Offer] =
+  def read(request: JsonFields): Result[OfferedTools] =
     for
       first <- toolList(request)
       later <- request.objects("input").filter(_.text("type").contains("additional_tools")).traverse(toolList)
@@ -46,7 +46,7 @@ private[server] object ResponsesTools:
       // Codex declares a tool again in a later item when its schema has changed. The last one counts.
       val tools = shown.map(tool => tool.name -> tool).to(VectorMap)
       val chat = tools.values.map(tool => ujson.Obj("type" -> "function", "function" -> tool.function))
-      Offer(Option.when(lists.nonEmpty)(chat.toVector), tools.transform((_, shown) => shown.tool), choice)
+      OfferedTools(Option.when(lists.nonEmpty)(chat.toVector), tools.transform((_, shown) => shown.tool), choice)
 
   /** The name the model sees for a tool of a namespace. The `functions` namespace adds no
     * prefix. The namespace of an MCP server already starts with `mcp__`, so no second `mcp__`
@@ -87,7 +87,7 @@ private[server] object ResponsesTools:
         case (Some(name), Some(tools)) => entries(tools.toSeq, namespace.at("tools"), Some(name))
 
     private def shown(tool: JsonFields, fields: Seq[(String, ujson.Value)], namespace: Option[String], named: String => Tool): Result[Vector[Entry]] =
-      tool.text("name").toRight(Refusal.invalid(s"${tool.path} needs a name")).flatMap { own =>
+      tool.text("name").toRight(HttpError.invalid(s"${tool.path} needs a name")).flatMap { own =>
         val name = namespace.fold(own)(joined(_, own))
         if seen.add(name) then Right(Vector(Shown(name, ujson.Obj.from(("name" -> ujson.Str(name)) +: fields), named(own))))
         else refuse(s"two tools have the same name '$name'")

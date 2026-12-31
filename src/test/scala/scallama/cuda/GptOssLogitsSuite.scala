@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{Fixtures, PredictionDifference}
-import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, Preparing}
+import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, StartProgress}
 import scallama.gguf.GgufFile
 import scallama.model.{Input, ModelConfig, ModelStore, Transformer}
 import scallama.sampling.Sampler
@@ -43,7 +43,7 @@ class GptOssLogitsSuite extends munit.FunSuite:
             val first = session.eval(Input.tokens(ids("prompt_ids"))).clone()
             first +: next.toVector.map(id => session.eval(Array(Input.token(id))).clone())
           finally session.release()
-      val expected = Using.resource(CpuBackend.forModel(ModelConfig.fromGguf(file).architecture, file.tensors.values, KvCacheType.Native, Preparing.Silent))(run(_, reference = true))
+      val expected = Using.resource(CpuBackend.forModel(ModelConfig.fromGguf(file).architecture, file.tensors.values, KvCacheType.Native, StartProgress.Silent))(run(_, reference = true))
       val failures = for exact <- Seq(true, false) yield
         val actual = Using.resource(CudaBackend(exact = exact))(run(_, reference = exact))
         for

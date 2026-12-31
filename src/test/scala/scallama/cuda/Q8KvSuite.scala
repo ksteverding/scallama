@@ -306,7 +306,7 @@ class Q8KvSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         for (d, heads, kvHeads) <- Seq((80, 6, 3), (96, 6, 3)) do
           val (count, width) = (73, kvHeads * d)

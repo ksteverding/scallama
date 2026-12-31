@@ -16,7 +16,7 @@ private[cuda] final class DenseWorkspace(arena: DeviceMemory, val blas: Boolean 
 
 private[cuda] object DenseWorkspace:
   enum Operand:
-    case Temporary, HalfInput, Quantized, Scales, Sums, Tiles, Joined, RawPages, Pointers, DenseRows, PagedRows, Top, Axes
+    case Temporary, HalfInput, Quantized, Scales, Sums, Tiles, Joined, RawPages, Pointers, DenseRows, PagedRows, Top, Axes, DeltaMix, DeltaChunks, DeltaRows, DeltaShort
   import Operand.*
   type Plan = Map[Operand, Long]
 

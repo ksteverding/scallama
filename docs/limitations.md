@@ -31,12 +31,13 @@ Only NVIDIA cards are supported. Without one, `--backend cpu` runs, slowly.
 **Do:** lower `--parallel` or `--context`, or use `--kv-cache q8`
 ([when it fails](install-reference.md#when-it-fails)).
 
-### Models in several files cannot be pulled
+### A split model has missing or ambiguous parts
 
-**You see** `pull hf.co/OWNER/REPO:TAG` say that the model is split into several
-files (a split GGUF). **Why:** Hugging Face gives out only single files to a pull. **Do:**
-download all parts into one folder and give the path of the first, `…-00001-of-0000N.gguf`
-([files and formats](models.md#files-and-formats)).
+**You see** `pull` report a missing part or several sets for one quantization.
+**Why** All parts must have the same folder, base name and part count, with numbers from
+`00001` through that count. **What to do** Choose another listed quantization. If the
+repository has several sets, you can download one complete set into a folder yourself
+and give `run` its first file ([files and formats](models.md#files-and-formats)).
 
 ### Gated models cannot be pulled
 
@@ -65,8 +66,14 @@ reasoning or chat format may not work.
 
 ### Nemotron 3.5 Lightning
 
-Tested is the published `Q4_0` file. Files with a prediction (MTP) layer, a projector, grouped routing or
-extra branches are refused at load, and so is a draft model. The model has no image input.
+The [store file](models.md#nemotron-35-lightning) ends with a
+[prediction (MTP) layer](server-reference.md#prediction-layer), which drafts only on a card of
+40 GB or more. With it the store file has written code, prose and reasoning on one 48 GB card.
+The checks of tool calls used the published `Q4_0` file.
+A very long prompt is read slowly: on that card 60,000 tokens took 78 seconds, and each further
+part takes longer than the one before.
+Lightning has no image input. A projector, a separate draft model, grouped routing
+and extra branches are refused.
 
 ### NemoChonk Nano takes no video, no drafter and no small cache format
 
@@ -77,7 +84,8 @@ guesses are those from text already in the conversation (prompt lookup). On CUDA
 The decoder needs native KV storage and uses a separate float32 index.
 Foresight, which begins the next step before the last one has been read, is off for this model.
 The engine refuses changes to the preview's normalization, activation and routing
-rules and unknown `nemochonk.*` parameters.
+rules and unknown `nemochonk.*` parameters. Some of the smallest files have experts in the format IQ1_S,
+which it does not read. The loader names the tensor and `IQ1_S` (ggml type 19). Take a larger file.
 
 If loading warns about host RAM, free enough for the [mapped file](models.md#nemochonk-nano-preview)
 or use a smaller model. Reading the same missing experts repeatedly from disk
@@ -88,10 +96,11 @@ RAM; smaller cards and machines with less RAM than the file were not tried.
 
 **You see** a video is refused on a Muse Glimmer model; `runs without its encoder for images: the
 card has no room for it beside the model`; or an encoder of a kind the engine does not know
-(`muse-glimmer`), or a `dflash` file, is refused by name. **Why:** the engine does not have the
-pooling and the marks of its video frames; layers cannot be shared with the processor while an image
-encoder is on the card; and the encoder of release 1.0 and the drafter are not read. **Do:** send
-single frames as images; use a card with more than 16 GB for images; use the 1.5 projector.
+(`muse-glimmer`), or a `dflash` file that is not Muse Glimmer 1.5's, is refused by name. **Why:** the
+engine does not have the pooling and the marks of its video frames; layers cannot be shared with the
+processor while an image encoder is on the card; and the encoder of release 1.0 and other kinds of
+`dflash` drafts are not read. **Do:** send single frames as images; use a card with more than 16 GB for
+images; use the 1.5 projector and the 1.5 [draft](server-reference.md#muse-glimmers-draft).
 
 ### Inkling 2 Mini takes no video, no drafter and no small cache format
 

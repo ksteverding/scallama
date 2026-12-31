@@ -137,9 +137,9 @@ private[backend] object CpuPlainKv:
     cache.packed match
       case None =>
         val keys = Arrays.copyOfRange(cache.k(layer), row0 * width, (row0 + rows) * width)
-        RotaryTurn(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by)
+        ApplyRotation(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by)
         System.arraycopy(keys, 0, cache.k(layer), row0 * width, keys.length)
       case Some(packed) =>
         val keys = CpuQ8Kv.floats(packed.k(layer), row0, rows, width)
-        RotaryTurn(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by, packed = true)
+        ApplyRotation(keys, rows, kvHeads, headDim, rotation.frequencies, rotation.pairing, by, packed = true)
         CpuQ8Kv.store(keys, 0, packed.k(layer), row0, rows, width)

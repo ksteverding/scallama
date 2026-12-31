@@ -391,7 +391,7 @@ class ProductTilesSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda && integerTiles, "needs a compile target with integer tensor cores")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val k = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val k = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val (rows, cols, n) = (16, 256, 32)
         val groups = cols / 32
@@ -456,7 +456,7 @@ class ProductTilesSuite extends munit.FunSuite:
             "laid_raw_to_tiles" -> (() => k.laid(tpe).byInputs(0).launch(1, 1, 256)(w, rawTiles, out, rows, cols, n)),
           ) ++ k.asyncTiles.get(tpe).toSeq.flatMap(_.all.map(t =>
             s"async_${t.bm}x${t.bn}" -> (() => t.kernel.launch(1, 1, t.threads)(w, xq, xd, out, rows, cols, n))
-          )) ++ Option.when(CrewTiles.takes(tpe, cols) && k.directTiles.takes(tpe, cols))("crew" -> (() =>
+          )) ++ Option.when(Q8TileShapes.takes(tpe, cols) && k.directTiles.takes(tpe, cols))("crew" -> (() =>
             k.directTiles.launch(DevWeight(w, tpe, rows, cols), Products.Quantized(xq, xd, xs), out, n)))
           for (label, launch) <- launches do
             val got = Array.fill(rows * n)(Float.NaN)
@@ -508,7 +508,7 @@ class ProductTilesSuite extends munit.FunSuite:
     )
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val k = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val k = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         for (tpe, rows, cols, n) <- cases do
           val tensor = ExpertFixture.quantized("w", IArray(rows, cols), tpe, 73, host)

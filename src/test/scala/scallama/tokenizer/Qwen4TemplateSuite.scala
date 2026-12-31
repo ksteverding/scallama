@@ -76,21 +76,21 @@ class Qwen4TemplateSuite extends munit.FunSuite:
   private val tool = ujson.read("""{"type":"function","function":{"name":"get_weather","description":"Weather","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city"]}}}""")
   private val wire = "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n<parameter=days>\n3\n</parameter>\n</function>\n</tool_call>"
 
-  private def read(chunks: Seq[String], thinking: Boolean): Seq[Piece] =
+  private def read(chunks: Seq[String], thinking: Boolean): Seq[ResponseEvent] =
     val reader = ResponseReader(template, thinking, Seq(tool))
     chunks.flatMap(reader.feed) ++ reader.finish()
 
   test("an answer that reasons and then calls a tool is read as reasoning and a call with typed arguments") {
     for chunks <- Seq(Seq("need the tool</think>\n\n" + wire), ("need the tool</think>\n\n" + wire).map(_.toString)) do
       val pieces = read(chunks, thinking = true)
-      assertEquals(pieces.collect { case Piece.Calls(cs) => cs }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))))
-      assertEquals(pieces.collect { case Piece.Reasoning(s) => s }.mkString, "need the tool")
-      assertEquals(pieces.collect { case Piece.Content(s) => s }.mkString.trim, "")
+      assertEquals(pieces.collect { case ResponseEvent.Calls(cs) => cs }.flatten, Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))))
+      assertEquals(pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString, "need the tool")
+      assertEquals(pieces.collect { case ResponseEvent.Content(s) => s }.mkString.trim, "")
   }
 
   test("with reasoning off the prompt closes the block, and the answer is content or a call from its first token") {
-    assertEquals(read(Seq(wire), thinking = false).collect { case Piece.Calls(cs) => cs }.flatten.map(_.name), Seq("get_weather"))
+    assertEquals(read(Seq(wire), thinking = false).collect { case ResponseEvent.Calls(cs) => cs }.flatten.map(_.name), Seq("get_weather"))
     val plain = read(Seq("Paris is the capital."), thinking = false)
-    assertEquals(plain, Seq(Piece.Content("Paris is the capital.")))
+    assertEquals(plain, Seq(ResponseEvent.Content("Paris is the capital.")))
   }
 

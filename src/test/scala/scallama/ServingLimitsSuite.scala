@@ -89,7 +89,7 @@ class ServingLimitsSuite extends munit.FunSuite:
     val budget = server.ServingBudget(ServingHeap(heap), responseLimit = 70)
     val post = budget.preparation()
     def reserve(claim: server.ServingBudget#Reservation, bytes: Long) =
-      claim.reserve(bytes)(room => server.Refusal(413, "response_too_large", room.toString))
+      claim.reserve(bytes)(room => server.HttpError(413, "response_too_large", room.toString))
     try
       assert(reserve(post, 40).isRight)
       budget.during { response =>
@@ -117,16 +117,16 @@ class ServingLimitsSuite extends munit.FunSuite:
   test("preparation and embedding claims share live headroom through release") {
     val budget = server.ServingBudget(ServingHeap(HeapMemory(() => 200L, () => ())), responseLimit = 70)
     val post = budget.preparation()
-    assert(post.reserve(60)(_ => server.Refusal.of(Rejection.Busy)).isRight)
+    assert(post.reserve(60)(_ => server.HttpError.of(Rejection.Busy)).isRight)
     try budget.during { response =>
-      def reserve(n: Long) = response.reserve(n)(room => server.Refusal(413, "response_too_large", room.toString))
+      def reserve(n: Long) = response.reserve(n)(room => server.HttpError(413, "response_too_large", room.toString))
       assertEquals(reserve(41).left.toOption.get.message, "40")
       assert(reserve(40).isRight)
-      assert(budget.preparation().reserve(1)(_ => server.Refusal.of(Rejection.Busy)).isLeft)
+      assert(budget.preparation().reserve(1)(_ => server.HttpError.of(Rejection.Busy)).isLeft)
     }
     finally post.release()
     budget.during { response =>
-      assert(response.reserve(71)(room => server.Refusal(413, "response_too_large", room.toString)).left.exists(_.message == "70"))
+      assert(response.reserve(71)(room => server.HttpError(413, "response_too_large", room.toString)).left.exists(_.message == "70"))
     }
   }
 
@@ -292,10 +292,10 @@ class ServingLimitsSuite extends munit.FunSuite:
   }
 
   test("slot selection and start use the same joint decision input") {
-    import scallama.decision.{Ask, Reading}
+    import scallama.decision.{Ask, ScoreSource}
     import scallama.model.Input
     val tokens = Array.tabulate(8192)(identity)
-    val asks = Vector.tabulate(128)(i => Ask(tokens, Reading.Joint(Nil, Nil, Seq(i)), 0))
+    val asks = Vector.tabulate(128)(i => Ask(tokens, ScoreSource.Joint(Nil, Nil, Seq(i)), 0))
     val command = Command.Decide(asks, Nil, new java.util.concurrent.CompletableFuture())
     assert(command.inputs eq Input.tokens(tokens))
     assert(command.inputs eq command.inputs)

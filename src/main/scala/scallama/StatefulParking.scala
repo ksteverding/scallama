@@ -22,8 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
   * @param returns how often a conversation that has come back is taken to come back again;
   *                None parks every conversation that loses its slot
   */
-private final class StatefulParking[M <: Transformer & Singleton](val rows: ParkedStates[M], identity: String, times: Parking.Times, returns: Option[Int],
-    beginsAnew: Transformer#Session => Unit = _ => ())
+private final class StatefulParking[M <: Transformer & Singleton](val rows: ParkedStates[M], identity: String, times: Parking.Times, returns: Option[Int])
     extends Parking[M](identity, times):
   import ParkedStore.{Key, Rows}
   val model: rows.model.type = rows.model
@@ -75,7 +74,7 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
   private def leaving(session: model.Session, salt: String): Option[Leaving] =
     val seed   = ParkedStore.seed(of, salt)
     val whole  = ParkedStore.chain(seed, session.position)(session.history(_)).toIndexedSeq
-    val states = rows.places(session, Job.LeastGain).flatMap(at => stateAt(seed, whole, at)(session.history(_)))
+    val states = rows.markPositions(session, Job.LeastGain).flatMap(at => stateAt(seed, whole, at)(session.history(_)))
     states.lastOption.filter(_.at >= Job.LeastGain).map { last =>
       Leaving(seed, whole.take(last.at / Rows), states, returned.getOrElse(session, false) || store.cameBack(whole))
     }
@@ -101,10 +100,10 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
     */
   override def expects(sessions: Iterable[model.Session], share: Double): Unit =
     val pages = sessions.iterator.filter(_.position >= Job.LeastGain).map { session =>
-      val (text, states) = (session.position / Rows, rows.places(session, Job.LeastGain).map(rows.via.pages))
+      val (text, states) = (session.position / Rows, rows.markPositions(session, Job.LeastGain).map(rows.via.pages))
       if states.nonEmpty && pays(text + states.sum, text, states.last, returned.getOrElse(session, false)) then text + states.sum else 0
     }
-    store.stock(pages.sum)(rows.via.ahead(_, share).pages)
+    store.stock(pages.sum)(rows.via.reservePages(_, share).pages)
   override protected def memory: Option[Double] = times.memory.ms.filter(_ => store.grows)
   override def close(): Unit =
     rows.via.close()
@@ -170,14 +169,13 @@ private final class StatefulParking[M <: Transformer & Singleton](val rows: Park
     yield pages.take(page) -> state
     found.headOption
 
-  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.Take, elsewhere: Int): Option[Int] =
+  def bringBack(session: model.Session, command: Command, held: String, kept: Int, take: Parking.RestoreLimit, elsewhere: Int): Option[Int] =
     val prompt = command.inputs
     val own    = rows.goesOnFrom(session, kept)
     val floor  = own.max(elsewhere)
     if !command.continues || command.aloud || prompt.length > session.contextSize || prompt.length - 1 - floor < Job.LeastGain then None
     else
       val back = find(ParkedStore.seed(of, CacheSalt.saltOf(command)), prompt, floor, prompt.length - 1).flatMap { (pages, state) =>
-        beginsAnew(session)
         park(session, held, besides = pages ++ state.keys)
         val from = session.truncate(own)
         // Making room for the prompt on the device can take another slot's memory. That
@@ -223,8 +221,8 @@ private object StatefulParking:
     def in(rows: Held[C, S], page: Int, from: Page): Unit = queue(pagesBack, 1)(inner.in(rows, page, from))
     def out(rows: Held[C, S], state: S, position: Int, to: IndexedSeq[Page]): Unit  = queue(pagesOut, to.length)(inner.out(rows, state, position, to))
     def in(rows: Held[C, S], state: S, position: Int, from: IndexedSeq[Page]): Unit = queue(pagesBack, from.length)(inner.in(rows, state, position, from))
-    override def ahead(pages: Int, share: Double): StateParking.Ahead[Page] =
-      val taken = inner.ahead(pages, share)
+    override def reservePages(pages: Int, share: Double): StateParking.ReservedPages[Page] =
+      val taken = inner.reservePages(pages, share)
       times.memory.took(taken.pages.length, taken.nanos / 1e6)
       taken
     override def close(): Unit = inner.close()

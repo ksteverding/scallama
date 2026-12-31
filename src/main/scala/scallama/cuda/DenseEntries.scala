@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.KernelCache.Input
-import scallama.gguf.{GgmlType, TensorInfo}
+import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, DeviceNeeds, ModelConfig}
 
 /** Cache layouts and attention shapes that are known before the decoder starts. A draft model can
@@ -23,33 +23,41 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     case s"blk.$block.${_}"            => request.prediction || block.toIntOption.forall(_ < request.config.attention.length)
     case _                             => true)
 
+  /** The format in which the card holds `t`: Q8_0 for down matrices that it writes anew
+    * (`DownRewrite`), and for others what they are recoded to at load.
+    */
+  private def onCard(t: TensorInfo): GgmlType = onCard(request.file)(t)
+
+  private def onCard(file: GgufFile)(t: TensorInfo): GgmlType =
+    if DeviceNeeds.rewrittenDown(file)(t) then GgmlType.Q8_0 else DeviceNeeds.layerType(file)(t)
+
+  // The dense blocks and shared expert use ordinary rows. Only the 3-D expert stacks need both
+  // routed and grouped readers.
+  private def missingReader(extended: Boolean) =
+    multiplied.find { t =>
+      if t.shape.length == 3 then !KernelRows.wideExpert(onCard(t), extended)
+      else if extended then !acceptsExtended(onCard(t)) else !accepts(onCard(t))
+    }
+
   // This model amplifies 8-bit input rounding across its 48 layers. Choose the wider layout only
   // when every quantized matrix has a reader.
   val wide: Boolean =
     val m = request.config
     m.architecture == Architecture.Gemma4 && m.dim == 3840 && m.layers == 48 && m.experts.isEmpty &&
-      multiplied.forall(t => accepts(t.tpe))
+      multiplied.forall(t => accepts(onCard(t)))
 
   private def shapes(model: ModelConfig) =
     model.attention.iterator.filter(a => a.borrowed.isEmpty && a.kvHeads > 0 && model.heads % a.kvHeads == 0)
       .map(a => (model.heads, a.kvHeads, a.headDim)).toSeq.distinct
 
   // Files of Gemma 4 and Qwen3.5 often mix Q5_K and Q8_0 into their experts. Gemma 4 also has
-  // down matrices rewritten to Q8_0 by `RewrittenDown`. So these models, and LFM2.5 with
+  // down matrices that the card writes anew as Q8_0. So these models, and LFM2.5 with
   // experts, also take the readers for those formats. Qwen4 takes them where a file needs them
   // (`extendedWide`). Dense Gemma 4 12B is kept separate until those mixes are measured on it.
   val extendedExperts: Boolean =
     val m = request.config
     Set(Architecture.Gemma4, Architecture.Qwen35Moe, Architecture.Lfm2Moe)(m.architecture) && m.experts.isDefined && request.draft.isEmpty &&
-      multiplied.forall { t =>
-        if t.shape.length == 3 then
-          val down = t.name.endsWith("ffn_down_exps.weight")
-          val effective =
-            if down && DeviceNeeds.rewrittenDown(t.tpe, request.file.tensors.contains(t.name.stripSuffix("weight") + "scale")) then GgmlType.Q8_0
-            else t.tpe
-          KernelRows.wideExpert(effective, extended = true)
-        else acceptsExtended(t.tpe)
-      }
+      missingReader(extended = true).isEmpty
 
   /** Whether experts are stored in Q4_0. The larger tile for it is compiled only then. */
   val plainExperts: Boolean = multiplied.exists(t => t.tpe == GgmlType.Q4_0 && t.shape.length == 3)
@@ -57,14 +65,6 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
   /** The groups of formats that a matrix of the model, or of its draft, is stored in. */
   val added: Set[KernelRows.Added] =
     DenseEntries.added(multiplied ++ request.draft.toSeq.flatMap(_.tensors.values))
-
-  // The dense blocks and shared expert use ordinary rows. Only the 3-D expert stacks need both
-  // routed and grouped readers.
-  private def missingReader(extended: Boolean) =
-    multiplied.find { t =>
-      if t.shape.length == 3 then !KernelRows.wideExpert(t.tpe, extended)
-      else if extended then !acceptsExtended(t.tpe) else !accepts(t.tpe)
-    }
 
   // Only fast kernels ask for this layout. In Flint, 8-bit rounding can change even a clear first
   // choice, so never silently narrow this layout for a draft (which shares the target's kernels)
@@ -110,20 +110,31 @@ private final class DenseEntries(request: DenseRequest, packed: Boolean, attenti
     else pages
 
   /** The kernel files for a prompt's embeddings, for the model's layers that remember, for its
-    * loop, for its several residual streams and for its chosen blocks. A start loads them with
+    * loop, for its several residual streams, for its chosen blocks and for the FP32 products of
+    * its experts, which `exact` and NemoChonk have. A start loads them with
     * the other files. When they were compiled only as a request first needed them, the files of
     * the chosen blocks held up the first long prompt, and a loop's files took memory that the
     * plan of the load had not seen.
     */
-  def layers(wide: Boolean): Seq[Input] =
+  def layers(exact: Boolean, wide: Boolean): Seq[Input] =
     val model = request.config
     val recurrent = Option.when(model.remembers)(if model.lightning.isDefined then CudaMamba.File else Kernels.Remembering)
     TableRows.File +: (recurrent.toSeq ++ model.looping.map(_ => Kernels.looping(wide)) ++ CudaStreams.inputs(model, wide) ++
-      model.nemo.map(_ => NemoAttention.Source))
+      model.nemo.map(_ => NemoAttention.Source) ++
+      (if exact || model.nemo.isDefined then pairs(request.file, multiplied) else Nil) ++
+      request.draft.filter(_ => exact && !request.hostDraft).fold(Nil)(f => pairs(f, f.tensors.values))).distinct
+
+  /** The files of the products for expert groups of one or two rows. A layer uses them only when
+    * every one of its expert matrices has one.
+    */
+  private def pairs(file: GgufFile, matrices: Iterable[TensorInfo]): Seq[Input] =
+    matrices.filter(_.shape.length == 3).groupMap(_.name.split('.').take(2).toSeq)(onCard(file)).values
+      .filter(_.forall(KernelRows.PairFormats.contains)).flatten.toSeq.distinct.map(t => Input("expert_pairs.cu", KernelRows.PairFormats(t)))
 
   /** The files of the model's experts in float16, by format (`KernelRows.HalfFormats`). */
   def experts: Map[GgmlType, Input] =
-    multiplied.filter(_.shape.length == 3).map(_.tpe).toSet.flatMap(t => KernelRows.HalfFormats.get(t).map(defines => t -> Input("experts.cu", defines))).toMap
+    multiplied.filter(_.shape.length == 3).map(_.tpe).toSet
+      .flatMap(t => KernelRows.HalfFormats.get(t).map(defines => t -> Input("experts.cu", defines))).toMap
 
   /** The attention kernels for a looped model's heads on a cache of halves, where kernels exist
     * for such heads (`LoopAttention`). A start loads them with the loop's other operations.

@@ -84,7 +84,7 @@ class ExpertTilesSuite extends munit.FunSuite:
   test("grouped measurements are reusable with no live expert pool and without cuBLAS") {
     assume(Fixtures.hasCuda, "requires CUDA")
     assume(!sys.env.contains("SCALLAMA_PRODUCTS"), "requires automatic product plans")
-    import scallama.backend.Measuring
+    import scallama.backend.MeasureMode
     Using.resources(CudaBackend(), Arena.ofShared()) { (gpu, host) =>
       val setup = gpu.setup
       assume(setup.kernels.groupedK.nonEmpty, "requires integer tensor cores")
@@ -93,7 +93,7 @@ class ExpertTilesSuite extends munit.FunSuite:
         ExpertFixture.quantized("expert", IArray(count, rows, cols), format, seed, host)
       val set = gpu.experts(matrix(hidden, dim, GgmlType.Q4_K, 31), matrix(hidden, dim, GgmlType.Q4_K, 32),
         matrix(dim, hidden, GgmlType.Q6_K, 33), used)
-      val store = Some(Remembered(Kept(None), "test"))
+      val store = Some(MeasureStore(FileStore(None), "test"))
       val timer = Trials(setup.driver, setup.kernels, store)
       def newPlans = ExpertBatchTrials(setup.driver, setup.arena, timer, store, throttled = false)
       val loads = Seq(1.0, 8.0, 8.1, 16.0, 32.0, 64.0, 128.0, 129.0)
@@ -105,7 +105,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assert(tiles.host(set, 20, None, hasBlas = false).isEmpty)
       assertEquals(tiles.host(set, 20, None, hasBlas = true).map(_.rows), Some(32))
       val tried = scala.collection.mutable.Set.empty[ExpertBatchTrials.Method]
-      first.calibrate(Seq(set, set), Measuring.AsKept, _ => false, setup.expertStore.deliver) { (sample, method) =>
+      first.calibrate(Seq(set, set), MeasureMode.AsKept, _ => false, setup.expertStore.deliver) { (sample, method) =>
         tried += method
         setup.mixtures.trial(sample, method)
       }
@@ -116,7 +116,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       assertEquals(measured(2), measured(3))
       assertEquals(measured.last, measured(6))
       val again = newPlans
-      again.calibrate(Seq(set), Measuring.AsKept, _ => false, setup.expertStore.deliver)((_, _) => fail("remeasured a saved plan"))
+      again.calibrate(Seq(set), MeasureMode.AsKept, _ => false, setup.expertStore.deliver)((_, _) => fail("remeasured a saved plan"))
       assertEquals(loads.map(again.choice(set, _)), measured)
       assertEquals(again.describe, first.describe)
       // The saved cuBLAS choice cannot win a report with cuBLAS disabled.
@@ -125,7 +125,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val saved = store.get
       saved(key) = preset
       val report = newPlans
-      report.calibrate(Seq(set), Measuring.ForReport, _ => false, setup.expertStore.deliver)(setup.mixtures.trial)
+      report.calibrate(Seq(set), MeasureMode.ForReport, _ => false, setup.expertStore.deliver)(setup.mixtures.trial)
       assertEquals(report.choice(set, 128.0), Some(ExpertBatchTrials.Method.Blas))
       assertEquals(saved(key), Some(preset))
       val timings = report.describe.tail
@@ -137,7 +137,7 @@ class ExpertTilesSuite extends munit.FunSuite:
 
   test("measured K tiles agree with CPU for sparse and full expert groups") {
     assume(Fixtures.hasCuda, "requires CUDA")
-    import scallama.backend.{CpuBackend, Measuring}
+    import scallama.backend.{CpuBackend, MeasureMode}
     Using.resources(CudaBackend(), CpuBackend(), Arena.ofShared()) { (gpu, cpu, host) =>
       val s = gpu.setup
       assume(s.kernels.groupedK.nonEmpty, "requires integer tensor cores")
@@ -152,7 +152,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val set = gpu.experts(gate, up, down, used)
       val onCpu = cpu.experts(gate, up, down, used)
       gpu.prefetch(0L)
-      val saved = Remembered(Kept(None), "test")
+      val saved = MeasureStore(FileStore(None), "test")
       val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
       val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
       val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some(ExpertWay.Host))
@@ -170,7 +170,7 @@ class ExpertTilesSuite extends munit.FunSuite:
         for width <- (if n == 11 then Seq(8) else Seq(8, 16, 32, 64)) do
           val key = products.expertBatches.keptAs(set, products.expertBatches.sampleCount(set))
           saved(key) = s"$width slots,$width slots,$width slots,32 slots,64 slots"
-          products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
+          products.expertBatches.calibrate(Seq(set), MeasureMode.AsKept, _ => false, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
           for (mix, chosen) <- Seq(device -> (n * used), byHost -> 0) do
             val before = gpu.expertCache.get.chosen
             mix(x.ptr, n, weights, set, used, Activation.Silu, y.ptr)
@@ -185,7 +185,7 @@ class ExpertTilesSuite extends munit.FunSuite:
   test("Q8_0 experts by 8-bit inputs are measured as 64 slots against the host's way, and their tiles agree with CPU") {
     assume(Fixtures.hasCuda, "requires CUDA")
     assume(!sys.env.contains("SCALLAMA_PRODUCTS"), "requires automatic product plans")
-    import scallama.backend.{CpuBackend, Measuring}
+    import scallama.backend.{CpuBackend, MeasureMode}
     import ExpertBatchTrials.Method
     Using.resources(CudaBackend(), CpuBackend(), Arena.ofShared()) { (gpu, cpu, host) =>
       val s = gpu.setup
@@ -198,7 +198,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       val set = gpu.experts(gate, up, down, used)
       val onCpu = cpu.experts(gate, up, down, used)
       gpu.prefetch(0L)
-      val saved = Remembered(Kept(None), "test")
+      val saved = MeasureStore(FileStore(None), "test")
       val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
       val device = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
       val byHost = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, Some(ExpertWay.Host))
@@ -207,7 +207,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       // A plan of tiles that the format does not have is not read: the shape is measured.
       saved(key) = "8 slots,16 slots,32 slots,64 slots,64 slots"
       val tried = scala.collection.mutable.Set.empty[Method]
-      products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => true, s.expertStore.deliver) { (sample, method) =>
+      products.expertBatches.calibrate(Seq(set), MeasureMode.AsKept, _ => true, s.expertStore.deliver) { (sample, method) =>
         tried += method
         device.trial(sample, method)
       }
@@ -216,7 +216,7 @@ class ExpertTilesSuite extends munit.FunSuite:
       // 11 rows give fewer slots than experts: no tiles, and the host chooses. At 83 rows one expert has two
       // tiles and the others a few slots each; at 700 it has eleven and the others half a tile each.
       saved(key) = "64 slots,64 slots,64 slots,64 slots,64 slots"
-      products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => true, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
+      products.expertBatches.calibrate(Seq(set), MeasureMode.AsKept, _ => true, s.expertStore.deliver)((_, _) => fail("did not read the saved plan"))
       for n <- Seq(11, 83, 700) do
         val input = Fixtures.randomVector(n * dim, n)
         for i <- 0 until n; j <- 0 until count do

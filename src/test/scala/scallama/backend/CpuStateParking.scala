@@ -20,10 +20,10 @@ private[scallama] final class CpuStateParking(shape: Shape, val budget: Long, st
   val waited = AtomicInteger()
   private val expected = AtomicInteger()
   def allocate(): Option[Page] = { taking(); waited.incrementAndGet(); there.incrementAndGet(); Some(Page()) }
-  override def ahead(pages: Int, share: Double): StateParking.Ahead[Page] =
+  override def reservePages(pages: Int, share: Double): StateParking.ReservedPages[Page] =
     val now = expected.getAndSet(if early then pages else 0).min(pages)
     there.addAndGet(now)
-    StateParking.Ahead(Seq.fill(now)(Page()), nanos = now * price)
+    StateParking.ReservedPages(Seq.fill(now)(Page()), nanos = now * price)
   def free(page: Page): Unit = there.decrementAndGet(): Unit
   def short: Long = 0L
   def pages(position: Int): Int = statePages

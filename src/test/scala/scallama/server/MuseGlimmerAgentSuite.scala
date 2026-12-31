@@ -39,7 +39,7 @@ class MuseGlimmerAgentSuite extends munit.FunSuite:
     val body = ujson.Obj.from(Seq[(String, ujson.Value)]("tools" -> tools, "messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look"))) ++ fields)
     MessagesRequest.parse(body.render().getBytes(UTF_8), parser, caps).fold(refusal => fail(refusal.message), _.parsed.request)
 
-  private def responses(fields: (String, ujson.Value)*): ResponsesRequest.Reading =
+  private def responses(fields: (String, ujson.Value)*): ResponsesRequest.ParsedRequest =
     val files = ujson.Obj("type" -> "namespace", "name" -> "files", "tools" -> ujson.Arr(ujson.Obj("type" -> "function", "name" -> "stat", "parameters" -> schema)))
     val tools = ujson.Arr(ujson.Obj("type" -> "function", "name" -> "read", "parameters" -> schema), files)
     val body = ujson.Obj.from(Seq[(String, ujson.Value)]("tools" -> tools, "input" -> "Look") ++ fields)
@@ -48,9 +48,9 @@ class MuseGlimmerAgentSuite extends munit.FunSuite:
   /** The model's answer to a request, ended by the turn's end token. */
   private def answered(text: String): CompletionResult =
     CompletionResult(SampledText.opening(PromptText.template(text), tokenizer), FinishReason.Stop, 1, 0, 3, 0, 0, stoppedBy = Some(id(MuseGlimmer.Eot)))
-  private def blocks(request: CompletionRequest, text: String): Either[Refusal, ujson.Obj] =
+  private def blocks(request: CompletionRequest, text: String): Either[HttpError, ujson.Obj] =
     AnswerStream.answer(MessagesEvents.Writer(MessagesEvents.Reply("muse", None, 0)), request, encoder.reader)(_ => Right(answered(text)))
-  private def items(reading: ResponsesRequest.Reading, text: String): Either[Refusal, ujson.Obj] =
+  private def items(reading: ResponsesRequest.ParsedRequest, text: String): Either[HttpError, ujson.Obj] =
     AnswerStream.answer(ResponsesEvents.Writer(ResponsesEvents.Reply("muse"), reading.table), reading.parsed.request, encoder.reader)(_ => Right(answered(text)))
 
   private def call(name: String, fields: String = "<atem:parameter name=\"path\">a.txt</atem:parameter>\n"): String =

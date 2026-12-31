@@ -3,15 +3,18 @@ package scallama
 import java.nio.file.{Files, StandardCopyOption}
 import scallama.Fixtures.ok
 import scallama.MadeUpGguf.{Meta, Tensor}
-import scallama.backend.{Backend, CpuBackend, Heads, StreamSize}
+import scallama.backend.{Backend, CheckingCpu, CpuBackend, CpuStateParking, Heads, StateParking, StreamSize}
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 import scallama.model.{Input, Transformer}
 import scallama.sampling.SamplingParams
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.Duration
 import scala.util.Using
 
 class Qwen4PredictionSuite extends munit.FunSuite:
   // Racecheck instruments more than 1,500 decode steps in the sampling test.
-  override val munitTimeout = scala.concurrent.duration.Duration(10, "min")
+  override val munitTimeout = Duration(10, "min")
 
   /** Make a prediction block from the small model's own attention layer. A
     * deliberately untrained head exercises rejection and recurrent replay.
@@ -48,6 +51,22 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         else MadeUpGguf.withFile((fields ++ overrides).toSeq, tensors)(run)
       }
     finally Files.deleteIfExists(copy): Unit
+
+  test("the block drafter trial checks both real prediction layers against greedy steps") {
+    def check(file: GgufFile): Unit = Using.resource(CpuBackend()) { cpu =>
+      val model = Transformer(cpu, file, maxBatch = 64, positions = 96)
+      val trial = scallama.model.DFlashReplay(model)
+      Using.resource(trial.Prediction(96)) { head =>
+        for prompt <- Seq(Array(4, 1, 3), Array(9, 6, 4, 7)) do
+          val expected = scallama.model.DFlashReplay.plain(model, Vector(prompt), 48)
+          val result = head(prompt, 48)
+          assert(result.drafted > 0)
+          assertEquals(result.answer, expected.answer)
+      }
+    }
+    withBlock(check)
+    PredictionFixture.file(4)(check)
+  }
 
   test("a prediction reads target streams and shifted tokens, with its own block index past the dense prefix") {
     withBlock { file =>
@@ -167,7 +186,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
       val message = intercept[IllegalArgumentException](reason(explicit))
       assert(message.getMessage.contains("CUDA"), message.getMessage)
       val slots = intercept[IllegalArgumentException](reason(explicit.copy(parallel = 2)))
-      assert(slots.getMessage.contains("one slot"), slots.getMessage)
+      assert(slots.getMessage.contains("CUDA"), slots.getMessage)
     }
   }
 
@@ -232,7 +251,8 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         assertEquals(fresh.cachedTokens, 0)
         assertEquals(initial.draftedTokens > 0, assist)
         assertEquals(matching.draftedTokens > 0, assist)
-        assertEquals(changed.draftedTokens, 0)
+        // The token after the shared beginning may differ: the head goes on from the beginning alone.
+        assertEquals(changed.draftedTokens > 0, assist)
         assertEquals(fresh.draftedTokens > 0, assist)
         assertEquals(changed.text, fresh.text)
         val boundary = answer(request.copy(prompt = Prompt.Raw("xyz"), maxTokens = 96))
@@ -250,6 +270,81 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         Seq(first, initial, matching, changed, fresh, boundary, seeded, narrow, all, logged).map(r => (r.sampled, r.finish, r.completionTokens))
       }
       assertEquals(run(true), run(false))
+    }
+  }
+
+  test("a predicted pair uses the ordinary target draws on a hit and a miss") {
+    withBlock { file =>
+      for hit <- Seq(true, false); pause <- Seq(false, true) do
+        // The processor cannot save a state inside a pair. Supply the state of its first row
+        // from an independent session and script just the token the head offers.
+        class Reference extends CpuBackend:
+          private var mark = Option.empty[Memory]
+          var guess = Option.empty[Int]
+          val shifts = scala.collection.mutable.ArrayBuffer.empty[Vector[Float]]
+          override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
+              size: StreamSize, eps: Float, out: Buf): Unit =
+            shifts += x.take(n * size.dim).toVector
+            super.pairStreams(x, streams, embedding, hidden, first, n, size, eps, out)
+          override def remember(from: Memory, to: Memory): Unit =
+            super.remember(from, to)
+            mark = Some(to)
+          override private[scallama] def keepingAfter(live: Memory, after: Vector[scallama.backend.KeptAfter[Memory]]): Memory =
+            assertEquals(after.map(_.rows), Vector(1))
+            super.remember(mark.get, after.head.state)
+            live
+          override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
+            if n == 1 && k == 1 && guess.isDefined then Vector(Top(Array(guess.get), Array(1f)))
+            else super.top(x, n, width, k)
+
+        Using.resource(new Reference) { cpu =>
+          val model = Transformer(cpu, file, maxBatch = 8, positions = 64)
+          val options = EngineOptions(contextSize = 64, assistantMinConfidence = 0)
+          val params = SamplingParams(topK = 4, seed = Some(17L))
+          val request = CompletionRequest(Prompt.Raw("bcd"), params, maxTokens = if pause then 5 else 3, pastEnd = true)
+          val prompt = Encoded(Input.tokens(Array(1, 2, 3)), Nil)
+          val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
+          val metrics = Metrics()
+          val stream = new StringBuilder
+          val job = Job(request, prompt, part => stream ++= part.text, metrics, tokenizer)
+          val steps = Steps(Set.empty, scala.collection.mutable.Map.empty, (_, _) => ())
+          Using.resources(model.predictor(64), model.newSession(64), model.newSession(64)) { (head, session, plain) =>
+            val sampler = scallama.sampling.Sampler(params)
+            val first = sampler.sample(plain.eval(prompt.inputs))
+            val second = sampler.sample(plain.eval(Array(Input.token(first))))
+            plain.mark()
+            val lastScores = plain.eval(Array(Input.token(second))).clone()
+            cpu.guess = Some(if hit then second else (second + 1) % model.config.vocabSize)
+            val predictions = Predicting(model, head, metrics, () => false, options, asked = () => pause && job.completionTokens >= 2)
+            predictions.begin(session, Some(job), 0)
+            assert(!steps.advance(job, session, session.eval(prompt.inputs)))
+            val finished = predictions.continue(job, session, prompt.inputs.length, steps)
+            assertEquals((metrics.passes.sum(), metrics.passRows.sum(), job.drafts.verifyPasses), (1L, 2L, 1L))
+            if pause then
+              // The head has read the correction or the accepted token and its bonus before the scheduler pauses.
+              val shifted = Vector(second) ++ Option.when(hit)(sampler.sample(lastScores))
+              val table = Dequant.all(file.tensor("token_embd.weight")).map(_ * model.config.embeddingScale).grouped(model.config.dim).toVector
+              assert(!finished && predictions.paused(session))
+              assertEquals(cpu.shifts.last, shifted.flatMap(t => table(t).iterator))
+              assertEquals(job.pending.toVector, Vector(Input.token(shifted.last)))
+              assertEquals(stream.result(), tokenizer.decode(first +: shifted))
+              assertEquals(session.position, prompt.inputs.length + shifted.size)
+            else
+              val last = sampler.sample(lastScores)
+              assertEquals(finished, hit)
+              if !finished then assert(steps.advance(job, session, session.eval(job.pending)))
+              val answer = job.result.join().ok
+              assertEquals(answer.text, tokenizer.decode(Vector(first, second, last)))
+              assertEquals(stream.result(), answer.text)
+              assertEquals((answer.finish, answer.draftedTokens, answer.acceptedDraftTokens), (FinishReason.Length, 1, if hit then 1 else 0))
+              assertEquals(metrics.verifyPasses.sum(), 1L)
+              assertEquals(session.position, 5)
+              assertEquals(session.commonPrefix(prompt.inputs ++ Input.tokens(Array(first, second))), 5)
+              def probe(s: model.Session) = s.eval(Array(Input.token(last))).toVector.map(java.lang.Float.floatToRawIntBits)
+              assertEquals(probe(session), probe(plain))
+            assertEquals(job.sampler.uniform(), sampler.uniform())
+          }
+        }
     }
   }
 
@@ -374,7 +469,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
           val pieces = new java.util.concurrent.atomic.AtomicInteger
           lazy val job: Job = Job(request, Encoded(Input.tokens(Array.tabulate(6)(_ % 20)), Nil), _ =>
             if interrupt && pieces.incrementAndGet() == 3 then
-              inbox.put(Command.Aside(() => seen.set(job.completionTokens), new java.util.concurrent.CompletableFuture)),
+              inbox.put(Command.BetweenPasses(() => seen.set(job.completionTokens), new java.util.concurrent.CompletableFuture)),
             metrics, tokenizer)
           inbox.put(Command.Generate(job))
           job.result.orTimeout(20, java.util.concurrent.TimeUnit.SECONDS).whenComplete((_, _) => inbox.put(Command.Shutdown))
@@ -438,10 +533,12 @@ class Qwen4PredictionSuite extends munit.FunSuite:
     }
   }
 
-  test("a cancelled predicted answer sends nothing more and leaves the slot for the same prompt") {
-    assume(Fixtures.hasCuda, "no CUDA device")
+  for card <- Seq(false, true) do test(s"a cancelled predicted answer leaves the slot for the same prompt (CUDA $card)") {
+    assume(!card || Fixtures.hasCuda, "no CUDA device")
     withBlock { file =>
-      def answers(assisted: Boolean, cancelAt: Int) = cuda.DeviceBudget().withBackend { device =>
+      def run[A](work: Backend => A): A =
+        if card then cuda.DeviceBudget().withBackend(work) else Using.resource(CheckingCpu())(work)
+      def answers(assisted: Boolean, cancelAt: Int) = run { device =>
         val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
         val model = Transformer(device, file, maxBatch = 8, positions = 64)
         Using.resource(model.predictor(64)) { head =>
@@ -606,10 +703,11 @@ class Qwen4PredictionSuite extends munit.FunSuite:
     }
   }
 
-  test("a pending token that fits can still run when a two-row check would exceed the cache") {
+  for deviceCache <- Seq(false, true) do test(s"a pending token still fits where a pair would grow the cache (device cache $deviceCache)") {
     withBlock { file =>
       val denied = new java.util.concurrent.atomic.AtomicInteger
       val fixed = new CpuBackend:
+        override private[scallama] def cudaOrdinal = Option.when(deviceCache)(0)
         override def grownKv(cache: KvCache, wanted: Seq[scallama.backend.KvLayout], rows: Int) =
           denied.incrementAndGet()
           scallama.backend.GrownKv(cache, None)
@@ -631,7 +729,10 @@ class Qwen4PredictionSuite extends munit.FunSuite:
           assert(!steps.advance(job, session, scores))
           val pending = job.pending.toSeq
           assert(!predictions.continue(job, session, prompt.inputs.length, steps))
-          assertEquals(denied.get(), 1)
+          if deviceCache then
+            assert(predictions.paused(session))
+            assertEquals(denied.get(), 0)
+          else assertEquals(denied.get(), 1)
           assertEquals(job.pending.toSeq, pending)
           assertEquals(job.drafts.drafted, 0)
           session.eval(job.pending)
@@ -800,5 +901,447 @@ class Qwen4PredictionSuite extends munit.FunSuite:
       assertEquals(load(force = false, Some(context + 1)), ("none", context + 1))
       val shortage = intercept[IllegalArgumentException](load(force = true, refuse = true))
       assert(shortage.getMessage.contains("expert scratch space exhausted"), shortage.getMessage)
+    }
+  }
+
+  test("the head takes its cache on the first proposal and grows it with the shifted prefix") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(8192))) { file =>
+      val sizes = scala.collection.mutable.ArrayBuffer.empty[Int]
+      val cpu = new CpuBackend:
+        override def kvCache(layout: scallama.backend.KvLayout): KvCache =
+          if layout.layers.length == 1 then sizes += layout.positions
+          super.kvCache(layout)
+      Using.resource(cpu) { device =>
+        val model = Transformer(device, file, maxBatch = 64, positions = 8192)
+        Using.resources(model.predictor(8192), model.newSession(8192)) { (head, session) =>
+          assertEquals(sizes.toList, Nil)
+          val tokens = Array.tabulate(64)(i => i % 32)
+          val shifted = tokens.tail :+ tokens.head
+          def read(start: Int): Int =
+            session.eval(Input.tokens(tokens))
+            head.advance(shifted, start, ask = true).get
+          val first = read(0)
+          assertEquals(sizes.head, scallama.model.SessionRoom.fitting(64, scallama.model.SessionCache.Small, head.context))
+          val end = (sizes.head / 64 * 64).min(head.context - 64)
+          val results = (64 to end by 64).map(read)
+          assert(sizes.last > end && sizes.last <= head.context, sizes)
+          // A cache allocated whole from the beginning sees exactly the same sequence.
+          val fixed = new CpuBackend:
+            override def growsKv = false
+          Using.resource(fixed) { other =>
+            val reference = Transformer(other, file, maxBatch = 64, positions = 8192)
+            Using.resources(reference.predictor(8192), reference.newSession(8192)) { (draft, plain) =>
+              val expected = (0 to end by 64).map { start =>
+                plain.eval(Input.tokens(tokens))
+                draft.advance(shifted, start, ask = true).get
+              }
+              assertEquals(first +: results, expected)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private class Resident extends CheckingCpu():
+    override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+    override private[scallama] def stateParking(shape: StateParking.Shape, reading: Long, budget: Option[Long]) =
+      Right(CpuStateParking(shape, budget.get))
+
+  test("greedy and seeded answers survive losing the prediction cache during verification") {
+    withBlock { file =>
+      for sampling <- Seq(SamplingParams.Greedy, SamplingParams(topK = 8, seed = Some(17L))) do
+        def answer(mode: String) =
+          val released = new java.util.concurrent.atomic.AtomicInteger
+          def open() = new Resident:
+            private val lenders = scala.collection.mutable.ArrayBuffer.empty[() => Boolean]
+            override def onKvShortage(reclaim: () => Boolean, last: Boolean): Unit = if last then lenders += reclaim
+            override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
+              if mode == "pressure" && n == 2 then
+                for give <- lenders if give() do released.incrementAndGet()
+              super.top(x, n, width, k)
+          val options = EngineOptions(device = Device.Cuda, contextSize = 96, promptLookup = false,
+            assistantAsComes = mode == "chosen", assistantModel = Option.when(mode == "pressure" || mode == "forced")("auto"))
+          val request = CompletionRequest(Prompt.Raw("abcdef"), sampling, maxTokens = 48, pastEnd = true)
+          Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+            val first = engine.complete(request)().ok
+            val again = engine.complete(request)().ok
+            if mode == "pressure" then
+              assertEquals(released.get(), 1)
+              assertEquals(first.draftedTokens, 1)
+              assertEquals(again.draftedTokens, 0)
+              assertEquals(engine.assistantMode, "none")
+            else assertEquals(first.draftedTokens > 0, mode != "off")
+            Seq(first, again).map(r => (r.sampled, r.text, r.finish, r.completionTokens))
+          }
+        val plain = answer("off")
+        for mode <- Seq("forced", "pressure", "chosen") do assertEquals(answer(mode), plain, mode)
+    }
+  }
+
+  test("a parked conversation cannot borrow another prompt's shifted prediction prefix") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(512))) { file =>
+      val n = 255
+      val first = "a" * n + "z"
+      def run(assisted: Boolean) =
+        val options = EngineOptions(device = Device.Cuda, contextSize = 512, promptLookup = false,
+          assistantModel = Option.when(assisted)("auto"), parkedBytes = Some(1000L), adapting = false)
+        Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options, Some(() => Resident()))) { engine =>
+          def ask(text: String) = engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = 16, pastEnd = true))().ok
+          val a = ask(first + "cdef")
+          val b = ask("b" * n + "zcdef")
+          assertEquals(b.draftedTokens > 0, assisted)
+          val restored = ask(first + "cxyz")
+          assertEquals(restored.cachedTokens, n + 1)
+          assertEquals(restored.draftedTokens, 0)
+          Seq(a, b, restored).map(_.sampled)
+        }
+      assertEquals(run(true), run(false))
+    }
+  }
+
+  test("the prediction budget counts every tensor behind the recorded Qwen4 target") {
+    val digest = "sha256-daea797ee6a0390bb39e5326cc8655400d2adaff038a9ef663991723546af1f5"
+    val path = Fixtures.qwen4Model.filter(_.getFileName.toString == digest)
+    assume(path.isDefined, "requires the recorded Qwen4 Q4_K_M")
+    Using.resource(GgufFile.open(path.get)) { file =>
+      val config = model.ModelConfig.fromGguf(file)
+      assert(model.NextToken.sameFormats(file, config))
+      val weights = file.tensors.values.filter(_.name.startsWith(s"blk.${config.layers}.")).toSeq.sortBy(_.name)
+      val (routed, fixed) = weights.partition(_.name.contains("_exps."))
+      assertEquals(routed.map(_.data.byteSize()).sum, 522190848L)
+      assertEquals(fixed.map(_.data.byteSize()).sum, 34897152L)
+      val configBytes = model.NextToken.bytes(file, config, 8192, width => width * 2L)
+      assertEquals(configBytes, 522190848L + 34897152L + 22020096L)
+    }
+  }
+
+  test("a refused first allocation of private KV retires the head and keeps the pending token") {
+    withBlock { file =>
+      val options = EngineOptions(device = Device.Cuda, contextSize = 96, promptLookup = false)
+      val request = CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 16, pastEnd = true)
+      def answer(assisted: Boolean, heap: Boolean) =
+        val refusals = new java.util.concurrent.atomic.AtomicInteger
+        def open() = new Resident:
+          override def kvCache(layout: scallama.backend.KvLayout): KvCache =
+            if layout.layers.size == 1 then
+              refusals.incrementAndGet()
+              if heap then throw OutOfMemoryError("no host memory for private cache")
+              else throw cuda.CudaError("no device memory for private cache", outOfMemory = true)
+            super.kvCache(layout)
+        val opts = options.copy(assistantModel = Option.when(assisted)("auto"))
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, opts, Some(() => open()))) { engine =>
+          val results = Seq(request, request.copy(cacheSalt = "other")).map(engine.complete(_)().ok)
+          assertEquals(engine.assistantMode, "none")
+          assertEquals(refusals.get(), if assisted then 1 else 0)
+          assert(results.forall(_.draftedTokens == 0))
+          results.map(_.sampled)
+        }
+      val plain = answer(false, false)
+      for heap <- Seq(false, true) do assertEquals(answer(true, heap), plain)
+    }
+  }
+
+  test("a refused larger prediction cache releases the old one and the target still finishes") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(2048))) { file =>
+      val options = EngineOptions(device = Device.Cuda, contextSize = 2048, promptLookup = false)
+      val request = CompletionRequest(Prompt.Raw("a" * 510), SamplingParams(topK = 8, seed = Some(23L)), maxTokens = 24, pastEnd = true)
+      def answer(force: Boolean) =
+        val sizes = scala.collection.mutable.ArrayBuffer.empty[Int]
+        val freed = new java.util.concurrent.atomic.AtomicInteger
+        def open() = new Resident:
+          override def kvCache(layout: scallama.backend.KvLayout): KvCache =
+            if layout.layers.size == 1 then
+              sizes += layout.positions
+              if sizes.length > 1 then throw cuda.CudaError("growing the head", outOfMemory = true)
+            super.kvCache(layout)
+          override def releaseKv(cache: KvCache): Unit =
+            if cache.layout.layers.size == 1 then freed.incrementAndGet(): Unit
+            super.releaseKv(cache)
+        val opts = options.copy(assistantModel = Option.when(force)("auto"))
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, opts, Some(() => open()))) { engine =>
+          val result = engine.complete(request)().ok
+          if force && scallama.model.SessionCache.Small == 512 then
+            assertEquals(sizes.length, 2)
+            assertEquals(freed.get(), 1)
+            assertEquals(engine.assistantMode, "none")
+            assert(result.draftedTokens > 0)
+          (result.sampled, result.finish, result.completionTokens)
+        }
+      assertEquals(answer(true), answer(false))
+    }
+  }
+
+  test("automatic prediction leaves the plain context and retries a late expert refusal without the head") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(8192))) { file =>
+      def load(resident: Long, fail: Boolean = false, slots: Int = 1) =
+        val opens = new java.util.concurrent.atomic.AtomicInteger
+        val heads = new java.util.concurrent.atomic.AtomicInteger
+        val options = EngineOptions(device = Device.Cuda, parallel = slots, contextAsFits = true, assistantAsComes = true)
+        def open() =
+          opens.incrementAndGet()
+          new CheckingCpu():
+            override def deviceMemory = Some(scallama.backend.MemoryUse(1L << 30, 1L << 30))
+            override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(resident)
+            override private[scallama] def lentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+            override def weight(t: scallama.gguf.TensorInfo): Weight =
+              if t.name.endsWith(".nextn.eh_proj.weight") then heads.incrementAndGet(): Unit
+              super.weight(t)
+            override private[scallama] def prefetchAtLoad(yetToCome: Long) =
+              Option.when(fail && opens.get() == 1)(scallama.backend.ExpertLoad.NoRoom("late expert refusal"))
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+          assertEquals(engine.slotContext, 8192)
+          (engine.assistantMode, opens.get(), heads.get())
+        }
+      assertEquals(load(1L << 30), ("qwen4-nextn", 1, 1))
+      assertEquals(load(1L << 30, fail = true), ("none", 2, 1))
+      assertEquals(load(1L << 30, slots = 2), ("qwen4-nextn", 1, 1))
+      assertEquals(load(1L), ("none", 1, 0))
+    }
+  }
+
+
+  test("automatic prediction loads beside lent experts, and rests with its cache given back while some are away") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(8192))) { file =>
+      val whole = new java.util.concurrent.atomic.AtomicBoolean(true)
+      val heads = new java.util.concurrent.atomic.AtomicInteger
+      // Room for the first positions of both caches, and not for all of them.
+      def open() = new Resident:
+        override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(12L << 20)
+        override private[scallama] def lentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+        override private[scallama] def recurrentBytes(planes: Seq[Long], slots: Int) = 0L
+        override def kvCacheBytes(layout: scallama.backend.KvLayout): Long = 1024L * layout.positions
+        override private[scallama] def expertsBorrow = true
+        override private[scallama] def expertsLentWhole = whole.get()
+        override def kvCache(layout: scallama.backend.KvLayout): KvCache =
+          if layout.layers.size == 1 then heads.incrementAndGet(): Unit
+          super.kvCache(layout)
+        override def releaseKv(cache: KvCache): Unit =
+          if cache.layout.layers.size == 1 then heads.decrementAndGet(): Unit
+          super.releaseKv(cache)
+      val options = EngineOptions(device = Device.Cuda, contextAsFits = true, assistantAsComes = true, promptLookup = false)
+      Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+        assertEquals((engine.assistantMode, engine.slotContext), ("qwen4-nextn", 8192))
+        // Each kind of sampling has times of its own, so what one measured keeps no other from drafting.
+        def answer(text: String, sampling: SamplingParams = SamplingParams.Greedy) =
+          engine.complete(CompletionRequest(Prompt.Raw(text), sampling, maxTokens = 24, pastEnd = true))().ok
+        assert(answer("abcdef").draftedTokens > 0)
+        assertEquals(heads.get(), 1)
+        whole.set(false)
+        val seeded = SamplingParams(topK = 8, seed = Some(17L))
+        assertEquals((answer("lime", seeded).draftedTokens, heads.get()), (0, 0))
+        whole.set(true)
+        assert(answer("pear", seeded).draftedTokens > 0)
+      }
+    }
+  }
+
+  test("with several slots a request alone is drafted for, and none while two run") {
+    withBlock { file =>
+      def answers(chosen: Boolean) =
+        val options = EngineOptions(device = Device.Cuda, contextSize = 96, parallel = 2, assistantAsComes = chosen, promptLookup = false)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => new Resident))) { engine =>
+          assertEquals(engine.assistantMode, if chosen then "qwen4-nextn" else "none")
+          def ask(text: String, most: Int = 40)(told: => Unit) =
+            engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = most, pastEnd = true))(_ => told).ok
+          val alone = ask("abcdef")(())
+          assertEquals(alone.draftedTokens > 0, chosen)
+          val started = new java.util.concurrent.CountDownLatch(4)
+          val first = Future(ask("lime", 80)(started.countDown()))
+          started.await()
+          val second = ask("pear", 12)(())
+          assertEquals(second.draftedTokens, 0)
+          Seq(alone, Await.result(first, Duration(1, "min")), second).map(_.sampled)
+        }
+      assertEquals(answers(true), answers(false))
+    }
+  }
+
+  test("a prompt that begins like the last one is drafted for, in its slot and in another") {
+    variant(Map("qwen4exp.context_length" -> Meta.Num(1024))) { file =>
+      def run(chosen: Boolean) =
+        val options = EngineOptions(device = Device.Cuda, contextSize = 1024, parallel = 2, assistantAsComes = chosen, promptLookup = false)
+        // Four answers of eight tokens end before the engine has timed enough rounds to judge the head.
+        def served(prompts: (String, String)*)(cached: Int*) =
+          Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options, Some(() => Resident()))) { engine =>
+            val answers = prompts.map((text, salt) =>
+              engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = 8, pastEnd = true, cacheSalt = salt))().ok)
+            assertEquals(answers.map(_.cachedTokens), cached)
+            assertEquals(answers.map(_.draftedTokens > 0), prompts.map(_ => chosen))
+            answers.map(_.sampled)
+          }
+        // A turn ends within what they share, so the second prompt continues the slot of the first.
+        val turn = "a" * 63 + "z"
+        val same = served((turn + "b" * 300, ""), (turn + "c" * 300, ""))(0, 64)
+        // No turn ends here. The second prompt takes the free slot and leaves a mark where the two
+        // part. The third begins in the first slot with a copy up to that mark. The last has another salt.
+        val long  = "a" * 300
+        val other = served((long + "b" * 500, ""), (long + "c" * 500, ""), (long + "d" * 500, ""), (long + "e" * 500, "other"))(0, 0, 300, 0)
+        same ++ other
+      assertEquals(run(true), run(false))
+    }
+  }
+
+  test("automatic prediction keeps the target's readers even if the head uses a different expert format") {
+    variant(experts = Some(GgmlType.IQ4_NL)) { file =>
+      val options = EngineOptions(device = Device.Cuda, contextSize = 64, parallel = 1, assistantAsComes = true)
+      Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => new Resident))) { engine =>
+        assertEquals(engine.assistantMode, "none")
+        assertEquals(engine.assistantLeftOut, None)
+      }
+    }
+  }
+
+  test("only automatic prediction stops after measured rounds lose to the target alone") {
+    withBlock { file =>
+      def rounds(automatic: Boolean, slow: Boolean, copying: Boolean = false): Int = Using.resource(new Resident) { cpu =>
+        val model = Transformer(cpu, file, maxBatch = 8, positions = 96)
+        val params = SamplingParams(topK = 4, seed = Some(17L))
+        val request = CompletionRequest(Prompt.Raw("bcd"), params, maxTokens = 90, pastEnd = true)
+        val prompt = Encoded(Input.tokens(Array(1, 2, 3)), Nil)
+        val metrics = Metrics()
+        val steps = Steps(Set.empty, scala.collection.mutable.Map.empty, (_, _) => ())
+        val options = EngineOptions(contextSize = 96, assistantAsComes = automatic, assistantModel = Option.unless(automatic)("auto"))
+        Using.resource(model.predictor(96)) { head =>
+          // Each trial reads the clock twice. The plain trials come first.
+          val reads = new java.util.concurrent.atomic.AtomicInteger
+          def time(): Long =
+            val read = reads.getAndIncrement()
+            if read % 2 == 0 then 0L
+            else if read < 2 * DraftLength.Trials then 10L
+            else if slow then 30L else 5L
+          val predictions = Predicting(model, head, metrics, () => false, options, copies = (_, _) => copying, clock = () => time())
+          // The trial goes on in a second answer, as the context has no room for all of it in one.
+          val drafted = Seq.fill(2) {
+            val job = Job(request, prompt, _ => (), metrics, scallama.tokenizer.Tokenizer.fromGguf(file))
+            Using.resource(model.newSession(96)) { session =>
+              predictions.begin(session, Some(job), 0)
+              assert(!steps.advance(job, session, session.eval(prompt.inputs)))
+              predictions.continue(job, session, prompt.inputs.length, steps): Unit
+            }
+            // The last round of an answer starts the clock and ends without a second reading.
+            if reads.get() % 2 == 1 then reads.incrementAndGet(): Unit
+            job.drafts.drafted
+          }
+          assertEquals(reads.get() > 0, automatic && !copying)
+          drafted.sum
+        }
+      }
+      // The first proposal of an answer is checked with its prompt and is no part of the trial.
+      val probes = 2 + DraftLength.PairTrial
+      assertEquals(rounds(automatic = true, slow = true), probes)
+      assert(rounds(automatic = true, slow = false) > probes)
+      assert(rounds(automatic = false, slow = true) > probes)
+      // An answer that copies its text is left to prompt lookup after the first proposal.
+      assertEquals(rounds(automatic = true, slow = false, copying = true), 2)
+    }
+  }
+
+  test("a Qwen4 pair uses the target's unseeded profile only for an unseeded answer") {
+    withBlock { file =>
+      for sampling <- Seq(SamplingParams.Greedy, SamplingParams(topK = 4, seed = Some(33L))) do
+        val profiles = scala.collection.mutable.ArrayBuffer.empty[Boolean]
+        val inside = new java.util.concurrent.atomic.AtomicBoolean
+        def open() = new Resident:
+          override private[scallama] def unseededStep[A](body: => A): A =
+            inside.set(true)
+            try body finally inside.set(false)
+          override def top(x: Buf, n: Int, width: Int, k: Int): IndexedSeq[Top] =
+            if n == 2 then profiles += inside.get()
+            super.top(x, n, width, k)
+        val options = EngineOptions(device = Device.Cuda, contextSize = 96, assistantModel = Some("auto"), promptLookup = false)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+          val result = engine.complete(CompletionRequest(Prompt.Raw("abcdef"), sampling, maxTokens = 16, pastEnd = true))().ok
+          assert(result.draftedTokens > 0)
+          assertEquals(profiles.toList, List.fill(result.draftedTokens)(sampling.seed.isEmpty))
+        }
+    }
+  }
+
+  test("a failed room estimate for the optional layer leaves the plain target loadable") {
+    withBlock { file =>
+      def open() = new Resident:
+        override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) =
+          throw cuda.CudaError("head estimate", outOfMemory = true)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 96, assistantAsComes = true)
+      Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open()))) { engine =>
+        assertEquals(engine.assistantMode, "none")
+        assertEquals(engine.slotContext, 96)
+      }
+    }
+  }
+
+  test("a Qwen4 head borrows the target's linear attention buffer when its joined rows fit") {
+    withBlock { file =>
+      val sizes = scala.collection.mutable.ArrayBuffer.empty[Int]
+      val counting = new CpuBackend:
+        override def alloc(elems: Int): Buf = { sizes += elems; super.alloc(elems) }
+      Using.resource(counting) { cpu =>
+        val target = Transformer(cpu, file, maxBatch = Transformer.DefaultBatch, positions = 96)
+        val rows = model.NextToken.batch(target.maxPass, 96)
+        val joined = 2 * rows * target.config.streams.get.count * target.config.dim
+        assert(target.config.delta.get.mixedDim * target.maxBatch >= joined)
+        sizes.clear()
+        Using.resource(target.predictor(96)) { _ =>
+          assert(!sizes.contains(joined), sizes.toList)
+        }
+      }
+    }
+  }
+
+  test("on CUDA an automatically admitted head preserves greedy and seeded answers at the same context") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    withBlock { file =>
+      def run(chosen: Boolean) =
+        val options = EngineOptions(device = Device.Cuda, contextSize = 96, parallel = 1, kvCacheType = scallama.backend.KvCacheType.Native,
+          assistantAsComes = chosen, promptLookup = false)
+        Using.resource(Engine.load(file.path.toString, options)) { engine =>
+          assertEquals(engine.slotContext, 96)
+          assertEquals(engine.assistantMode, if chosen then "qwen4-nextn" else "none")
+          Seq(SamplingParams.Greedy, SamplingParams(topK = 8, seed = Some(17L))).map { sampling =>
+            val result = engine.complete(CompletionRequest(Prompt.Raw("abcdef"), sampling, maxTokens = 48, pastEnd = true))().ok
+            if sampling == SamplingParams.Greedy then assertEquals(result.draftedTokens > 0, chosen)
+            (result.sampled, result.finish, result.completionTokens)
+          }
+        }
+      assertEquals(run(true), run(false))
+    }
+  }
+
+  test("a missing prompt mark keeps the answer on ordinary steps") {
+    withBlock { file =>
+      val marks = new java.util.concurrent.atomic.AtomicInteger
+      def open() = new Resident:
+        override def remember(from: Memory, to: Memory): Unit =
+          marks.incrementAndGet()
+          throw cuda.CudaError("prompt checkpoint", outOfMemory = true)
+      val options = EngineOptions(device = Device.Cuda, contextSize = 96, assistantAsComes = true, promptLookup = false)
+      val request = CompletionRequest(Prompt.Raw("abcdef"), SamplingParams.Greedy, maxTokens = 24, pastEnd = true)
+      def run(chosen: Boolean) =
+        val settings = options.copy(assistantAsComes = chosen)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, settings, Some(() => open()))) { engine =>
+          assertEquals(engine.assistantMode, if chosen then "qwen4-nextn" else "none")
+          val result = engine.complete(request)().ok
+          assertEquals(result.draftedTokens, 0)
+          result.sampled
+        }
+      assertEquals(run(true), run(false))
+      assert(marks.get() >= 2)
+    }
+  }
+
+  test("automatic prediction leaves lookup available when it hands the answer back") {
+    withBlock { file =>
+      val options = EngineOptions(device = Device.Cuda, contextSize = 96, assistantAsComes = true, promptLookup = true)
+      val request = CompletionRequest(Prompt.Raw("abcabcabcabc"), SamplingParams.Greedy, maxTokens = 48, pastEnd = true)
+      def run(chosen: Boolean) =
+        val settings = options.copy(assistantAsComes = chosen)
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, settings, Some(() => new Resident))) { engine =>
+          assertEquals(engine.assistantMode, if chosen then "qwen4-nextn" else "none")
+          val result = engine.complete(request)().ok
+          if chosen then assert(!server.MetricsReport.json(engine)("tokens").obj.contains("lookup_drafted"))
+          (engine.promptLookup, result.sampled)
+        }
+      assertEquals(run(true), run(false))
     }
   }

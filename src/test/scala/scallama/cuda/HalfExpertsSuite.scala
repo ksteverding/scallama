@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, ValueLayout}
 import scala.concurrent.duration.Duration
 import scala.util.Using
 import scallama.{ExpertFixture, Fixtures, loop}
-import scallama.backend.{Activation, CpuBackend, Measuring}
+import scallama.backend.{Activation, CpuBackend, MeasureMode}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.Architecture
 
@@ -104,7 +104,7 @@ class HalfExpertsSuite extends munit.FunSuite:
           val weights = gpu.weight(router)
           val set     = gpu.experts(gate, up, down, used)
           gpu.prefetch(0L)
-          assert(s.kernels.halves(set))
+          assert(s.kernels.usesFloat16(set))
           val n = ExpertTiles.SliceSlots / used + 77
           // Two experts have most rows, the others a few.
           val input = Fixtures.randomVector(n * dim, 5)
@@ -113,10 +113,10 @@ class HalfExpertsSuite extends munit.FunSuite:
           cpu.expertFfn(input, n, cpu.weight(router), cpu.experts(gate, up, down, used), used, Activation.Silu, expected)
           val (x, y) = (gpu.alloc(input.length), gpu.alloc(input.length))
           for tiles <- KernelRows.HalfPlans do
-            val saved    = Remembered(Kept(None), "test")
+            val saved    = MeasureStore(FileStore(None), "test")
             val products = Products(s.driver, s.arena, s.kernels, s.blas, 9, None, None, s.decodedWeights, remembered = Some(saved))
             saved(products.expertBatches.keptAs(set, products.expertBatches.sampleCount(set))) = Seq.fill(5)(tiles.mkString("", "+", " halves")).mkString(",")
-            products.expertBatches.calibrate(Seq(set), Measuring.AsKept, _ => false, _ => ())((_, _) => fail("did not read the saved plan"))
+            products.expertBatches.calibrate(Seq(set), MeasureMode.AsKept, _ => false, _ => ())((_, _) => fail("did not read the saved plan"))
             val mix = ExpertFfn(s.driver, s.arena, s.kernels, products, s.expertStore, None)
             // Into another buffer in slices, and over the input at once.
             for out <- Seq(y, x) do

@@ -2,7 +2,7 @@ package scallama
 
 import java.lang.foreign.MemorySegment
 import java.nio.file.Path
-import scallama.backend.{CpuBackend, ExpertBias, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, ExpertBias, KvCacheType, StartProgress}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.Architecture
 
@@ -20,11 +20,11 @@ object VectorModuleProbe:
           retry.addSuppressed(IllegalStateException("close failed"))
           throw retry
       case "processor-layers" =>
-        VectorModule.demand(VectorModule.Place.ProcessorLayers, "probe")
+        VectorModule.demand(VectorModule.ComputePlace.ProcessorLayers, "probe")
       case "requirement-caught" =>
         // A live engine, such as the processor fallback of an encoder, catches the requirement
         // and turns it into a failed request: no retry follows, so no record may be kept.
-        try VectorModule.demand(VectorModule.Place.ProcessorLayers, "probe")
+        try VectorModule.demand(VectorModule.ComputePlace.ProcessorLayers, "probe")
         catch case _: VectorModule.Requirement => println("caught")
       case "requirement-again" =>
         throw VectorModule.Requirement("probe", again = true)
@@ -32,11 +32,11 @@ object VectorModuleProbe:
         throw VectorModule.Requirement("probe", again = false)
       case "processor-products" =>
         // Before `DenseProducts.mapped` is constructed, as `CpuBackend.forModel` checks it.
-        CpuBackend.forModel(Architecture.GptOss, Iterable.empty, KvCacheType.Auto, Preparing.Silent).close()
+        CpuBackend.forModel(Architecture.GptOss, Iterable.empty, KvCacheType.Auto, StartProgress.Silent).close()
       case "split-vision" =>
         LoadParts.visionProducts(Iterable.empty, 3): Unit
       case "processor-dense" =>
-        CpuBackend.forModel(Architecture.Gemma4, Iterable.empty, KvCacheType.Auto, Preparing.Silent).close()
+        CpuBackend.forModel(Architecture.Gemma4, Iterable.empty, KvCacheType.Auto, StartProgress.Silent).close()
       case "processor-experts" =>
         val backend = CpuBackend()
         try

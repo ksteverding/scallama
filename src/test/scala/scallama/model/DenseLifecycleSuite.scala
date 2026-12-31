@@ -7,8 +7,8 @@ import scala.util.{Try, Using}
 import scallama.*
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, Span, StablePass}
-import scallama.cuda.{CudaError, DensePartner}
-import scallama.cuda.DensePartner.Side
+import scallama.cuda.{CudaError, DraftPlacement}
+import scallama.cuda.DraftPlacement.Side
 import scallama.gguf.GgufFile
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
@@ -472,9 +472,9 @@ class DenseLifecycleSuite extends munit.FunSuite:
         override private[scallama] def splitting = true
       val error = intercept[IllegalArgumentException](LoadParts.draft(split, file, 32, 4))
       assert(error.getMessage.contains("routed draft on CUDA beside a split target"), error.getMessage)
-      DensePartner.comparing {
+      DraftPlacement.comparing {
         // Either budget fits. A winning CPU measurement should finish this load.
-        val choice = DensePartner.Choice(DensePartner.candidates(file, None), None, None, 3, 32, again = true)
+        val choice = DraftPlacement.Choice(DraftPlacement.candidates(file, None), None, None, 3, 32, again = true)
         assertEquals(choice.side, Side.CPU)
         choice.confirm(scallama.cpu.DenseLayout.Float32, DenseDraftCost(_ => 100, 100, 1))
       }
@@ -483,7 +483,7 @@ class DenseLifecycleSuite extends munit.FunSuite:
 
   test("forcing a routed draft onto CUDA beside a split target names the processor override") {
     modelFile(3, routedFirst = true, everywhere = true) { file =>
-      val error = intercept[IllegalArgumentException](DensePartner.candidates(file, Some(Side.CUDA)))
+      val error = intercept[IllegalArgumentException](DraftPlacement.candidates(file, Some(Side.CUDA)))
       assert(error.getMessage.contains("SCALLAMA_DENSE_DRAFT_DEVICE=cpu"), error.getMessage)
     }
   }
@@ -491,23 +491,23 @@ class DenseLifecycleSuite extends munit.FunSuite:
   for source <- Seq("uploads", "CPU timings") do test(s"clean singleton passes cannot certify disturbed $source") {
     modelFile(13, everywhere = true, assistant = true) { file =>
       var busy = source == "uploads"
-      val input = scallama.backend.TrialReading.Result((), Option.when(!busy)("CPU trial rejected"))
+      val input = scallama.backend.TrialConditions.Result((), Option.when(!busy)("CPU trial rejected"))
       var saved = Option.empty[Boolean]
       val stage = new DenseStage:
         def prefers(n: Int) = false
         def select(layer: Int): Unit = ()
         override def calibrate(): Unit = busy = false
         override def checking = true
-        override def finish(result: scallama.backend.TrialReading.Result[?], accepted: Boolean): Unit =
+        override def finish(result: scallama.backend.TrialConditions.Result[?], accepted: Boolean): Unit =
           assert(accepted)
           saved = Some(result.keep)
       val split = DensePlacement(2, CpuBackend(), Some(stage), "fixture", trials = DensePlacement.Trials(inputs = input, workCheck = Some(_ => fail("invalidated a saved boundary"))))
       val gpu = new CpuBackend():
         override private[scallama] def densePlacement(f: GgufFile) = Some(split)
-        override private[scallama] def trialReading = scallama.backend.TrialReading(other = busy)
+        override private[scallama] def trialReading = scallama.backend.TrialConditions(other = busy)
       Transformer(gpu, file, 8).calibrate(2, 32)
       assertEquals(saved, Some(false))
-      for _ <- 1 to 8 do split.singleton(())
+      for _ <- 1 to 8 do split.singleRow(())
     }
   }
 
@@ -524,7 +524,7 @@ class DenseLifecycleSuite extends munit.FunSuite:
         override private[scallama] def densePlacement(f: GgufFile) = Some(split)
         override private[scallama] def trialReading =
           clock += 15
-          scallama.backend.TrialReading(sm = Some(clock))
+          scallama.backend.TrialConditions(sm = Some(clock))
       Transformer(gpu, file, 8).calibrate(2, 32)
       assert(!cost.reliable)
     }
@@ -534,7 +534,7 @@ class DenseLifecycleSuite extends munit.FunSuite:
     test(s"disturbed draft ${if generation then "generation" else "verification"} cannot decide a saved placement") {
       modelFile(13, everywhere = true, assistant = true) { file =>
         val gpu = new CpuBackend():
-          override private[scallama] def trialReading = scallama.backend.TrialReading(other = true)
+          override private[scallama] def trialReading = scallama.backend.TrialConditions(other = true)
         val cost = DenseDraftCost(_ => 100, 100, 1)
         Using.resource(Transformer(gpu, file, 8).newSession(4)) { probe =>
           if generation then cost.measure(probe, 0) else cost.checkWidths(probe, 1)

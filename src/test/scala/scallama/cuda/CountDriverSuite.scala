@@ -24,7 +24,9 @@ class CountDriverSuite extends munit.FunSuite:
     val attend = spans.toList.flatMap(n => List(s"prepare_qkv_f32 ${4 * n}x1x1", s"attention 2x${n}x1"))
     val layer = List(norm, product, kv, kv) ++ attend ++
       List(product, "add 1x1x1", norm, product, product, "gated 1x1x1", product, "add 1x1x1")
-    val copies = List.fill(spans.size)("copy_floats 1x1x1")
+    // The sequences' last rows are copied at once where they lie side by side.
+    val ends = spans.scanLeft(-1)(_ + _).tail
+    val copies = List.fill(if ends.last - ends.head == spans.size - 1 then 1 else spans.size)("copy_floats 1x1x1")
     List.fill(5)(layer).flatten ++ copies ++ List(s"rms_norm ${spans.size}x1x1", s"matmul_f32 3x${spans.size}x1")
 
   private def launches(spans: Int*): List[String] = kernels(spans*).map("launch " + _)

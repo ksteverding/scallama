@@ -127,7 +127,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
   private inline def measured(name: String, scale: Float, m: Int, n: Int, k: Int)(inline call: => Int): Int =
     val before = if driver.profiling then driver.reportedMemory.free else 0L
     val status = driver.profiled(name) {
-      driver.aside()
+      driver.outsideGraph()
       alpha.set(JAVA_FLOAT, 0, scale)
       if refusal.isBound then refusal.get() else call
     }
@@ -145,7 +145,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
       case Some(kernel) =>
         if reported.add(status) then
           Console.err.println(s"$name returned cuBLAS status $status ($inputs, m=$m n=$n k=$k, transposeA=$transpose, count=${batch.getOrElse(1)}). Using fallback_gemm.")
-        driver.aside(gathering = true)
+        driver.outsideGraph(gathering = true)
         launch(kernel, inputs, transpose, m, n, k, scale, a, lda, b, ldb, c, ldc, batch)
 
   private def launch(kernel: Driver#Kernel, inputs: Precision, transpose: Boolean, m: Int, n: Int, k: Int, scale: Float,

@@ -5,7 +5,7 @@ import scallama.tokenizer.{ChatTemplate, Message, ResponseReader, Role, SampledT
 import scala.collection.mutable.ArrayBuffer
 
 class LogProbsServerSuite extends munit.FunSuite:
-  private def parse(body: ujson.Obj, chat: Boolean = true, supportsTools: Boolean = false, toolFormat: StrictToolFormat = StrictToolFormat.Unsupported): Either[Refusal, Parsed] =
+  private def parse(body: ujson.Obj, chat: Boolean = true, supportsTools: Boolean = false, toolFormat: StrictToolFormat = StrictToolFormat.Unsupported): Either[HttpError, Parsed] =
     RequestParser("test", supportsTools, false, false, toolFormat = toolFormat).parse(body.render().getBytes(java.nio.charset.StandardCharsets.UTF_8), chat)
 
   private def chatBody(fields: (String, ujson.Value)*): ujson.Obj =

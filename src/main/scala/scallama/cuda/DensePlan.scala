@@ -8,7 +8,7 @@ import scallama.model.DenseRequest
 private[cuda] object DensePlan:
   type Boundary = DenseBudget.Pick[DenseSize]
   final case class Selection(chosen: Boundary, context: Int, alone: Boundary,
-      contest: Option[DenseBoundary.Choice], serial: Option[Boundary])
+      boundaryChoice: Option[DenseBoundary.Choice], serial: Option[Boundary])
 
 /** The target and each proposed draft must try the same batch sizes, host formats and routes. */
 private[cuda] final class DensePlan(val arena: DeviceMemory, val kernels: Kernels, val stable: Boolean,
@@ -18,7 +18,11 @@ private[cuda] final class DensePlan(val arena: DeviceMemory, val kernels: Kernel
 
   val exact = kernels.exact
   def hosts: Seq[KvCacheType] = DenseBudget.hostFormats(format, autoKv, HeapRestart.restarted)
-  def route(request: DenseRequest): Option[Boolean] = request.overrides.effective(exact, stable)
+  def route(request: DenseRequest): Option[Boolean] =
+    if DenseRecurrent.enabled(request.config) then
+      require(!request.route.contains(true), "SCALLAMA_DENSE_BATCH=stream cannot stage recurrent layers. Use SCALLAMA_DENSE_BATCH=cpu.")
+      Some(false)
+    else request.overrides.effective(exact, stable)
   def routes(request: DenseRequest): Seq[Boolean] = route(request).fold(Seq(true, false))(Seq(_))
 
   def sizes(request: DenseRequest, host: KvCacheType, room: DenseBudget.HostRoom, device: KvCacheType = format): Seq[DenseSize] =
@@ -72,8 +76,9 @@ private[cuda] final class DensePlan(val arena: DeviceMemory, val kernels: Kernel
     yield Comparison(compare(request, host, staged, plain), staged, plain)
     val default = linked.filter(_ => request.overlap.contains(true)).getOrElse(legal.minBy(_.split))
     val chosen = comparison.fold(default)(_.selected)
-    val alone = if request.draft.isEmpty || request.hostDraft then chosen else
-      val unpaired = sizes(request.copy(draft = None), host, memory.host, aloneFormat)
+    val alone = if !request.splitPrediction && (request.draft.isEmpty || request.hostDraft) then chosen else
+      val plain = if request.splitPrediction then request.copy(predictionMode = DenseRequest.Prediction.Off) else request.unpaired
+      val unpaired = sizes(plain, host, memory.host, aloneFormat)
       DenseBudget.best(unpaired.map(s => s -> s.choose(memory.free, route(request)))).getOrElse(chosen)
     val context = request.servingContext(chosen.size.context(chosen.split, memory.free))
     Selection(chosen, context, alone, comparison.map(_.choice), serial)

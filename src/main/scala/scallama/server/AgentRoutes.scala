@@ -28,7 +28,7 @@ private[server] final class AgentRoutes(engine: Engine, ingress: HttpIngress, pa
       case Left(refusal) => refuse(ex, refusal)
       case Right(reading) =>
         engine.promptLength(reading.parsed.request) match
-          case Left(rejection) => refuse(ex, Refusal.of(rejection))
+          case Left(rejection) => refuse(ex, HttpError.of(rejection))
           case Right(tokens) => respond(ex, 200, ujson.Obj("input_tokens" -> tokens))
 
   def responses(ex: HttpExchange, body: Array[Byte]): Unit =

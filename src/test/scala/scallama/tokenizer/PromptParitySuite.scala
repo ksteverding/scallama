@@ -188,5 +188,5 @@ class PromptParitySuite extends munit.FunSuite:
     assert(prompt.endsWith("<tool_response|><|channel>thought\n"), prompt)
     val reader = encoder.reader(request)
     val pieces = reader.feed("Use the lookup result.<channel|>Switzerland.") ++ reader.finish()
-    assertEquals(pieces, Seq(Piece.Reasoning("Use the lookup result."), Piece.Content("Switzerland.")))
+    assertEquals(pieces, Seq(ResponseEvent.Reasoning("Use the lookup result."), ResponseEvent.Content("Switzerland.")))
   }

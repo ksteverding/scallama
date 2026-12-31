@@ -21,7 +21,7 @@ import scala.util.control.NonFatal
   */
 private final class Job(
     val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, rests: Seq[Int] = Nil,
-    val aloud: Option[Aloud] = None, val constrained: Option[ConstrainedSampler] = None,
+    val aloud: Option[SpeechSink] = None, val constrained: Option[ConstrainedSampler] = None,
     onTokens: Seq[TokenLogProb] => Unit = _ => (), silent: Set[Int] = Set.empty,
 ):
   private val scope = WorkScope.current
@@ -57,8 +57,9 @@ private final class Job(
     */
   val drafts  = SpeculativeGenerator.Stats()
 
-  private val entries    = mutable.ArrayBuffer.empty[TokenLogProb]
-  private val owedTokens = mutable.ArrayBuffer.empty[TokenLogProb]
+  private val entries         = mutable.ArrayBuffer.empty[TokenLogProb]
+  private val owedTokens      = mutable.ArrayBuffer.empty[TokenLogProb]
+  private val generatedTokens = mutable.ArrayBuffer.empty[Int]
 
   /** Speech, constraints and log probabilities all need the dense target scores. */
   def few: Option[Int] = if aloud.nonEmpty || constrained.exists(_.active) || request.logProbs.nonEmpty then None else sampler.few
@@ -71,9 +72,7 @@ private final class Job(
           val entry = TokenLogProb.of(tokenizer, token, logProb, top)
           memory match
             case Some(claim) =>
-              // Each byte becomes a boxed JSON number in a whole log-probability reply.
-              def rendered(text: String, bytes: Array[Byte]) = 1536L + 48L * text.length + 160L * bytes.length
-              claim.charge(entry.top.foldLeft(rendered(entry.text, entry.bytes))((n, a) => n + rendered(a.text, a.bytes)))
+              claim.charge(entry.top.foldLeft(ResponseMemory.tokenBytes(entry.text, entry.bytes))((n, a) => n + ResponseMemory.tokenBytes(a.text, a.bytes)))
             case None => ()
           entries += entry
           owedTokens += entry
@@ -81,6 +80,8 @@ private final class Job(
       case None => ()
 
   def logProbs: Seq[TokenLogProb] = entries.toSeq
+  /** The tokens of the answer, where the request asks for a lens over them. Read them once `result` is there. */
+  def answer: Seq[Int] = generatedTokens.toSeq
 
   /** Inputs the model has to evaluate before the next token can be sampled. */
   private var cursor = Job.Pending(Array.empty[Input], 0)
@@ -271,6 +272,7 @@ private final class Job(
     metrics.tokenGenerated()
     progressed()
     completionTokens += 1
+    if request.lens.nonEmpty then generatedTokens += token
     // Tokens that move a spoken answer between words and speech are not its text. Neither
     // is a marker for a picture or a recording that a model samples in the middle of a
     // sentence.
@@ -330,6 +332,7 @@ private final class Job(
       logProbs = entries.toSeq,
       stoppedBy = stoppedBy,
       stopSequence = stopSequence,
+      lens = None,
     )
     if scope.nonEmpty then terminal = Some(answer) else result.complete(Right(answer)): Unit
 

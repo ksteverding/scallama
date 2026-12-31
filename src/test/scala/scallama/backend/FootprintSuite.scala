@@ -2,6 +2,7 @@ package scallama.backend
 
 import scallama.{Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor, decoderMetadata, denseDecoder}
+import scallama.cuda.DenseBudget
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
 import scallama.model.{DeviceNeeds, ModelConfig, ModelStore, SessionCache}
 import java.lang.foreign.Arena
@@ -93,6 +94,16 @@ class FootprintSuite extends munit.FunSuite:
       val t = TensorInfo("w", IArray(4, tpe.blockElems), tpe, Arena.global().allocate(tpe.byteSize(elems), 64))
       assertEquals(Recode.storedType(tpe, DeviceNeeds.nativeFormats), tpe, clues(tpe))
       assertEquals(DeviceNeeds.onDevice(t), tpe.byteSize(elems), clues(tpe))
+  }
+
+  test("a vector is counted as floats, as every kernel reads it, and its layer is not staged as the file stores it") {
+    for tpe <- Seq(GgmlType.BF16, GgmlType.F16) do
+      val vector = TensorInfo("v", IArray(8), tpe, Arena.global().allocate(16L))
+      assertEquals((DeviceNeeds.onDevice(vector), DeviceNeeds.onDevice(vector.asRow)), (32L, 16L), clues(tpe))
+      for (stored, staged) <- Seq(GgmlType.F32 -> true, tpe -> false) do
+        val tensors = denseDecoder(8).map(t => if t.name == "blk.0.ffn_norm.weight" then t.copy(tpe = stored) else t)
+        assert(tensors.exists(_.name == "blk.0.ffn_norm.weight"))
+        MadeUpGguf.withFile(decoderMetadata("qwen3", 8, 1), tensors)(file => assertEquals(DenseBudget.stagesStored(file, 0), staged, clues(stored)))
   }
 
   test("the output norm is counted once under either tensor name") {

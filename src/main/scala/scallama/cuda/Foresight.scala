@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
-import scallama.backend.{Closing, Foreseen}
+import scallama.backend.{Closing, EarlyLaunches}
 import scallama.loop
 import scala.annotation.{nowarn, tailrec}
 import java.util.Arrays
@@ -27,7 +27,7 @@ import scala.util.control.NoStackTrace
   * slices, a sequence ended), what the device computed is not what was asked for. The
   * caller waits for the device and runs the pass again, launch by launch. The caller must
   * know that the requested pass overwrites every destination of the prediction
-  * (`Backend.foreseen`).
+  * (`Backend.launchEarly`).
   *
   * A pass must consist of launches alone, from its first launch to what it reads back at
   * the end. Anything else asked of the driver in between (an upload, a product of cuBLAS,
@@ -95,7 +95,7 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     if walk.isEmpty then body else groups.together(body)
 
   /** How many passes the device was given before the host launched them, and how many were repeated. */
-  def counts: Foreseen = Foreseen(ahead, missed)
+  def counts: EarlyLaunches = EarlyLaunches(ahead, missed)
 
   def submittingDirectly: Boolean = !walk.exists(_.ahead)
 
@@ -124,9 +124,14 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
   private def give(w: Walk, pending: Pending): Walk =
     pending.beforeAhead()
     graph.foreach(g => check("cuGraphLaunch", api.launch.invokeExact(g.exec, MemorySegment.NULL): Int))
-    val handed = w.copy(submission = Launched)
-    walk = Some(handed)
+    // The graph owns its copy already, but the caller's work cannot be interrupted
+    // for a retry. Only the pass itself can run twice.
+    walk = Handoff
     pending.meanwhile()
+    // What this work did on the device lies between the launches of the pass, as `other` has it.
+    val alone  = walk.forall(now => now.plain && (now.submission ne Missed))
+    val handed = w.copy(submission = if alone || walked.length >= foreseen.length then Launched else Missed, plain = w.plain && alone)
+    walk = Some(handed)
     handed
 
   /** Records a launch the host makes. Returns false if the launch is to be issued now, and true
@@ -199,9 +204,9 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     for w <- walk if evenFirst || walked.length > 0 || w.launched do
       if w.pending then cancel(w, plain = false)
       else
-        val early = (w.submission eq Launched) && walked.length < foreseen.length
+        val early = w.awaited && walked.length < foreseen.length
         if early then wait()
-        walk = Some(w.copy(plain = false, submission = if early then Missed else w.submission))
+        walk = Some(w.copy(plain = false, submission = if early && (w.submission eq Launched) then Missed else w.submission))
 
   /** Records that something was uploaded: `bytes` to `to`. Before a pass's first launch, uploads
     * are its input. Each upload is written down. If the uploads so far complete the input the
@@ -224,22 +229,33 @@ private[cuda] final class Foresight(api: Foresight.Api, check: (String, Int) => 
     */
   def reads(): Unit =
     for w <- walk do
-      val early = (w.submission eq Launched) && walked.length < foreseen.length
+      val early = w.awaited && walked.length < foreseen.length
       if early then wait()
-      walk = Some(w.copy(read = walked.length > 0, submission = if early then Missed else w.submission))
+      val handing = w.submission eq HandingOff
+      walk = Some(w.copy(plain = w.plain && !(early && handing), read = walked.length > 0, submission = if early && !handing then Missed else w.submission))
 
   /** Notes that what is read back next decides what the host asks for. In a pass that was
     * launched early and has been missed, the launches since then were not issued, so nothing
     * they would write exists. The launch sequence stops here (`Repeat`), and the pass runs
     * again.
     */
-  def decides(): Unit = if walk.exists(_.submission eq Missed) then
+  def decides(): Unit = if walk.exists(_.submission eq Missed) then repeat()
+
+  /** Before launch, freeing the copy cancels the prediction. After launch, a shortage
+    * must first undo the graph. The direct retry can then reclaim the copy.
+    */
+  def reclaimSnapshot(): Boolean = walk match
+    case Some(w) if w.submission eq HandingOff => false
+    case Some(w) if w.launched => repeat()
+    case _ => true
+
+  private def repeat(): Nothing =
     ahead += 1
     missed += 1
     throw Repeat()
 
   /** Whether the device was given the current pass before the host launched it. */
-  def launchedAhead: Boolean = walk.exists(_.launched)
+  def launchedEarly: Boolean = walk.exists(_.launched)
 
   /** Ends the pass. Returns false if a prediction was ready for it and the host then asked for
     * something else, or for less. Then the results are not to be used, and the pass is to be
@@ -403,7 +419,9 @@ private[cuda] object Foresight:
   private enum Submission:
     case Direct
     case Pending(beforeAhead: () => Unit, meanwhile: () => Unit)
-    case Launched, Missed
+    case HandingOff, Launched, Missed
+
+  private val Handoff = Some(Walk(Submission.HandingOff))
 
   /** A plain pass consists of launches alone after the first, all of which fit in the
     * recording. A read ends that run if another launch follows it.
@@ -413,7 +431,11 @@ private[cuda] object Foresight:
     inline def ahead: Boolean = submission ne Direct
     inline def launched: Boolean =
       val state = submission
-      (state eq Launched) || (state eq Missed)
+      (state eq Launched) || (state eq Missed) || (state eq HandingOff)
+    /** The device has the pass, and nothing has contradicted the prediction yet. */
+    inline def awaited: Boolean =
+      val state = submission
+      (state eq Launched) || (state eq HandingOff)
     inline def pending: Boolean = submission match
       case _: Pending => true
       case _ => false

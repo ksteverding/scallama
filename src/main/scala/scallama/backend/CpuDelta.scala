@@ -45,7 +45,7 @@ private[backend] object CpuDelta:
         val logit    = alpha(row * valueHeads + h).toDouble + weights.decayBias.data(h)
         val softplus = if logit > threshold then logit else Math.log1p(Math.exp(logit))
         val logDecay = softplus * weights.decayFactor.data(h)
-        val decay    = Math.exp(if decayMin < 0f then Math.clamp(logDecay, decayMin.toDouble, 0.0) else logDecay).toFloat
+        val decay    = Math.exp(if decayMin < 0f then Math.max(logDecay, decayMin.toDouble) else logDecay).toFloat
         val head     = h * valueHeadDim
         val at       = row * valueDim + head
         loop(updates) { step =>
@@ -72,4 +72,8 @@ private[backend] object CpuDelta:
         if updates > 1 then loop(valueHeadDim)(i => out(at + i) = (read(i) * scale * gain(head + i)).toFloat)
         else loop(valueHeadDim)(i => out(at + i) = (read(i) * scale * gain(i) * opened(gate(at + i))).toFloat)
       }
+      // A rejected proposal restores the matrix and the convolution at the same row.
+      if state.after.nonEmpty then for mark <- state.after if mark.rows == t + 1 do
+        maps.copyToArray(mark.state.maps(slot)): Unit
+        inputs.copyToArray(mark.state.inputs(slot)): Unit
     }

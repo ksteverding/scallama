@@ -8,7 +8,7 @@ import scala.util.{Try, Using}
 
 /** The pages of a pool scored against the queries of a pass, on the processor and, where there
   * is a card, on the device: every page of the pool has a fingerprint, the scores are the
-  * rule of `KvOut.shares` for those fingerprints, they add up until they are read and begin
+  * rule of `KvOut.pageScores` for those fingerprints, they add up until they are read and begin
   * anew when they are, and a page whose keys match the queries best scores most.
   */
 abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
@@ -124,15 +124,15 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       assertEquals(scored(1).length, 0) // the windowed layer is not scored
       for l <- Seq(0, 2) do
         val marks = (0 until 6).map(out.fingerprint(l, _))
-        val rule  = KvOut.shares(queries.slice(heads * headDim, 4 * heads * headDim), 3, heads, kvHeads, headDim, scale, marks)
-        val more  = KvOut.shares(queries.slice(4 * heads * headDim, 5 * heads * headDim), 1, heads, kvHeads, headDim, scale, marks)
+        val rule  = KvOut.pageScores(queries.slice(heads * headDim, 4 * heads * headDim), 3, heads, kvHeads, headDim, scale, marks)
+        val more  = KvOut.pageScores(queries.slice(4 * heads * headDim, 5 * heads * headDim), 1, heads, kvHeads, headDim, scale, marks)
         near(scored(l), if l == 0 then rule.lazyZip(more).map(_ + _) else rule, within)
         // Every query gives its whole share to the pages: one for each row and head.
         assertEqualsDouble(scored(l).map(_.toDouble).sum, (if l == 0 then 4 else 3) * heads, 1e-4)
       assertEquals(out.scored(), None)
       out.score(q, 2, 0, 1, heads, kvHeads, headDim, scale)
       val again = out.scored().getOrElse(fail("nothing scored"))
-      near(again(2), KvOut.shares(queries.take(heads * headDim), 1, heads, kvHeads, headDim, scale, (0 until 6).map(out.fingerprint(2, _))), within)
+      near(again(2), KvOut.pageScores(queries.take(heads * headDim), 1, heads, kvHeads, headDim, scale, (0 until 6).map(out.fingerprint(2, _))), within)
       assertEquals(again(0).length, 0)
       out.close()
     }
@@ -145,14 +145,14 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       val q = upload(backend, queries)
       for l <- 0 until 3 do out.score(q, l, 0, 2, heads, kvHeads, headDim, scale)
       val marks = (l: Int) => (0 until 6).map(out.fingerprint(l, _))
-      val rule  = (l: Int) => KvOut.shares(queries.take(2 * heads * headDim), 2, heads, kvHeads, headDim, scale, marks(l))
+      val rule  = (l: Int) => KvOut.pageScores(queries.take(2 * heads * headDim), 2, heads, kvHeads, headDim, scale, marks(l))
       near(out.scored(2).getOrElse(fail("layer 2 was scored")), rule(2), within)
       assertEquals(out.scored(2), None) // read: begun anew
       assertEquals(out.scored(1), None) // the windowed layer is not scored
       out.score(q, 2, 4, 1, heads, kvHeads, headDim, scale)
       val rest = out.scored().getOrElse(fail("layers 0 and 2 were scored"))
       near(rest(0), rule(0), within) // layer 0's sums were kept
-      near(rest(2), KvOut.shares(queries.slice(4 * heads * headDim, 5 * heads * headDim), 1, heads, kvHeads, headDim, scale, marks(2)), within)
+      near(rest(2), KvOut.pageScores(queries.slice(4 * heads * headDim, 5 * heads * headDim), 1, heads, kvHeads, headDim, scale, marks(2)), within)
       assertEquals(out.scored(0), None)
       out.close()
     }
@@ -195,8 +195,8 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
       val scored = out.scored().getOrElse(fail("nothing scored"))
       for l <- Seq(0, 2) do
         val marks  = (0 until 6).map(out.fingerprint(l, _))
-        val capped = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, marks, Some(cap))
-        val plain  = KvOut.shares(queries, rows, heads, kvHeads, headDim, scale, marks)
+        val capped = KvOut.pageScores(queries, rows, heads, kvHeads, headDim, scale, marks, Some(cap))
+        val plain  = KvOut.pageScores(queries, rows, heads, kvHeads, headDim, scale, marks)
         near(scored(l), capped, within)
         assert(capped.lazyZip(plain).map((a, b) => Math.abs(a - b)).max > 0.01, "the scores of this fixture are too small to show a cap")
       out.close()
@@ -205,7 +205,7 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
 
   test("the rule with a cap: every scaled product is bent before the softmax") {
     val marks = IndexedSeq(Array.fill(KvOut.Eighths * 2)(0f), Array.tabulate(KvOut.Eighths * 2)(i => if i == 0 then 1f else 0f))
-    val shares = KvOut.shares(Array(40f, 0f), 1, 1, 1, 2, 1f, marks, Some(3f))
+    val shares = KvOut.pageScores(Array(40f, 0f), 1, 1, 1, 2, 1f, marks, Some(3f))
     // Fifteen eighths at exp(0) and one at exp(3 tanh(40 / 3)), which is exp(3) to six places.
     val top = Math.exp(3 * Math.tanh(40.0 / 3))
     assertEqualsDouble(shares(1).toDouble, (7 + top) / (15 + top), 1e-6)
@@ -214,12 +214,12 @@ abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
   test("the rule: a query's share is a softmax over every eighth of every page") {
     val (h, kv, d) = (2, 1, 2)
     val marks = IndexedSeq(Array.fill(KvOut.Eighths * d)(0f), Array.tabulate(KvOut.Eighths * d)(i => if i == 0 then 1f else 0f))
-    val shares = KvOut.shares(Array(2f, 0f, 0f, 0f), 1, h, kv, d, 1f, marks)
+    val shares = KvOut.pageScores(Array(2f, 0f, 0f, 0f), 1, h, kv, d, 1f, marks)
     // Head 0: fifteen eighths at exp(0) and one at exp(2); head 1: all sixteen alike.
     val e2 = Math.exp(2.0)
     assertEqualsDouble(shares(0).toDouble, 8 / (15 + e2) + 0.5, 1e-6)
     assertEqualsDouble(shares(1).toDouble, (7 + e2) / (15 + e2) + 0.5, 1e-6)
-    assertEquals(KvOut.shares(Array(1f, 1f), 1, 1, 1, 2, 1f, IndexedSeq.empty).length, 0)
+    assertEquals(KvOut.pageScores(Array(1f, 1f), 1, 1, 1, 2, 1f, IndexedSeq.empty).length, 0)
   }
 
 class PoolScoringSuite extends PoolScoringTests(KvCacheType.Native):

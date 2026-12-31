@@ -1,7 +1,7 @@
 package scallama.video
 
 import scallama.{MediaLimits, WorkScope}
-import scallama.tokenizer.Stretch
+import scallama.tokenizer.Segment
 import scallama.vision.{Image, Size}
 import java.io.{ByteArrayOutputStream, File, InputStream, OutputStream}
 import java.nio.{ByteBuffer, ByteOrder}
@@ -140,7 +140,7 @@ object Ffmpeg:
   private def seconds(value: Double): String = "%.6f".formatLocal(Locale.ROOT, value)
 
   /** The options that read only `part` of the input. */
-  private def segment(part: Option[Stretch]): Seq[String] =
+  private def segment(part: Option[Segment]): Seq[String] =
     part.toSeq.flatMap(p => Seq("-ss", seconds(p.from), "-t", seconds(p.seconds)))
 
   /** Gives `use` the content of a file as a file on disk, which is what the programs read. */
@@ -188,7 +188,7 @@ object Ffmpeg:
     * frame has number 0. No more than `budget` bytes of frames are held; a video that would
     * give more is refused.
     */
-  def frames(file: Path, size: Size, scaled: Boolean, wanted: Option[Seq[Int]], perSecond: Double, part: Option[Stretch] = None, budget: Long = scallama.MediaLimits.VideoFrameBytes): Either[String, IndexedSeq[Image]] =
+  def frames(file: Path, size: Size, scaled: Boolean, wanted: Option[Seq[Int]], perSecond: Double, part: Option[Segment] = None, budget: Long = scallama.MediaLimits.VideoFrameBytes): Either[String, IndexedSeq[Image]] =
     // The filter llama.cpp resizes frames with, so that both see the same pictures.
     val scale  = s"scale=${size.width}:${size.height}:flags=bicubic+accurate_rnd+full_chroma_int:param0=0:param1=0.5"
     val filters = Option.when(wanted.isEmpty)(s"fps=${seconds(perSecond)}") ++ Option.when(scaled)(s"format=rgb24,$scale")
@@ -265,7 +265,7 @@ object Ffmpeg:
     * `rate` samples per second. With `part`, only that segment of the file is decoded. A model
     * that hears a prefix takes at most `longest` samples at the output rate.
     */
-  def sound(file: Path, rate: Int, part: Option[Stretch] = None, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Either[SoundFailure, Array[Float]] =
+  def sound(file: Path, rate: Int, part: Option[Segment] = None, budget: Long = MediaLimits.AudioSamples, longest: Option[Int] = None): Either[SoundFailure, Array[Float]] =
     ready(hasSound(file)).left.map(SoundFailure.Refused(_)).flatMap {
       case true  => soundReady(file, rate, part, budget, longest)
       case false => Left(SoundFailure.Absent)
@@ -275,7 +275,7 @@ object Ffmpeg:
     val command = Seq(program("ffprobe"), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0") ++ InputOptions
     run(command, limitFor(file), Some(file))(out => Right(String(out.readAllBytes()).trim.nonEmpty))
 
-  private def readSound[A](file: Path, rate: Int, part: Option[Stretch], longest: Option[Int] = None)(read: InputStream => Either[String, A]): Either[String, A] =
+  private def readSound[A](file: Path, rate: Int, part: Option[Segment], longest: Option[Int] = None)(read: InputStream => Either[String, A]): Either[String, A] =
     // After the input seek, timestamps are relative to the segment. Keep the silence before its
     // first audio packet and cap the resampled output at the end of the segment.
     val filter = if part.isEmpty && longest.isEmpty then Seq.empty else
@@ -289,7 +289,7 @@ object Ffmpeg:
   /** A short or absent track can fit even when a full-length track would exceed the request.
     * In that case, count the PCM of the actual seeks without keeping it.
     */
-  private[video] def checkSoundPlan(file: Path, rate: Int, parts: Seq[Stretch], budget: Long): Either[String, Unit] =
+  private[video] def checkSoundPlan(file: Path, rate: Int, parts: Seq[Segment], budget: Long): Either[String, Unit] =
     if parts.iterator.map(p => Math.ceil(p.seconds * rate) + 1).sum <= budget then Right(())
     else hasSound(file).flatMap {
       case false => Right(())
@@ -304,7 +304,7 @@ object Ffmpeg:
         }.map(_ => ())
     }
 
-  private def soundReady(file: Path, rate: Int, part: Option[Stretch], budget: Long, longest: Option[Int]): Either[SoundFailure, Array[Float]] =
+  private def soundReady(file: Path, rate: Int, part: Option[Segment], budget: Long, longest: Option[Int]): Either[SoundFailure, Array[Float]] =
     val claim = scallama.Preparation.current
     val reading = new AtomicBoolean(true)
     // The pipe reader borrows the request's allowance while the request thread waits.

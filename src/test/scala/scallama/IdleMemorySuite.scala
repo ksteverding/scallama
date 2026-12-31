@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{CpuBackend, KvLayout, KvParking, LendingWorth, Stowed}
+import scallama.backend.{CpuBackend, KvLayout, KvParking, LendingBenefit, Spilled}
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scallama.model.{Input, ParkedRows, SlidingWindowFixture, Transformer}
 import scala.collection.mutable
@@ -13,9 +13,9 @@ class IdleMemorySuite extends munit.FunSuite:
   /** Experts save 10 ns a row by any memory, and the rows of 30 positions take 50 ns each way. */
   private final class Lends(worth: Boolean = true) extends CpuBackend:
     val asked = mutable.ArrayBuffer.empty[Int]
-    override private[scallama] def lendingWorth(bytes: Long) = Option.when(worth)(LendingWorth(10.0, 50.0 / (30 * row)))
+    override private[scallama] def lendingWorth(bytes: Long) = Option.when(worth)(LendingBenefit(10.0, 50.0 / (30 * row)))
     // The host has no room for the copy.
-    override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+    override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
       asked += rows
       None
 
@@ -51,7 +51,7 @@ class IdleMemorySuite extends munit.FunSuite:
     */
   private final class Parks(room: Int) extends CpuBackend:
     var (out, in) = (Vector.empty[Int], Vector.empty[Int])
-    override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(100.0, 1000.0 / (ParkedStore.Rows * row)))
+    override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(100.0, 1000.0 / (ParkedStore.Rows * row)))
     override def kvParking(widths: Seq[Int], budget: Option[Long]): Either[String, KvParking[KvCache]] = Right(new KvParking[KvCache]:
       type Page = Int
       private var taken = 0
@@ -81,7 +81,7 @@ class IdleMemorySuite extends munit.FunSuite:
           val request = CompletionRequest(Prompt.Raw(""), scallama.sampling.SamplingParams.Greedy, 1, pastEnd = true)
           val prompt = text ++ Input.tokens(SlidingWindowFixture.tokens(more, 1))
           val job = Job(request, Encoded(prompt, Nil), _ => (), Metrics(), scallama.tokenizer.Tokenizer.fromGguf(file))
-          store.bringBack(session, Command.Generate(job), "", 0, Parking.Take.All)
+          store.bringBack(session, Command.Generate(job), "", 0, Parking.RestoreLimit.All)
         })
         session.release()
       }
@@ -158,11 +158,11 @@ class IdleMemorySuite extends munit.FunSuite:
     var away = 0
     var dropped = false
     val backend = new CpuBackend:
-      override private[scallama] def lendingWorth(bytes: Long) = Some(LendingWorth(1e9, 1e-9))
+      override private[scallama] def lendingWorth(bytes: Long) = Some(LendingBenefit(1e9, 1e-9))
       override def onKvShortage(giveBack: () => Boolean, last: Boolean): Unit = if !last then reclaim = Some(giveBack)
-      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Stowed[KvLayout, KvCache]] =
+      override private[scallama] def stowKv(cache: KvCache, rows: Int): Option[Spilled[KvLayout, KvCache]] =
         away += 1
-        Some(new Stowed[KvLayout, KvCache]:
+        Some(new Spilled[KvLayout, KvCache]:
           def bytes = 1000L
           def back(size: KvLayout) = fail("the shortage brought a cache back")
           def close() = dropped = true)
@@ -178,7 +178,7 @@ class IdleMemorySuite extends munit.FunSuite:
         // The short one ends first and leaves its rows to the host while the other goes on.
         val (short, long) = (ask(5, 1), ask(30, 12))
         val checked = CompletableFuture[Either[Rejection, Unit]]
-        val shortage = Command.Aside(() => {
+        val shortage = Command.BetweenPasses(() => {
           assertEquals((away, metrics.occupancy.slotsCreated, metrics.occupancy.stowedBytes), (1, 2, 1000L))
           assert(reclaim.get() && !dropped, "no slot was given back, or that of the sequence whose rows are on the host")
           assert(!reclaim.get(), "the last slot was given back")

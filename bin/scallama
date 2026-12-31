@@ -135,7 +135,7 @@ load_options() {
   done
   case "$command" in
     bench) slots=4 ;;
-    serve) if [[ -z "$draft" && "$assistant" == off ]]; then slots=4; fi ;;
+    serve) if [[ ( -z "$draft" || "$draft" == off ) && "$assistant" == off ]]; then slots=4; fi ;;
   esac
   [[ -n "$model" ]] || return 1
   if [[ -n "$parallel" ]]; then

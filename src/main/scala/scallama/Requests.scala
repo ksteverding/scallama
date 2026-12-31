@@ -1,6 +1,7 @@
 package scallama
 
-import scallama.backend.{KvCacheType, Measuring, Preparing}
+import scallama.backend.{KvCacheType, MeasureMode, StartProgress}
+import scallama.model.{LensAsk, LensReading}
 import scallama.sampling.{CoderToolGrammar, GemmaToolGrammar, JsonGrammar, Lfm2MoeToolGrammar, MuseToolGrammar, SamplingParams, SamplingRange}
 import scallama.tokenizer.{ChatTemplate, Message, ReasoningEffort, SampledText, ToolChoice}
 import scallama.tokenizer.templates.{Lfm2MoeTemplate, Nemotron, Qwen3Coder, Qwen3CoderXml}
@@ -133,6 +134,8 @@ final case class CompletionRequest(
       */
     @unroll logProbs: Option[Int] = None,
     @unroll oneCall: Boolean = false,
+    /** What a lens is to read once the answer is there ([[CompletionResult.lens]]). */
+    @unroll lens: Option[LensAsk] = None,
 ):
   def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty || lfmTools.nonEmpty
 
@@ -226,6 +229,8 @@ final case class CompletionResult(
     stoppedBy: Option[Int],
     /** The stop string that ended the answer, if a stop string did. */
     stopSequence: Option[String],
+    /** What the lens of the request has read. */
+    lens: Option[LensReading],
 ):
   export sampled.{text, specials}
 
@@ -235,12 +240,13 @@ object CompletionResult:
   def apply(text: String | SampledText, finish: FinishReason, promptTokens: Int, cachedTokens: Int, completionTokens: Int,
       promptMillis: Double, generationMillis: Double, queueMillis: Double = 0, firstTokenMillis: Double = 0,
       draftedTokens: Int = 0, acceptedDraftTokens: Int = 0, leftOut: Int = 0, held: Int = 0,
-      logProbs: Seq[TokenLogProb] = Nil, stoppedBy: Option[Int] = None, stopSequence: Option[String] = None): CompletionResult =
+      logProbs: Seq[TokenLogProb] = Nil, stoppedBy: Option[Int] = None, stopSequence: Option[String] = None,
+      lens: Option[LensReading] = None): CompletionResult =
     val sampled = text match
       case plain: String => SampledText(plain)
       case known: SampledText => known
     new CompletionResult(sampled, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
-      queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
+      queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence, lens)
 
   /** Replaces the sampled text with a plain string, so the new transcript has no sampled
     * controls.
@@ -251,9 +257,9 @@ object CompletionResult:
         generationMillis: Double = r.generationMillis, queueMillis: Double = r.queueMillis, firstTokenMillis: Double = r.firstTokenMillis,
         draftedTokens: Int = r.draftedTokens, acceptedDraftTokens: Int = r.acceptedDraftTokens, leftOut: Int = r.leftOut,
         held: Int = r.held, logProbs: Seq[TokenLogProb] = r.logProbs, stoppedBy: Option[Int] = r.stoppedBy,
-        stopSequence: Option[String] = r.stopSequence): CompletionResult =
+        stopSequence: Option[String] = r.stopSequence, lens: Option[LensReading] = r.lens): CompletionResult =
       CompletionResult(text, finish, promptTokens, cachedTokens, completionTokens, promptMillis, generationMillis,
-        queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence)
+        queueMillis, firstTokenMillis, draftedTokens, acceptedDraftTokens, leftOut, held, logProbs, stoppedBy, stopSequence, lens)
 
   /** The fields for a pattern match: the exported `text` first, the other fields in their order, `specials` last. */
   def unapply(r: CompletionResult) =
@@ -333,10 +339,12 @@ object Device:
   *                           conversation is reused from the cache in full; see
   *                           [[scallama.tokenizer.ChatTemplate.render]]
   * @param draftModel         a small model with the same vocabulary, used for speculative
-  *                           decoding; requires `parallel = 1`
+  *                           decoding (a model split between card and processor needs
+  *                           `parallel = 1` for it), or the DFlash2 file of a Muse Glimmer
   * @param draftLength        the most tokens proposed per round, bounded by the verifier batch
   * @param draftMinConfidence the minimum plain softmax probability of the draft's most likely
-  *                           token before it draws a proposal
+  *                           token before it draws a proposal. With several slots the
+  *                           probability is the share among the 64 likeliest tokens
   * @param assistantModel     a Gemma 4 assistant GGUF, or `auto` for a bundled decoder or a
   *                           prediction layer in the model's file
   * @param assistantMinConfidence the minimum proposal confidence for a native assistant
@@ -359,7 +367,7 @@ object Device:
   * @param preparing          receives progress of loading (kernels, weights, measurements);
   *                           silent by default
   * @param measuring          how much the backend measures at load of what it chooses by
-  *                           measuring (`backend.Measuring`); `bench` measures every way it
+  *                           measuring (`backend.MeasureMode`); `bench` measures every way it
   *                           could compute, which is slower to load
   * @param contextAsFits      have the engine choose the context in place of `contextSize`: all
   *                           the positions the model was trained for, as far as the device's
@@ -378,10 +386,10 @@ object Device:
   *                           order: the fastest first, or by its place on the bus where
   *                           `CUDA_DEVICE_ORDER=PCI_BUS_ID` is set, as `nvidia-smi` counts
   * @param assistantAsComes   use a compatible decoder packaged with the model, or the
-  *                           prediction layer of a dense Qwen3.5 file, when the layout allows
-  *                           it. Qwen4 prediction requires `assistantModel = Some("auto")` on
-  *                           one slot. An explicit `draftModel` or `assistantModel` takes
-  *                           precedence.
+  *                           prediction layer of a dense Qwen3.5 or single-slot Qwen4 when
+  *                           the layout allows it. Automatic Qwen4 prediction keeps the
+  *                           ordinary context. An explicit `draftModel` or `assistantModel`
+  *                           takes precedence.
   * @param parkedBytes        host memory for the store of parked conversations
   *                           (docs/design.md, "Parked conversations"): None lets the engine
   *                           choose from what the host has, which is how `serve` runs; 0 means
@@ -409,13 +417,13 @@ final case class EngineOptions(
     ngramTable: Option[String] = None,
     imageTokens: Int = EngineOptions.DefaultImageTokens,
     imageMinTokens: Int = 256,
-    measuring: Measuring = Measuring.AsKept,
+    measuring: MeasureMode = MeasureMode.AsKept,
     @unroll kvCacheType: KvCacheType = KvCacheType.Auto,
     @unroll prefixSharing: Option[Boolean] = None,
     @unroll assistantModel: Option[String] = None,
     @unroll assistantMinConfidence: Double = 0.0,
     @unroll stableBatching: Boolean = false,
-    @unroll preparing: Preparing = Preparing.Silent,
+    @unroll preparing: StartProgress = StartProgress.Silent,
     @unroll adapting: Boolean = true,
     @unroll contextAsFits: Boolean = false,
     @unroll gpu: Int = 0,
@@ -490,17 +498,17 @@ final case class EngineOptions(
         config.memory.nonEmpty             -> "a model with recurrent state",
         config.experts.nonEmpty            -> "a model with experts",
         draftModel.nonEmpty                -> "a draft model",
-        assistantModel.nonEmpty            -> "a decoder requested with --assistant",
+        assistantModel.nonEmpty            -> "a decoder requested with --draft",
       ).collect { case (true, what) => what }
 
   require(contextAsFits || contextSize >= 1, "a context holds one position at least")
-  require(draftModel.isEmpty || assistantModel.isEmpty, "choose either --draft or --assistant")
+  require(draftModel.isEmpty || assistantModel.isEmpty, "name either a draft model or an assistant")
   require(draftLength >= 1, "draft length must be positive")
   require(Seq(draftMinConfidence, assistantMinConfidence).forall(p => p >= 0 && p <= 1), "draft confidence must be between 0 and 1")
   require(!exact || kvCacheType != KvCacheType.Q8, "exact inference requires the native full-precision KV cache")
 
   /** What was asked for that needs the target model's keys and values in the native format,
-    * where the engine chooses the format (`KvCacheType.Auto`, `backend.KvWanted`): exact
+    * where the engine chooses the format (`KvCacheType.Auto`, `backend.KvFormatNeeds`): exact
     * inference or stable batching. `needsNativeKv` adds a draft model or an assistant that was
     * named. An assistant that the engine takes by itself does not count: it is left out where
     * the 8-bit cache is needed.

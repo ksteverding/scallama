@@ -1,14 +1,14 @@
 package scallama.cuda
 
 import scala.collection.mutable
-import scallama.backend.{Measuring, Routes}
+import scallama.backend.{MeasureMode, Routes}
 import scallama.gguf.GgmlType
 
 /** A dense trial times one matrix against a batch. Here one grouped launch reads many matrices,
   * each against only the rows routed to that expert. Time the whole group, including the
   * permutation, activation and mix.
   */
-private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, trials: Trials, kept: Option[Remembered], throttled: Boolean, wide: Boolean = false,
+private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, trials: Trials, kept: Option[MeasureStore], throttled: Boolean, wide: Boolean = false,
     halves: DevExperts => Boolean = _ => false, fewSlots: GgmlType => Boolean = _ => true):
   import ExpertBatchTrials.*
 
@@ -39,13 +39,13 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     s"expert batches 2 ${Shape.of(set).label} sample=$count throttled=$throttled" + (if wide then " i16" else "") + (if halves(set) then " f16" else "")
 
   /** @param upload brings experts to where they go and returns when they are there */
-  def calibrate(sets: Seq[DevExperts], measuring: Measuring, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit)(run: (Sample, Method) => Unit): Unit =
+  def calibrate(sets: Seq[DevExperts], measuring: MeasureMode, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit)(run: (Sample, Method) => Unit): Unit =
     for set <- sets.distinctBy(Shape.of) do
       val shape = Shape.of(set)
       val count = sampleCount(set)
       val key = keptAs(set, count)
       val saved = kept.flatMap(_(key)).flatMap(read(_, wide, halves(set), few(set)))
-      val report = measuring == Measuring.ForReport
+      val report = measuring == MeasureMode.ForReport
       val results =
         if saved.isDefined && !report then None
         else
@@ -67,7 +67,7 @@ private final class ExpertBatchTrials(driver: Driver, memory: DeviceMemory, tria
     // outputs, its gated activations and both the quantized and the FP16 operands.
     val perExpert = set.slotBytes + Loads.last * (24L * set.hidden + 32L * set.dim)
     val limit = (128L << 20).min(memory.free / 4)
-    set.count.toLong.min(trials.stretch / set.slotBytes).min(limit / perExpert).toInt
+    set.count.toLong.min(trials.trialBytes / set.slotBytes).min(limit / perExpert).toInt
 
   private def measure(set: DevExperts, count: Int, blasFrom: Int => Boolean, upload: Seq[ExpertUploads.Item] => Unit, run: (Sample, Method) => Unit): Option[Vector[Vector[Timing]]] =
     Option.when(count >= 4) {

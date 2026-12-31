@@ -70,11 +70,11 @@ class NemoChonkFlowSuite extends munit.FunSuite:
   private val strictWeather = ujson.Obj("name" -> "weather", "parameters" -> bern, "strict" -> true)
   private val offeredWeather = ujson.Arr(ujson.Obj("type" -> "function", "function" -> strictWeather))
 
-  private def messages(fields: (String, ujson.Value)*): MessagesRequest.Reading =
+  private def messages(fields: (String, ujson.Value)*): MessagesRequest.ParsedRequest =
     val body = ujson.Obj.from(Seq[(String, ujson.Value)]("messages" -> ujson.Arr(user)) ++ fields)
     MessagesRequest.parse(body.render().getBytes(UTF_8), parser, caps).ok
 
-  private def responses(fields: (String, ujson.Value)*): ResponsesRequest.Reading =
+  private def responses(fields: (String, ujson.Value)*): ResponsesRequest.ParsedRequest =
     val body = ujson.Obj.from(Seq[(String, ujson.Value)]("input" -> "Look") ++ fields)
     ResponsesRequest.parse(body.render().getBytes(UTF_8), parser, caps).ok
 
@@ -133,7 +133,7 @@ class NemoChonkFlowSuite extends munit.FunSuite:
     for error <- Seq(parser.parse(chatBody, chat = true).left.toOption,
         MessagesRequest.parse(blocks.render().getBytes(UTF_8), parser, caps).left.toOption,
         ResponsesRequest.parse(items.render().getBytes(UTF_8), parser, caps).left.toOption,
-        encoder.encode(chat("reasoning_effort" -> "xhigh").request.prompt).left.toOption.map(Refusal.of)) do
+        encoder.encode(chat("reasoning_effort" -> "xhigh").request.prompt).left.toOption.map(HttpError.of)) do
       assertEquals(error.map(_.status), Some(400))
       assert(error.exists(_.message.contains("max")), error)
 

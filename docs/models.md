@@ -22,10 +22,19 @@ order of magnitude; another host of the same card can differ.
   vocabulary splits text in a way the engine does not know, or where it is the first
   EmbeddingGemma, which calls itself Gemma 3 ([limitations](limitations.md#model-families-and-chat-formats)).
 
+The listing also flags larger variants whose architecture name matches a
+smaller supported model. Nemotron Super and Ultra project rows to a smaller
+width for the routed experts, and the loader refuses them. Mistral 5 Flash
+(422B, or 434B with the prediction block) has the architecture of NemoChonk Nano
+with other settings for its decay and its router. The engine reads them, but it
+has not run the real weights yet. The listing reads only a summary and cannot
+check individual tensor formats.
+
 A model is known by its family and its name: the Ollama store name when loaded by name
 (`qwen3:14b`; a quantization tag such as `qwen3:14b-q8_0` is the same model), otherwise what
 the file calls itself. So another quantization of a tested model counts as tested, and a
-fine-tune that kept its base's name and size counts as the base. A few files from the
+fine-tune that kept its base's name and size counts as the base. Lightning with a
+prediction layer is listed separately as untested. A few files from the
 Ollama store name nothing in their header (some gemma2:9b, gemma3:4b, gemma4, qwen3-vl, qwen3.5
 and qwen3.6 files); loaded by path, they show the untested warning.
 
@@ -52,7 +61,7 @@ kernels against exact mode, known answers, JSON, tool calls, four requests at on
 | mistral-5-nano (NemoChonk Nano Preview, 95B, 512 experts) | nemochonk | text, reasoning, tool calls (`verify.sh`), images; the MXFP4 file checked against a reference implementation | no video, no drafter; images need the projector file; about 60 tokens/s on an RTX 3090 with most experts in host memory; [NemoChonk Nano](#nemochonk-nano-preview), [figures](model-validation.md#nemochonk-nano-preview-mistral-5-nano) |
 | lfm2.5:8b | lfm2moe | text, reasoning, tool calls ([figures](model-validation.md#lfm25)) | 32 experts; a file from Hugging Face, given by its path; about 380 tokens/s on an RTX 3090; [LFM2.5](#lfm25) |
 | lfm2.5:24b | lfm2moe | text, reasoning, tool calls ([figures](model-validation.md#lfm25)) | 64 experts; a file from Hugging Face, given by its path; about 260 tokens/s on an RTX 3090; [LFM2.5](#lfm25) |
-| nemotron-3.5-lightning:30b | nemotron_h_moe | text, reasoning, tool calls (`verify.sh`) | 128 experts; a [file from Hugging Face](#nemotron-35-lightning), as the store's has a prediction layer and is refused; a 24 GB card holds it whole; about 170 tokens/s on an RTX 3090; [Nemotron 3.5 Lightning](#nemotron-35-lightning), [figures](model-validation.md#nemotron-35-lightning) |
+| nemotron-3.5-lightning:30b | nemotron_h_moe | text, reasoning, tool calls (`verify.sh`) | 128 experts. The [Q4_0 file](#nemotron-35-lightning) fits on a 24 GB card and writes about 170 tokens/s on an RTX 3090 ([figures](model-validation.md#nemotron-35-lightning)). The store file skips MTP and is untested. |
 | qwen2.5:3b | qwen2 | text; checked against a reference implementation | |
 | qwen2.5-coder:7b | qwen2 | text; checked against a reference implementation | no tool calls |
 | deepseek-r1:1.5b | qwen2 | text, reasoning (before every answer); checked against a reference implementation | |
@@ -118,10 +127,13 @@ Flint 1.1 ([Flint](#flint-11)) is supported and was run on an RTX 4090
 - **Split GGUF** (`…-00001-of-00003.gguf`): give the first part. The others are found beside
   it by their names, so keep the names and put all parts into one folder. The reader names
   missing, doubled or incomplete parts. It checks the part numbers, counts and tensor names.
+  If the writer pads every tensor to four dimensions, the reader recognizes the padding
+  across all parts, including a part that holds only expert matrices.
   Where parts give a model name or architecture, these must agree apart from case.
   A blank name or the placeholder `Source` does not count. Parts that give only
-  counts and numbers can be indistinguishable from those of another model. `scallama pull`
-  does not fetch split files ([getting a model](install-reference.md#getting-a-model)).
+  counts and numbers can be indistinguishable from those of another model.
+  [Pulling from Hugging Face](install-reference.md#getting-a-model) checks each part
+  against its SHA-256 digest and keeps all parts under one model name.
 - **Damaged files.** Loading fails if a tensor name occurs twice or its data lies outside
   the file or starts at an unaligned offset. The message names the tensor. For repeated
   metadata keys the last value counts. Other checks cover sizes that overflow, missing
@@ -151,12 +163,14 @@ Flint 1.1 ([Flint](#flint-11)) is supported and was run on an RTX 4090
 The kernels read F32, F16, BF16, Q8_0, Q4_0, Q2_0, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
 IQ4_NL, IQ4_XS, MXFP4, NVFP4 and Q2_K through Q6_K as stored. Q5_0 and Q1_0 become Q8_0 (exact).
 Q4_1 and Q5_1 become F32, with two exceptions. The Q4_1 matrices of Muse Glimmer 1.5's image
-encoder stay as stored. Expert down matrices become Q8_0 where the card cannot use them as stored,
-as those of Gemma 4 26B, which come with a factor for each expert. The card rewrites them, except
+encoder stay as stored. In gated experts, down matrices become Q8_0 where the card cannot use
+them as stored: Gemma 4 26B's Q5_1 matrices, which come with a factor for each expert, and the Q5_0
+ones of some Qwen3.8 Flash Next files. The card rewrites them, except
 for the codebook formats IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS and IQ3_S, which the processor
 rewrites. An NVFP4 matrix is
 multiplied by the scale that the file keeps beside it, one for each expert. A file with such a scale
-beside a matrix of another format is refused, except for the two that Gemma 4's experts have.
+beside a matrix of another format is refused, except for the two that Gemma 4's experts have
+and the single F32 scale of an F8_E4M3 token table.
 NVFP4 files with blocks of 40 bytes, written before the format was settled, are refused. Bonsai 2
 stores weights times signs and a Hadamard transform; the engine turns the inputs the same way.
 For Ternary Bonsai 2.5 27B choose `Ternary-Bonsai-2.5-27B-Q2_0.gguf`. The engine refuses
@@ -170,8 +184,16 @@ Each family has its own template. A model without one is recognized by the marke
 format (ChatML, DeepSeek, Mistral, Phi) and gets plain turns without tool calls; one whose format
 is not recognized still loads and continues raw text (`--raw`). Mistral instruct models are
 written as Mistral's own tokenizer library writes them, by the generation their vocabulary shows
-(v0.1/v0.2 and Mixtral; v0.3, NeMo, Small 22B; Small 24B and later). Tools need a recognized template
-and the controls for it in the vocabulary. The engine reads three forms of `[TOOL_CALLS]`.
+(V1 for v0.1/v0.2 and Mixtral 8x7B, V3 for v0.3, Mixtral 8x22B, NeMo and Small 22B,
+V7 for Large 2411, Small 24B and later). Tools need a recognized template
+and the controls for it in the vocabulary. In Mistral Large 2411 chat, each nonempty turn
+gets one leading space. When the V7 SentencePiece file leaves that space to the template,
+the engine adds it there. Raw text keeps the file's prefix setting.
+
+One conversion of Mixtral 8x22B lost the scores of its tokens and the control tokens of its chat format. Such a
+file is refused, as every prompt would be split wrongly. Other files of the model are read.
+
+The engine reads three forms of `[TOOL_CALLS]`.
 
 - [Ministral 3](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512/blob/main/chat_template.jinja)
   and [Devstral Small 2](https://huggingface.co/mistralai/Devstral-Small-2-24B-Instruct-2512/blob/main/chat_template.jinja)
@@ -210,10 +232,19 @@ off. The Scala API and command line write `medium` as `high`. See
 
 ## Nemotron 3.5 Lightning
 
-Text, reasoning and tool calls, on CUDA and on the processor ([figures](model-validation.md#nemotron-35-lightning)).
-The file has no image encoder. Tested is the 18.9 GB
-[`Q4_0` file](https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF); a 24 GB card holds it whole
+`scallama pull nemotron-3.5-lightning:30b` fetches a 25.4 GB
+[GGUF](https://ollama.com/library/nemotron-3.5-lightning:30b). The engine uses the
+first 52 blocks. The final multi-token prediction (MTP) layer
+[drafts](server-reference.md#prediction-layer) where the card has room for it and is skipped elsewhere. The file
+declares a context of 1,048,576 tokens. The [memory requirements](tuning.md#q8-kv-attention)
+differ from Q4_0. The store file has run on a 48 GB card
+([figures](server-reference.md#prediction-layer)), without the checks below. The startup message says `MTP layer not used` where the layer was skipped.
+
+The checks for text, reasoning and tool calls on CUDA and on the processor
+([figures](model-validation.md#nemotron-35-lightning)) used the 18.9 GB
+[`Q4_0` file](https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF). A 24 GB card holds it whole
 beside a context of 262,144 tokens. An RTX 3090 writes about 170 tokens/s for one request and about 400 for four together, and reads a prompt at up to 4,500 tokens/s.
+The same `nemotron_h_moe` decoder also loads larger models of the family whose routed experts run at a narrower latent width (`moe_latent_size`, such as Nemotron 3 Super 120B, 3.5 Super VL 120B text and 3 Ultra 550B); those models have not yet been run on a card with full weights.
 
 Lightning (`nemotron_h_moe`) uses the `pixtral` tokenizer. Its chat
 starts with a system turn even when empty. HTTP chat enables thinking by
@@ -232,6 +263,13 @@ projector and ends with a prediction block, which the engine leaves alone. The 5
 for the mapped file and the engine. A 24 GB card keeps only part of
 the experts; smaller cards were not tried. The engine uses the processor or brings missing weights to the card.
 With `--exact` the card computes every expert, uploading missing ones on demand.
+
+Other published files mix formats within a layer and between layers. The CUDA products read MXFP4,
+Q2_K, Q3_K, Q4_K, Q6_K and IQ1_M through IQ3_S experts as stored, and can read IQ4_NL projections.
+The loader widens BF16 vectors, routers and convolution taps to F32. These combinations still need
+checking on a card. If CUDA cannot read an expert's up matrix (for example Q5_0), the loader names
+the tensor and format before uploading weights. Use `--backend cpu` for that file. Neither backend
+reads [IQ1_S](limitations.md#nemochonk-nano-takes-no-video-no-drafter-and-no-small-cache-format).
 
 Each sequence needs about 30 MiB for its recurrent state and another copy per
 mark. The CUDA cache grows by 8 KiB per token (16 KiB with `--exact`), plus
@@ -272,7 +310,9 @@ Covers Qwen3.5, Qwen3.6, Qwen3.8 and Ornith (all `qwen35`).
 - **Prediction layer**: the files of Qwen3.8 27B and Qwen3.6 27B hold a layer that drafts for a
   request that is alone. The engine uses it by itself: 1.7 to 2.4 times the speed on an RTX 4090.
   The model checks every drafted token, so the text is that of plain steps on the same server
-  ([server reference](server-reference.md#prediction-layer)).
+  ([server reference](server-reference.md#prediction-layer)). On a split text model the
+  engine times the layer on the card before deciding whether to keep it. A packaged image
+  encoder that prevents the split is left out. An explicitly named projector must fit.
 - **Speed** (RTX A4000): 0.8B about 240 tokens/s; 9B (Q4_K_M) 57 tokens/s, prompts at
   about 2,200 tokens/s, 162 tokens/s in total for four requests.
 
@@ -321,13 +361,27 @@ tokens.
 - **Images and video**: name the model's projector with `--projector mmproj-….gguf`. Video
   is read as pairs of frames. If a large picture runs out of memory beside the expert pool,
   lower `--image-tokens`.
-- **Prediction**: `--assistant auto` loads the file's prediction layer to draft on one CUDA
-  slot ([server reference](server-reference.md#qwen4-prediction)).
+- **Prediction** on one CUDA slot is automatic when it fits at the ordinary context and
+  measured decoding gains speed. Use `--draft on` to insist on loading the layer or
+  `--draft off` to disable it ([server reference](server-reference.md#qwen4-prediction)).
 - **Tunes without the n-gram table** (13 to 22 GB, often left out): name a file or model that
   has it, `--ngram-table qwen4:35b-a3b` or `--ngram-table PATH`. Of a split Qwen4 the part
-  with the table is enough here; a split model that has its table needs no `--ngram-table`.
+  with the table is enough here unless an F8_E4M3 table has its scale in another part.
+  In that case keep the full split together. A model that has its table needs no `--ngram-table`.
   A Q4_K_M coding tune with a
   Q8_0 table answered at 182 tokens/s on an RTX 4090.
+
+Qwen3.8 Flash Next uses the same architecture with the chat template of Qwen3.8. The
+reader recognizes it by the effort instructions and the line breaks around reasoning.
+With thinking on, the command line and HTTP default to xhigh. The Scala
+`Prompt.Chat` default is medium, which leaves the system message alone.
+Low adds a shorter instruction. High and max map to xhigh. The byte-level
+tokenizer applies NFC when the file requests it. Flash Next also uses NFC
+when the file leaves out the setting, as in the publisher's tokenizer. The processor
+decodes the F8_E4M3 n-gram table of the ggml-org NVFP4 file and applies its scale,
+including when supplying rows to a card. The card rewrites the Q5_0 expert down matrices of the
+Unsloth UD-IQ4_XS and Vultr Q4_K_M files as Q8_0, with the same values and more memory.
+Only headers, synthetic weights and prompts were checked. No variant has an inference result here.
 
 `--backend cpu` runs Qwen4 exactly and slowly, for checks.
 
@@ -380,7 +434,7 @@ same tokens as a reference implementation
 - **Gemma 4**: gemma4:12b and gemma4:e2b take images, sound and video, gemma4:31b images.
   gemma4:12b writes about 168 tokens/s with its assistant on an RTX 4090 at 300 W (27 November
   2026). A Gemma 4 that ships an assistant uses it by itself on CUDA, with the native KV cache and
-  without `--exact` (`--assistant off` disables it). On gemma4:12b fast mode keeps 16-bit inputs to
+  without `--exact` (`--draft off` disables it). On gemma4:12b fast mode keeps 16-bit inputs to
   hold precision over 48 layers, so long prompts read a little slower; files with
   [some other formats](limitations.md#gemma-4-12b-trades-prompt-speed-for-precision) keep 8-bit inputs.
 - **Gemma 4 26B** (experts): text; runs on a 24 GB RTX 4090, and on a 16 GB card with its
@@ -501,6 +555,7 @@ window and then a full one, with QK norms, a gate on every attention output, san
 and no rotation on the full layers. Checked with Unsloth's UD-Q4_K_XL file, 15.7 GB
 ([figures](model-validation.md#muse-glimmer-15-30b)). On an RTX 4090 it writes about 56 tokens/s
 for one request, 195 for four and 260 for six, and reads a prompt of 9,000 tokens at about 3,150 tokens/s.
+Its package holds a [draft model](server-reference.md#muse-glimmers-draft), which the engine uses by itself where it fits.
 
 A 16 GB card holds it only just. By default four requests share it with 4,096 positions each,
 too few for a coding agent, and the first layer may run on the processor: an RTX 5080 wrote 53
@@ -523,7 +578,7 @@ do not trigger this retry. A projector named with `--projector` is required to f
 compared with those of the publisher's encoder ([figures](model-validation.md#muse-glimmer-15-30b)).
 
 It takes no video. The projector of Muse Glimmer 1.0 is of another kind and is refused by name, and
-so is the `dflash` drafter.
+so is a `dflash` draft other than that of 1.5.
 
 The model names a recipient for every message it writes: `to=self` is reasoning, `to=commentary` a
 remark beside the answer, `to=user` the answer and `to=NAME` a call in `<atem:function_calls>` XML. `<|eom|>` ends a message and

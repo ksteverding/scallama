@@ -44,8 +44,8 @@ final case class ReasonedChatMl(
 ) extends HistoryTemplate:
   override def imageMarkers: Option[Markers[String]] = images
   override def videoMarkers: Option[Markers[String]] = images.filter(_ => wrapsVideo)
-  override def sound(withImages: Boolean): Option[SoundPlace] =
-    if !hears then None else if withImages then images.map(SoundPlace.Between(_)) else Some(SoundPlace.Bare)
+  override def sound(withImages: Boolean): Option[SoundPosition] =
+    if !hears then None else if withImages then images.map(SoundPosition.Between(_)) else Some(SoundPosition.Bare)
   val stops: Seq[String] = Seq("<|im_end|>", "<|endoftext|>")
 
   override def reasonsBeforeJson: Boolean = alwaysThinks

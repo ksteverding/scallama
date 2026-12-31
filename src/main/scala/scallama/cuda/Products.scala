@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.Closing
-import scallama.backend.Measuring
+import scallama.backend.MeasureMode
 import scallama.cuda.Calibration.{Plan, Route}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
@@ -40,7 +40,7 @@ import scallama.gguf.GgmlType
   */
 private final class Products(
     driver: Driver, memory: DeviceMemory, val kernels: Kernels, blas: Option[Cublas], gemmMinBatch: Int, tiledRows: Option[Int], largerTilesFrom: Option[Int], kept: DecodedWeights,
-    only: Option[Route] = None, remembered: Option[Remembered] = None, rowWarps: Option[Int] = None, rowTiles: Option[Int] = None, throttled: Boolean = false,
+    only: Option[Route] = None, remembered: Option[MeasureStore] = None, rowWarps: Option[Int] = None, rowTiles: Option[Int] = None, throttled: Boolean = false,
     adaptive: Option[Adaptive] = None, halfRows: Option[Boolean] = None, split: Boolean = false, encoder: Boolean = false,
 ):
   import Kernels.{blocks, tileWords, LaidColumns, MaxGridY, MaxRowsPerPass, RowsPerBlock, TileRows, Warp}
@@ -134,13 +134,13 @@ private final class Products(
 
   private val adapting = adaptive.filter(_ => rowWarps.isEmpty && rowTiles.isEmpty)
   private val rows   = RowProducts(driver, kernels, rowWarps, rowTiles, throttled, adapting, halfRows, () => pass.checking)
-  def singletonReport: String = rows.singletonReport
+  def oneRowReport: String = rows.singletonReport
   def cappedPass: Boolean = rows.cappedPass
 
   private val pending = scala.collection.mutable.Set.empty[Shape]
   def complete: Boolean = rows.complete && pending.isEmpty
   private val trials = Trials(driver, kernels, remembered)
-  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.halves, kernels.fewGrouped.keySet)
+  val expertBatches = ExpertBatchTrials(driver, memory, trials, remembered, throttled, kernels.wideExperts, kernels.usesFloat16, kernels.fewGrouped.keySet)
   // One matrix of each shape for the short encoder pass trials.
   private val weightOf = scala.collection.mutable.HashMap.empty[Shape, DevWeight]
 
@@ -205,12 +205,15 @@ private final class Products(
   def multipliesAlike(w: DevWeight): Boolean =
     !w.rowOnly && !only.exists(_.usesHalfInput) && (hasLaid(w) || hasTiles(w))
 
-  /** `route` where it exists for `w` and `n` rows, else the route that takes its place. */
+  /** `route` where it exists for `w` and `n` rows, else the route that takes its place. Half
+    * precision ends at 65,504, so inputs without a bound stay out of it.
+    */
   private def usable(w: DevWeight, n: Int, route: Route): Route = route match
+    case Route.HalfTiles | Route.Float16 if w.uncapped => usable(w, n, Route.Laid)
     case Route.Laid if hasLaid(w)                => Route.Laid
     case Route.Laid | Route.Tiled if hasTiles(w) => Route.Tiled
     case Route.HalfTiles if hasHalfTiles(w, n)   => Route.HalfTiles
-    case Route.Laid | Route.Tiled | Route.HalfTiles => if batched(n).isDefined && kept.affords(w, kernels.dequant.contains(w.tpe), decoded) then Route.Float16 else Route.RowWise
+    case Route.Laid | Route.Tiled | Route.HalfTiles => if !w.uncapped && batched(n).isDefined && kept.affords(w, kernels.dequant.contains(w.tpe), decoded) then Route.Float16 else Route.RowWise
     case Route.Float16 if batched(n).isEmpty || !kept.affords(w, kernels.dequant.contains(w.tpe), decoded) => Route.RowWise
     // Float16 weights with a few rows have a kernel that reads them once (`floats`).
     case Route.Float16 if !encoder && only.isEmpty && w.tpe == GgmlType.F16 && rows.halfTiles(n, w.cols).isDefined => Route.RowWise
@@ -299,10 +302,11 @@ private final class Products(
     * formats let a pair of inputs share the weights of four outputs. Float16 weights with
     * several rows go to the tensor cores and are read once for all of them, with the rows in
     * float16 as well (`few_f16`): for eight rows a third of the time, for four half of it.
+    * Inputs without a bound stay in float32.
     */
   private def floats(x: DevPtr, n: Int, cols: Int, products: Seq[Product]): Unit =
     val shared = if pass.floatsApart then None else rows.halfTiles(n, cols)
-    val (tiles, apart) = products.partition((w, _) => w.tpe == GgmlType.F16 && shared.isDefined)
+    val (tiles, apart) = products.partition((w, _) => w.tpe == GgmlType.F16 && !w.uncapped && shared.isDefined)
     for warps <- shared if tiles.nonEmpty do halfTiles(x, n, cols, tiles, warps)
     floatRows(x, n, apart)
 
@@ -318,7 +322,7 @@ private final class Products(
 
   /** An activation can write the FP16 operand directly. */
   def preparedHalf(n: Int, w: DevWeight, out: DevPtr): Option[DevPtr => Unit] = route(w, n) match
-    case Route.RowWise if !pass.floatsApart && w.tpe == GgmlType.F16 =>
+    case Route.RowWise if !pass.floatsApart && !w.uncapped && w.tpe == GgmlType.F16 =>
       rows.halfTiles(n, w.cols).map(shared => x => multiplyHalfTile(x, n, w, out, shared))
     case selected => halfProduct(n, w, out, selected)
 
@@ -389,7 +393,7 @@ private final class Products(
       if whole.nonEmpty then rows.launches(m, input, whole, independentRows)
       floats(xSlice, m, cols, floated)
 
-  def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: Measuring, store: ExpertCache, mixtures: => ExpertFfn): Unit =
+  def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: MeasureMode, store: ExpertCache, mixtures: => ExpertFfn): Unit =
     val most = groups.flatten.map(_._2).maxOption.getOrElse(1)
     // Load the FP32 product before the expert pool takes the spare device memory.
     if store.registered then routerGemm(most).foreach(_.warmFloat())
@@ -403,12 +407,12 @@ private final class Products(
     * of them sees. A group is the set of weights a pass goes through before it reaches the
     * next (a layer's). `measuring` says whether to time every route at every size for a report.
     */
-  def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: Measuring = Measuring.AsKept): Unit =
-    val thorough = measuring == Measuring.ForReport
+  def calibrate(groups: Seq[Seq[(DevWeight, Int)]], measuring: MeasureMode = MeasureMode.AsKept): Unit =
+    val thorough = measuring == MeasureMode.ForReport
     val weights = groups.flatten
     // The weights that meet batches are the ones whose decoded form is worth keeping.
     def decodedBytes(of: Seq[(DevWeight, Int)]): Seq[(DevWeight, Long)] =
-      of.collect { case (w, rows) if !w.staged && !w.rowOnly && rows > MaxRowsPerPass && kernels.dequant.contains(w.tpe) => w -> 2L * w.rows * w.cols }
+      of.collect { case (w, rows) if !w.staged && !w.rowOnly && !w.uncapped && rows > MaxRowsPerPass && kernels.dequant.contains(w.tpe) => w -> 2L * w.rows * w.cols }
     val decodable = decodedBytes(weights)
     kept.expect(decodable.map(_(1)).sum)
     rows.calibrate(weights.map(_(0)), remembered, measuring, trials)(quantize)
@@ -467,9 +471,9 @@ private final class Products(
     // goes round holds a group. If not, every batch pays for the whole decoding.
     // A comparison of two plans checks by this line that both ran with the same measurements.
     if encoder && sys.env.contains("SCALLAMA_ENCODER_PLAN") then
-      val costs = Kept.key(measured.map((shape, m) => s"$shape ${m.written}")*)
+      val costs = FileStore.key(measured.map((shape, m) => s"$shape ${m.written}")*)
       val pinned = weights.indices.filter(i => kept.holds(weights(i)._1.ptr))
-      Console.err.println(s"encoder calibration costs=$costs pinned=${Kept.key(pinned.mkString(","))} bytes=${kept.forGood}")
+      Console.err.println(s"encoder calibration costs=$costs pinned=${FileStore.key(pinned.mkString(","))} bytes=${kept.forGood}")
     val shared = group.exists(room - kept.forGood >= _)
     if tiledRows.isEmpty then useMeasurements(measured, shared)
 
@@ -491,7 +495,7 @@ private final class Products(
     * wait differs from one time to the next, so its plan changed from start to start. The
     * float16 forms that cuBLAS multiplies are those of as many weights as a run has products.
     */
-  private def measure(same: Seq[DevWeight], rows: Int, measuring: Measuring, saved: Boolean): Calibration.Measured =
+  private def measure(same: Seq[DevWeight], rows: Int, measuring: MeasureMode, saved: Boolean): Calibration.Measured =
     driver.temporary { alloc =>
       val w       = same.head
       val most    = Calibration.Ladder.find(_ >= rows).getOrElse(Calibration.Ladder.last)
@@ -539,7 +543,7 @@ private final class Products(
       // Decoding is timed by itself: a pass finds the float16 form kept or has to make it.
       val decoding = kernels.dequant.get(w.tpe).fold(0.0)(decoder => seconds(apart)(convert(decoder.kernel, turn.next().ptr, forms.head, elems, decoder.perThread)))
       Calibration.compare(trials, queued, launching, route => trials.away(if route == Route.Float16 then formsApart else apart),
-        decoding, most, measuring == Measuring.ForReport, rowsThrough(w.tpe))
+        decoding, most, measuring == MeasureMode.ForReport, rowsThrough(w.tpe))
     }
 
   /** What the cache of decoded weights holds, for `describe`. */
@@ -550,7 +554,7 @@ private final class Products(
   /** What was measured: a line per shape and, after a thorough calibration, the timings. */
   def describe: Seq[String] =
     val family = kernels.q4Singleton match
-      case Kernels.Q4Singleton.Canonical if kernels.wideInputs => "canonical, 16-bit inputs"
+      case Kernels.Q4SingleRow.Canonical if kernels.wideInputs => "canonical, 16-bit inputs"
       case other => other.key
     val timings = measured.flatMap { (shape, result) =>
       val (fresh, decoded) = (result.plan(1, foreseen = !encoder), result.plan(0, foreseen = !encoder))

@@ -31,7 +31,7 @@ private[cuda] final class CudaRotation(driver: DeviceBlocks, arena: DeviceMemory
     DeviceRotation(arena.table(rotation.frequencies), rotation.pairing.splitPairs(headDim).getOrElse(-1), at, axes)
 
   /** Rotates the head vectors of `span` in `x` with the kernel for heads of any width. */
-  def turn(rope: Driver#Kernel, x: DevPtr, span: Span, heads: Int, headDim: Int, rotation: Rotation): Unit =
+  def rotateHeads(rope: Driver#Kernel, x: DevPtr, span: Span, heads: Int, headDim: Int, rotation: Rotation): Unit =
     val r = this(rotation, span, headDim)
     rope.launch(Kernels.blocks(span.n.toLong * heads * (headDim / 2), 256), 1, 256)(
       x.floats(span.row0.toLong * heads * headDim), r.frequencies, span.n, heads, headDim, span.pos0, r.lead, r.at, r.axes)

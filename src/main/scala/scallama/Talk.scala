@@ -12,7 +12,7 @@ import java.util.Arrays
   *
   * @param steps what it took to make the answer: tokens and frames of speech together
   */
-final case class Spoken(text: String, samples: Array[Float], rate: Int, promptTokens: Int, steps: Int, finish: FinishReason):
+final case class SpeechResult(text: String, samples: Array[Float], rate: Int, promptTokens: Int, steps: Int, finish: FinishReason):
   def seconds: Double = samples.length.toDouble / rate
 
 /** That a request is answered in speech.
@@ -22,15 +22,15 @@ final case class Spoken(text: String, samples: Array[Float], rate: Int, promptTo
   * @param onSound    is given the sound as it is made, a segment of samples at a time, on the
   *                   engine thread
   */
-private final case class Aloud(continuing: Boolean, onSound: Array[Float] => Unit)
+private final case class SpeechSink(continuing: Boolean, onSound: Array[Float] => Unit)
 
 /** A streaming exchange owns each new block. Other callers also receive the whole waveform. */
 private final class SpeechOutput(continuing: Boolean, onSound: Array[Float] => Unit):
   private val blocks = mutable.ArrayBuffer.empty[Array[Float]]
   private val memory = ResponseMemory.current
-  val aloud: Aloud = OutputHandover.current match
-    case Some(ring) => Aloud(continuing, samples => ring.offer(ResponsePart.Sound(samples)))
-    case None => Aloud(continuing, samples => {
+  val aloud: SpeechSink = OutputHandover.current match
+    case Some(ring) => SpeechSink(continuing, samples => ring.offer(ResponsePart.Sound(samples)))
+    case None => SpeechSink(continuing, samples => {
       memory.foreach(_.charge(128L + 48L * samples.length))
       blocks += samples
       Job.delivering(onSound(samples))
@@ -60,7 +60,7 @@ private object SpeechTokens:
   *
   * @param opening the last input of the prompt, which says what the answer begins as
   */
-private final class Talk(speaker: Voice, marks: SpeechTokens, opening: Input, aloud: Aloud, sampler: Sampler, seed: Option[Long]):
+private final class Talk(speaker: Voice, marks: SpeechTokens, opening: Input, aloud: SpeechSink, sampler: Sampler, seed: Option[Long]):
   import Talk.*
 
   private val voice    = speaker

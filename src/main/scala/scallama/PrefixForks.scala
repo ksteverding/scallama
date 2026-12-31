@@ -15,10 +15,9 @@ import scala.collection.mutable
   * common with a slot but no mark near the point where they part makes one for the next such
   * prompt.
   *
-  * @param idle       the slots nobody uses; a memory shortage takes memory from one of them
-  * @param beginsAnew told about a slot that loses what it held because it receives a copy
+  * @param idle the slots nobody uses; a memory shortage takes memory from one of them
   */
-private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle: mutable.Buffer[model.Session], beginsAnew: Transformer#Session => Unit) extends Prefixes[M]:
+private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle: mutable.Buffer[model.Session]) extends Prefixes[M]:
   import Job.LeastGain
 
   def borrow(target: model.Session, prompt: Array[Input], kept: Int, slots: Iterable[model.Session]): Int =
@@ -27,7 +26,7 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
   override def offers(target: model.Session, prompt: Array[Input], slots: Iterable[model.Session]): Int = best(target, prompt, slots).fold(0)(_(1))
 
   private def best(target: model.Session, prompt: Array[Input], slots: Iterable[model.Session]): Option[(model.Session, Int)] =
-    givers(target, slots).map(s => s -> Fork.gives(s, prompt, target.history.sourceKeys)).maxByOption(_(1))
+    givers(target, slots).map(s => s -> Fork.sharedPrefix(s, prompt, target.history.sourceKeys)).maxByOption(_(1))
 
   private def givers(target: model.Session, slots: Iterable[model.Session]) =
     slots.iterator.filter(s => (s ne target) && s.position > 0 && s.history.cacheSalt == target.history.cacheSalt)
@@ -43,9 +42,7 @@ private final class PrefixForks[M <: Transformer & Singleton](val model: M)(idle
     try
       def ready = Fork.keeps(source, tokens) && (kept == 0 || target.room(prompt.length - target.position))
       if !unlessShort(ready)(_ => false) then kept
-      else
-        beginsAnew(target)
-        unlessShort(Fork(model)(source, target, prompt, tokens, reserved = kept > 0))(emptied(target, _))
+      else unlessShort(Fork(model)(source, target, prompt, tokens, reserved = kept > 0))(emptied(target, _))
     finally if at >= 0 then idle.insert(at.min(idle.length), source)
 
   private def unlessShort[A](work: => A)(otherwise: Throwable => A): A =

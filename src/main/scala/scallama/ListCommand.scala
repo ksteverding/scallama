@@ -2,7 +2,7 @@ package scallama
 
 import scallama.audio.AudioInput
 import scallama.gguf.{GgufFile, GgufSummary, MetaValue}
-import scallama.model.{Architecture, DecisionKind, ModelStore, Pooling, StoredModel}
+import scallama.model.{Architecture, DecisionKind, LightningConfig, ModelStore, Pooling, StoredModel}
 import scallama.tokenizer.Tokenizer
 import scallama.vision.{ImageInput, PixtralInside, PixtralVision}
 import java.nio.file.Path
@@ -31,7 +31,8 @@ enum ModelKind(val word: String):
   */
 final case class ListedModel(model: StoredModel, kind: ModelKind, images: Boolean, audio: Boolean, support: Option[Support] = None):
   /** The kind and any image or audio input the model takes, as one string for a listing. */
-  def described: String = (Seq(kind.word) ++ Option.when(images)("images") ++ Option.when(audio)("audio")).mkString(", ")
+  def described: String =
+    (Seq(kind.word) ++ Option.when(images)("images") ++ Option.when(audio)("audio")).mkString(", ")
 
   /** Whether the model was tried, its family is run but this model was not tried, or the engine does not run it. */
   def state: String = kind match
@@ -69,6 +70,7 @@ object ListCommand:
     private val tokenizer    = own.string("tokenizer.ggml.pre").getOrElse("default")
     private val pool         = own.number(s"$architecture.pooling_type").flatMap(code => Pooling.parse(code.toInt))
     private val decision     = own.string(s"$architecture.decision.type")
+    private val prediction   = LightningConfig.hasPrediction(own)
 
     private def is(family: Architecture): Boolean = parsed.contains(family)
 
@@ -82,7 +84,7 @@ object ListCommand:
       // The engine does not load a family it has no pass for, and it does not load a
       // decision head of a kind it does not know either.
       if !parsed.exists(_.runnable) then Some(architecture)
-      else if predictsAhead then Some(s"$architecture, MTP")
+      else if invalidPrediction then Some(s"$architecture, MTP")
       else if loadsAlone && !encoderFits then Some(s"$architecture, vision")
       else if loadsAlone && fileType != "model" then Some(s"$architecture, $fileType")
       // The first EmbeddingGemma calls itself Gemma 3, and `ModelConfig` refuses it.
@@ -92,16 +94,18 @@ object ListCommand:
       else if decision.isEmpty && parsed.exists(_.textEncoder) && !pool.exists(p => p == Pooling.First || p == Pooling.Mean) then Some(architecture)
       else None
 
-    /** A prediction block. NemoChonk leaves one alone, and `LightningConfig` refuses one. */
-    private def predictsAhead: Boolean =
-      is(Architecture.NemotronHMoe) &&
-        (own.number(s"$architecture.nextn_predict_layers").exists(_ != 0) || own.tensors.exists(_.contains(".nextn.")))
+    private def invalidPrediction: Boolean =
+      val key = s"$architecture.nextn_predict_layers"
+      is(Architecture.NemotronHMoe) && !prediction &&
+        (own.values.get(key).exists(_ != MetaValue.Num(0)) || own.lists.contains(key) ||
+          own.tensors.exists(name => name.contains(".nextn.") || name.startsWith("nextn.")))
 
     /** Families that load with one kind of file next to them, or with none. */
     private def loadsAlone: Boolean = parsed.exists(_.pixtral) || is(Architecture.NemotronHMoe)
 
     private def encoderFits: Boolean =
-      (model.projector.isEmpty || projectorFits) && (!own.tensors.exists(_.startsWith("v.blk.")) || encoderInside)
+      if is(Architecture.NemotronHMoe) then model.projector.isEmpty && !own.tensors.exists(_.startsWith("v."))
+      else (model.projector.isEmpty || projectorFits) && (!own.tensors.exists(_.startsWith("v.blk.")) || encoderInside)
 
     /** Pixtral loads only with the projector of its own width. NemoChonk's files state that width. The published
       * files of Mistral 3 name another width there, and the engine compares the tensors at load.
@@ -124,10 +128,13 @@ object ListCommand:
     private def hears: Boolean = media.string("clip.audio.projector_type").exists(AudioInput.Kinds)
 
     def listed: ListedModel =
-      val what  = kind
+      val what = kind
+      val support = what match
+        case _: ModelKind.Unsupported if is(Architecture.NemotronHMoe) => Support.Unsupported(architecture)
+        case _ => Support.of(Some(model.name), own)
       // A text is all that `embed` takes.
       val takes = what == ModelKind.Text || what == ModelKind.Decision
-      ListedModel(model, what, images = takes && sees, audio = takes && hears, Some(Support.of(Some(model.name), own)))
+      ListedModel(model, what, images = takes && sees, audio = takes && hears, Some(support))
 
   /** A line of the listing. */
   private final case class Row(name: String, size: String, kind: String, state: String)

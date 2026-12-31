@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{Engine, EngineOptions, ExpertFixture, Fixtures, LoadParts, MadeUpGguf, argMax, withValue}
-import scallama.backend.{CpuBackend, Foreseen, KvCacheType, KvWanted}
+import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType, KvFormatNeeds}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, ModelStore, SessionCache, SlidingWindowFixture, SpeculativeGenerator, Transformer}
 import scallama.model.DenseRequest.{Overrides as SplitOverrides, Proposer, Route}
@@ -307,7 +307,7 @@ class DenseCudaSuite extends munit.FunSuite:
         val batch = large.fold(16)(_ => Transformer.DefaultBatch)
         def need(row: Int => Long) = DeviceNeeds(targetFile, None, config, batch, context.min(SessionCache.First), row)
         val native = need(_ * 2L)
-        val wanted = large.map(_ => KvWanted(context, 1, native, need(KvCacheType.q8RowBytes), config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet, None))
+        val wanted = large.map(_ => KvFormatNeeds(context, 1, native, need(KvCacheType.q8RowBytes), config.attention.toSeq.filter(_.borrowed.isEmpty).map(_.headDim).toSet, None))
         // This parity case needs a real proposer even on a machine where admission
         // selects plain. Default to CUDA here and honor the card command's forced side.
         val forcedDevice = large.nonEmpty && sys.env.contains("SCALLAMA_DENSE_DRAFT_DEVICE")
@@ -366,7 +366,7 @@ class DenseCudaSuite extends munit.FunSuite:
           assertEquals(actual, expected, clues(name, partner, actual.lazyZip(expected).map(_ != _).indexOf(true)))
           assertEquals(tokenizer.decode(actual), tokenizer.decode(expected))
           assertEquals(run(), actual, clues(name, "same drafted server"))
-          assertEquals(gpu.foreseenPasses, Some(Foreseen(0L, 0L)), "the CUDA proposer cannot create a serving graph on a split")
+          assertEquals(gpu.foreseenPasses, Some(EarlyLaunches(0L, 0L)), "the CUDA proposer cannot create a serving graph on a split")
           target.release()
           small.release()
         }
@@ -441,8 +441,8 @@ class DenseCudaSuite extends munit.FunSuite:
     val ref = sys.env.get("SCALLAMA_TEST_DENSE_TARGET")
     assume(ref.nonEmpty, "set SCALLAMA_TEST_DENSE_TARGET on the 24 GB card")
     val bytes = new java.util.concurrent.atomic.AtomicLong
-    val uploads = new scallama.backend.Preparing:
-      import scallama.backend.Preparing.Step
+    val uploads = new scallama.backend.StartProgress:
+      import scallama.backend.StartProgress.Step
       def started(step: Step, total: Option[Long]): Unit = ()
       def finished(step: Step): Unit = ()
       def advanced(step: Step, by: Long): Unit = if step == Step.Weights then { val _ = bytes.addAndGet(by) }

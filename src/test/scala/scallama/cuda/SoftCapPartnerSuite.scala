@@ -37,7 +37,7 @@ class SoftCapPartnerSuite extends munit.FunSuite:
   test("the step of a Gemma 2 proposer is priced on a backend with its cap"):
     withGemma2 { file =>
       assertEquals(ModelConfig.fromGguf(file).attentionSoftCap, Some(50f))
-      val nanos = DensePartner.draftStep(0, exact = false, stable = false, KvCacheType.Native, gemmMinBatch = 9)(file, 8).value
+      val nanos = DraftPlacement.draftStep(0, exact = false, stable = false, KvCacheType.Native, gemmMinBatch = 9)(file, 8).value
       assert(nanos > 0 && nanos.isFinite, clues(nanos))
     }
 
@@ -56,19 +56,19 @@ class SoftCapPartnerSuite extends munit.FunSuite:
         Using.resource(Driver()) { driver =>
           val arena = DeviceMemory(driver)
           try
-            val kernels = Kernels(driver, exact = true, kept = Kept.byDefault, arena = arena,
+            val kernels = Kernels(driver, exact = true, kept = FileStore.byDefault, arena = arena,
               workspace = Some(DenseWorkspace(arena, blas = false)))
             try
               val free = arena.admissionMemory.free
               val room = DenseBudget.hostSnapshot
-              def choose(draft: GgufFile): DensePartner.Choice =
+              def choose(draft: GgufFile): DraftPlacement.Choice =
                 val plan = DensePlan(arena, kernels, stable = false, format = KvCacheType.Native,
                   autoKv = false, deviceKey = "soft-cap admission test")
-                DensePartner(request.copy(draft = Some(draft)), plan, DenseBudget.Snapshot(free, room)).get
+                DraftPlacement(request.copy(draft = Some(draft)), plan, DenseBudget.Snapshot(free, room)).get
 
               assert(choose(target).comparingRival)
               val choice = choose(capped)
-              assertEquals(choice.side, DensePartner.Side.CPU)
+              assertEquals(choice.side, DraftPlacement.Side.CPU)
               assert(!choice.comparingRival)
             finally kernels.unload()
           finally arena.release()

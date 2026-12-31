@@ -30,41 +30,68 @@ private object SpeculativeCompletion:
         val confidence = if split then options.splitDraftConfidence else options.draftMinConfidence
         SpeculativeGenerator.bursts(session, draft, prompt, job.sampler, job.request.maxTokens, stop, width, confidence, drafts)
 
-    def retainConsumed(): Unit =
-      val consumed = prompt.length + job.completionTokens
-      if session.position > consumed then session.truncate(consumed): Unit
+    // Check cancellation before asking the iterator for another round. The generator
+    // has already drawn any bonus by the time the reader sees the first proposal.
+    def interrupted(retain: => Unit): Boolean =
+      if closing() then
+        retain
+        job.abandon(Rejection.Closed)
+        true
+      else if job.ended then
+        retain
+        true
+      else false
 
-    def end(reason: FinishReason, flush: Boolean = true, token: Option[Int] = None): Unit =
+    def end(reason: FinishReason, flush: Boolean = true, token: Option[Int] = None)(retain: => Unit): Unit =
       if !job.ended then
-        retainConsumed()
+        retain
         if flush then job.flush()
         job.finish(reason, stoppedBy = token)
 
     def full(held: Int): Unit =
-      if held < session.contextSize then job.noCapacity(held)(end(FinishReason.Context))
-      else end(FinishReason.Context)
+      def finish() = end(FinishReason.Context) {
+        val through = prompt.length + job.completionTokens
+        if session.position > through then session.truncate(through): Unit
+      }
+      if held < session.contextSize then job.noCapacity(held)(finish()) else finish()
 
-    @tailrec def deliver(tokens: Iterator[Int]): Unit =
-      if closing() then
-        retainConsumed()
-        job.abandon(Rejection.Closed)
-      else if job.ended then retainConsumed()
-      else
-        Try(Option.when(tokens.hasNext)(tokens.next())) match
-          case Failure(error: ContextOverflow) => full(error.available)
-          case Failure(other)              => throw other
-          case Success(None) =>
-            if job.completionTokens >= job.request.maxTokens then end(FinishReason.Length)
-            else full(prompt.length + job.completionTokens)
-          case Success(Some(id)) if stop(id) => end(FinishReason.Stop, token = Some(id))
-          case Success(Some(id)) =>
+    def consume(round: SpeculativeGenerator.RoundTokens): Boolean =
+      val before = prompt.length + job.completionTokens
+      def retain(taken: Int): Unit =
+        val keep = before + round.decision.stopped(taken).retained
+        if session.position > keep then session.truncate(keep): Unit
+
+      @tailrec def write(i: Int): Boolean =
+        if i == round.ids.length then true
+        else if i > 0 && interrupted(retain(i)) then false
+        else
+          val id = round.ids(i)
+          if i < round.decision.accepted then drafts.accepted += 1
+          if stop(id) then
+            end(FinishReason.Stop, token = Some(id))(retain(i + 1))
+            false
+          else
             val ends = job.accept(id)
             job.deliver()
-            if ends then end(FinishReason.Stop, flush = false) else deliver(tokens)
+            if ends then
+              end(FinishReason.Stop, flush = false)(retain(i + 1))
+              false
+            else write(i + 1)
+      write(0)
+
+    @tailrec def deliver(rounds: Iterator[SpeculativeGenerator.RoundTokens]): Unit =
+      if !interrupted(()) then
+        Try(rounds.find(_.ids.nonEmpty)) match
+          case Failure(error: ContextOverflow) => full(error.available)
+          case Failure(other) => throw other
+          case Success(None) =>
+            if job.completionTokens >= job.request.maxTokens then end(FinishReason.Length)(())
+            else full(prompt.length + job.completionTokens)
+          case Success(Some(round)) => if consume(round) then deliver(rounds)
     // Both proposers read the target prompt before handing back the iterator.
     Try(bursts) match
       case Failure(error: ContextOverflow) if error.available < session.contextSize => full(error.available)
       case Failure(other) => throw other
       case Success(rounds) =>
         job.promptDone(): Unit
-        deliver(rounds.flatMap(_.delivering(drafts)))
+        deliver(rounds)

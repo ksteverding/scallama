@@ -754,6 +754,8 @@ class LauncherTest(unittest.TestCase):
                 (("run", "tiny", "hello", "--parallel", "4"), True),
                 (("serve", "--model=tiny", "--parallel=+04"), True),
                 (("serve", "--model=tiny", "--assistant=drafter"), False),
+                (("serve", "--model=tiny", "--draft=on"), False),
+                (("serve", "--model=tiny", "--draft=off"), True),
                 (("bench", "--model=tiny"), True),
             ]:
                 with self.subTest(args=args):

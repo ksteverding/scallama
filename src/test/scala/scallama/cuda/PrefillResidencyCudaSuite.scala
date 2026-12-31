@@ -21,14 +21,14 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
       assume(library.isDefined, "needs the float16 cuBLAS route")
       Using.resource(library.get) { blas =>
         val memory = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
         try
           val format = GgmlType.MXFP4
           val (rows, cols, inputs) = (32, 256, 16)
           val weight = DevWeight(memory.alloc(format.byteSize(rows.toLong * cols)), format, rows, cols)
           val cache = DecodedWeights(memory, () => false)
           cache.expect(64L << 20)
-          val store = Remembered(Kept(None), "batch route")
+          val store = MeasureStore(FileStore(None), "batch route")
           val times = Measured(Seq(Sample(Route.RowWise, inputs, 1), Sample(Route.Float16, inputs, 0.1)), Seq(inputs -> None), decoding = 8)
           store(s"product $format $rows $cols $inputs") = times.written
           val old = s"product $format $rows $cols, $inputs rows, at work pinned=0/1 rotating=false"
@@ -52,7 +52,7 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
       assume(library.isDefined, "needs the float16 cuBLAS route")
       Using.resource(library.get) { blas =>
         val memory = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
         try
           val format = GgmlType.MXFP4
           // Decoded, the weight is larger than what the cache has for places for good beside
@@ -63,7 +63,7 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
           val ring = 64L << 20
           val cache = DecodedWeights(memory, () => true, most = ring)
           cache.expect(2 * ring)
-          val store = Remembered(Kept(None), "batch route")
+          val store = MeasureStore(FileStore(None), "batch route")
           val times = Measured(Seq(Sample(Route.RowWise, inputs, 1), Sample(Route.Float16, inputs, 0.1)), Seq(inputs -> None), decoding = 8)
           store(s"product $format $rows $cols $inputs") = times.written
           val old = s"product $format $rows $cols, $inputs rows, at work pinned=0/1 rotating=true"
@@ -92,7 +92,7 @@ class PrefillResidencyCudaSuite extends munit.FunSuite:
       assume(library.isDefined, "needs the float16 cuBLAS route")
       Using.resources(library.get, Arena.ofConfined()) { (blas, host) =>
         val memory = DeviceMemory(driver)
-        val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+        val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
         try
           val (rows, cols, inputs) = (16, 256, 64)
           val format = GgmlType.Q8_0

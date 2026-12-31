@@ -102,7 +102,7 @@ class Lfm2MoeStateSuite extends munit.FunSuite:
             source.eval(prefix): Unit
             source.mark()
             steps(source, right.take(kept))
-            assertEquals(rows.places(source, 1), Seq(prefix.length, position))
+            assertEquals(rows.markPositions(source, 1), Seq(prefix.length, position))
             try
               for i <- pages.indices do rows.out(source, i, pages(i))
               rows.out(source, position, state)

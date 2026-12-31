@@ -1,21 +1,21 @@
 package scallama.model
 
-import scallama.{dot, loop, soften, sumOf, weigh}
+import scallama.{dot, loop, softmax, sumOf, addScaled}
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import java.util.stream.IntStream
 
 /** A segment of a prompt, from `start` up to `end`. */
-final case class Stretch(start: Int, end: Int)
+final case class WordRange(start: Int, end: Int)
 
 /** A question in the prompt of a model that decides all questions together. Its kind is the
   * number the head uses for that kind (yes or no, choice, scale), and `words` is where its
   * words are.
   */
-final case class Asked(kind: Int, words: Stretch)
+final case class Asked(kind: Int, words: WordRange)
 
 /** An option of question `question` and where it is written. */
-final case class Offered(question: Int, words: Stretch)
+final case class Offered(question: Int, words: WordRange)
 
 /** The decision head of Clef: it turns the model's states over one prompt that holds every
   * question and option into one score per option. Options and questions become vectors: the
@@ -100,8 +100,8 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       val at     = i * width + h * per
       val shares = new Array[Double](nk)
       loop(nk)(j => shares(j) = dot(qs, at, ks, j * width + h * per, per) / Math.sqrt(per))
-      soften(shares)
-      loop(nk)(j => weigh(vs, j * width + h * per, shares(j), taken, at, per))
+      softmax(shares)
+      loop(nk)(j => addScaled(vs, j * width + h * per, shares(j), taken, at, per))
 
   /** A block of the head. The first `routing` blocks let the options read the prompt. The
     * rest let the questions read each other and the prompt.
@@ -153,9 +153,9 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
   private def row(rows: Array[Float], r: Int, size: Int): Array[Float] = rows.slice(r * size, (r + 1) * size)
 
   /** The mean of the rows of the tokens in `words`. Each row has `size` values. */
-  private def mean(rows: Array[Float], size: Int, words: Stretch): Array[Float] =
+  private def mean(rows: Array[Float], size: Int, words: WordRange): Array[Float] =
     val sum = new Array[Float](size)
-    for t <- words.start until words.end do weigh(rows, t * size, 1.0 / (words.end - words.start), sum, 0, size)
+    for t <- words.start until words.end do addScaled(rows, t * size, 1.0 / (words.end - words.start), sum, 0, size)
     sum
 
   /** The vector divided by its length, to make a unit vector. */
@@ -164,7 +164,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     v.map(x => (x / length).toFloat)
 
   private def validate(tokens: Array[Int], questions: Seq[Asked], options: Seq[Offered]): Unit =
-    def inPrompt(span: Stretch) = span.start >= 0 && span.start < span.end && span.end <= tokens.length
+    def inPrompt(span: WordRange) = span.start >= 0 && span.start < span.end && span.end <= tokens.length
     require(tokens.nonEmpty && tokens.forall(id => id >= 0 && id < config.vocabSize), "Clef needs a nonempty prompt of vocabulary tokens")
     require(questions.nonEmpty && questions.forall(q => q.kind >= 0 && q.kind < kindCount && inPrompt(q.words)),
       "Clef needs questions with known kinds and nonempty spans within the prompt")
@@ -217,7 +217,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       val sum = new Array[Float](dim)
       for t <- o.words.start until o.words.end do
         Dequant.row(lexicon, tokens(t), embedding)
-        weigh(embedding, 0, 1.0 / (o.words.end - o.words.start), sum, 0, dim)
+        addScaled(embedding, 0, 1.0 / (o.words.end - o.words.start), sum, 0, dim)
       sum
     }
 
@@ -241,16 +241,16 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     val summaries = questions.indices.toArray.flatMap { q =>
       val mine    = owner.indices.filter(owner(_) == q)
       val shares  = mine.map(o => dot(read, o * width, worded, q * width, width) / Math.sqrt(width)).toArray
-      soften(shares)
+      softmax(shares)
       val summary = new Array[Float](width)
-      for (o, share) <- mine.zip(shares) do weigh(read, o * width, share, summary, 0, width)
+      for (o, share) <- mine.zip(shares) do addScaled(read, o * width, share, summary, 0, width)
       summary
     }
     val summarized = summaryNorm(summaries)
     val fields0 = add(worded, summarized)
     for (q, i) <- questions.zipWithIndex do
-      weigh(global, 0, 1.0, fields0, i * width, width)
-      weigh(kinds, q.kind * width, 1.0, fields0, i * width, width)
+      addScaled(global, 0, 1.0, fields0, i * width, width)
+      addScaled(kinds, q.kind * width, 1.0, fields0, i * width, width)
     fieldNorm(blocks.drop(routing).foldLeft(fields0) { (vectors, block) =>
       val among = block.own.fold(vectors) { (norm, attention) =>
         val normed = norm(vectors)

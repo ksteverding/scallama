@@ -1,7 +1,7 @@
 package scallama.tokenizer
 
 class MistralFormatsReaderSuite extends munit.FunSuite:
-  import Piece.*
+  import ResponseEvent.*
 
   private val marker = "[TOOL_CALLS]"
   private val tools = Seq(ujson.Obj("name" -> "f"), ujson.Obj("name" -> "g"))
@@ -20,8 +20,8 @@ class MistralFormatsReaderSuite extends munit.FunSuite:
     val starts = text.indices.filter(at => text.startsWith(marker, at))
     SampledText(text, starts.map(at => SpecialToken(7, at, at + marker.length)).toVector)
 
-  private def combined(pieces: Seq[Piece]): Seq[Piece] =
-    pieces.foldLeft(Vector.empty[Piece]) { (out, piece) =>
+  private def combined(pieces: Seq[ResponseEvent]): Seq[ResponseEvent] =
+    pieces.foldLeft(Vector.empty[ResponseEvent]) { (out, piece) =>
       (out.lastOption, piece) match
         case (Some(Arguments(a)), Arguments(b)) => out.init :+ Arguments(a + b)
         case _ => out :+ piece

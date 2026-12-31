@@ -2,14 +2,14 @@ package scallama.backend
 
 import scallama.model.NemoConfig.StreamCount
 import scallama.{loop, sumOf, topIndices}
-import scallama.gguf.{Dequant, GgufFile, TensorInfo}
+import scallama.gguf.{Dequant, TensorInfo}
 import java.util.Arrays
 
 /** The parts of NemoChonk's pass that differ from the other decoders. Its index keeps one
   * token per block and needs no raw keys for a block that is not finished.
   */
 private[scallama] trait NemoOps[B, W, M]:
-  def check(file: GgufFile, headDim: Int, context: Int): Unit = ()
+  def check(headDim: Int, context: Int): Unit = ()
   def router(input: B, n: Int, weight: W, scores: B): Unit
   def prefix(span: Span, choice: BlockChoice, chosen: B): Unit
   def read(state: B, first: Int, n: Int, dim: Int, weights: W, out: B): Unit
@@ -19,13 +19,26 @@ private[scallama] trait NemoOps[B, W, M]:
   def pack(q: B, k: B, v: B, n: Int, shape: DeltaShape, mixed: B): Unit
   def register(up: TensorInfo, down: TensorInfo, bias: W, used: Int, routing: ExpertRouting): LatentExperts[B]
 
+private[scallama] object NemoOps:
+  /** The sum of the chosen shares is divided by at least this much. The published GGUF graph of
+    * Nano, which ranks by share + bias, has such a floor. The publisher's code, whose rule Flash
+    * names, has none.
+    */
+  def leastSum(space: RouterBiasSpace): Double = space match
+    case RouterBiasSpace.Score => 1.0 / 16384
+    case RouterBiasSpace.Logit => 0.0
+
 /** The two expert matrices of a layer stay with their backend from load to the last pass. */
 private[scallama] trait LatentExperts[B]:
   def apply(x: B, scores: B, rows: Int, out: B): Unit
 
-/** Experts made of an up matrix and a down matrix, with the square of a ReLU between them (Nemotron Lightning). */
+/** Experts made of an up matrix and a down matrix, with the square of a ReLU between them (Nemotron).
+  * `routing` holds the model-width rows the router reads; `x` holds the rows the experts multiply,
+  * which may be projected to a narrower latent width.
+  */
 private[scallama] trait SquaredExperts[B, W]:
-  def apply(x: B, router: W, rows: Int, out: B): Unit
+  def apply(x: B, routing: B, router: W, rows: Int, out: B): Unit
+  final def apply(x: B, router: W, rows: Int, out: B): Unit = apply(x, x, router, rows, out)
 
 private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Float], CpuBackend.Matrix, DeltaMemory]:
   import CpuBackend.{Matrix, dot}
@@ -85,7 +98,7 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
     }
 
   def register(up: TensorInfo, down: TensorInfo, bias: Matrix, used: Int, routing: ExpertRouting): LatentExperts[Row] =
-    (x, scores, rows, out) => experts(x, scores, rows, up, down, bias, used, routing, out)
+    (x, scores, rows, out) => experts(x, scores, rows, up, down, bias, used, routing, out, NemoOps.leastSum(routing.biasSpace))
 
   private def activate(a: Float): Float =
     // The tanh cap in NemoChonk's squared ReLU applies before squaring.
@@ -99,7 +112,7 @@ private[backend] final class CpuNemo(cpu: CpuBackend) extends NemoOps[Array[Floa
     * are read, and no decoded copy of a whole layer is kept.
     */
   def experts(x: Row, scores: Row, n: Int, up: TensorInfo, down: TensorInfo, bias: Matrix, used: Int, routing: ExpertRouting, out: Row,
-      minimum: Double = 1.0 / 16384, activate: Float => Float = this.activate): Unit =
+      minimum: Double, activate: Float => Float = this.activate): Unit =
     val count = up.shape(0)
     val (width, hidden) = (up.cols, down.cols)
     val routes = Routing.select(scores, n, count, used, routing, Some(IArray.unsafeFromArray(bias.data)), minimum)

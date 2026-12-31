@@ -68,7 +68,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
     * these are the rows from `first` on. The caches and memories are those of the rows'
     * sequences. After the last call, `x` holds what the output reads.
     */
-  def visit(l: Int, x: Buf, n: Int, first: Option[Int], caches: Seq[(backend.KvCache, Span)], memories: Seq[(backend.Memory, Span)]): Unit =
+  def runLayer(l: Int, x: Buf, n: Int, first: Option[Int], caches: Seq[(backend.KvCache, Span)], memories: Seq[(backend.Memory, Span)]): Unit =
     step(l, x, n, first, caches, memories)((), ())
 
   /** The single-token pass for developers reads the last experts' residual before the output mixes it. */

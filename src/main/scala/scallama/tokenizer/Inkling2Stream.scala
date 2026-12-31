@@ -42,19 +42,19 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
     case InvokeJson | InvokeText if tools.nonEmpty && name.nonEmpty => Body.Call(name, json = kind == InvokeJson)
     case _        => Body.Ignore
 
-  private def endMessage(complete: Boolean): Seq[Piece] = state match
+  private def endMessage(complete: Boolean): Seq[ResponseEvent] = state match
     case State.In(Body.Call(name, json)) =>
-      if !complete then Seq(Piece.CallEnd(false))
+      if !complete then Seq(ResponseEvent.CallEnd(false))
       else
         Option.when(json)(held.result()).flatMap(Inkling2Tools.read(_, name)) match
           // The model closed the call, but it is not in the format: the client sees it as written.
-          case None       => Seq(Piece.CallStart(name), Piece.Arguments(held.result()), Piece.CallEnd(false))
-          case Some(call) => Seq(Piece.Calls(Seq(call)))
+          case None       => Seq(ResponseEvent.CallStart(name), ResponseEvent.Arguments(held.result()), ResponseEvent.CallEnd(false))
+          case Some(call) => Seq(ResponseEvent.Calls(Seq(call)))
     case _ => Nil
 
-  protected def ordinary(text: String): Seq[Piece] = state match
-    case State.In(Body.Reasoning) => Seq(Piece.Reasoning(text))
-    case State.In(Body.Answer)    => Seq(Piece.Content(text))
+  protected def ordinary(text: String): Seq[ResponseEvent] = state match
+    case State.In(Body.Reasoning) => Seq(ResponseEvent.Reasoning(text))
+    case State.In(Body.Answer)    => Seq(ResponseEvent.Content(text))
     case State.In(Body.Call(_, _)) | State.Header =>
       held ++= text
       Nil
@@ -66,10 +66,10 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
         val words = held.result()
         held.clear()
         state = State.In(Body.Answer)
-        Seq(Piece.Content(words))
+        Seq(ResponseEvent.Content(words))
     case State.In(Body.Ignore) | State.Finished => Nil
 
-  protected def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[ResponseEvent] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (EndMessage | EndTurn)) =>
@@ -98,8 +98,8 @@ private[tokenizer] final class Inkling2Stream(tools: Seq[ujson.Value], controls:
         case State.Header => Nil
         case _            => ordinary(text)
 
-  def finish(stop: Option[Int]): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
+  def finish(stop: Option[Int]): Seq[ResponseEvent] =
+    val pieces = Vector.newBuilder[ResponseEvent]
     fragments.flush(text => { pieces ++= ordinary(text); () })
     // The token that ends the turn is the vocabulary's end token. A call that it stopped is
     // complete if it reads.

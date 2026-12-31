@@ -35,7 +35,10 @@ object DraftHint:
       found <- models
         .filter(model => model.weights != target && Try(Files.size(model.weights)).toOption.exists(draftSize => withinShare(draftSize, own.bytes)))
         .sortBy(model => Files.size(model.weights) -> model.name)
-        .find(model => ListCommand.described(model).kind == ModelKind.Text && Try(GgufFile.summary(model.weights)).toOption.exists(vocabulary(_) == vocabulary(own)))
+        .find(model => ListCommand.described(model).kind == ModelKind.Text && Try(GgufFile.summary(model.weights)).toOption.exists { draft =>
+          // The size above is that of the first part where the model is split.
+          withinShare(draft.bytes, own.bytes) && vocabulary(draft) == vocabulary(own)
+        })
     yield found.name
 
   /** Whether a draft model whose file is `draftBytes` is small enough a share of the

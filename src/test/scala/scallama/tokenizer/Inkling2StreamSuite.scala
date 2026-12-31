@@ -21,16 +21,16 @@ class Inkling2StreamSuite extends munit.FunSuite:
   private def sampled(text: String, skipAt: Int = -1): SampledText =
     SampledText(text, marker.findAllMatchIn(text).filter(_.start != skipAt).map(m => SpecialToken(ids(m.matched), m.start, m.end)).toVector)
 
-  private def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[Piece] =
+  private def feed(reader: ResponseReader, input: SampledText, width: Int): Seq[ResponseEvent] =
     (0 until input.text.length by width).flatMap(at => reader.feed(input.slice(at, (at + width).min(input.text.length))))
 
-  private def read(wire: SampledText, width: Int = 4, offered: Seq[ujson.Value] = tools): Seq[Piece] =
+  private def read(wire: SampledText, width: Int = 4, offered: Seq[ujson.Value] = tools): Seq[ResponseEvent] =
     val reader = ResponseReader(template, thinking = true, offered, controls = controls)
     feed(reader, wire, width) ++ reader.finish()
 
-  private def reasoning(pieces: Seq[Piece]) = pieces.collect { case Piece.Reasoning(text) => text }.mkString
-  private def answer(pieces: Seq[Piece]) = pieces.collect { case Piece.Content(text) => text }.mkString
-  private def calls(pieces: Seq[Piece]) = pieces.collect { case Piece.Calls(found) => found }.flatten
+  private def reasoning(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Reasoning(text) => text }.mkString
+  private def answer(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Content(text) => text }.mkString
+  private def calls(pieces: Seq[ResponseEvent]) = pieces.collect { case ResponseEvent.Calls(found) => found }.flatten
   private val weather = s"""${Model}get_weather$InvokeJson{"name":"get_weather","args":{"city":"Paris","days":3}}$EndMessage"""
 
   test("messages of reasoning and of an answer are read at every chunk width") {
@@ -54,8 +54,8 @@ class Inkling2StreamSuite extends munit.FunSuite:
     assertEquals(calls(one("""{"name":"other"}""")), Seq(ToolCall("other", ujson.Obj())))
     // What is not in the format the client sees as it was written.
     for body <- Seq("""{"name":"other","args":[1]}""", """{"name":"other","args":{"flag":""", "flag is true") do
-      assertEquals(one(body), Seq(Piece.CallStart("other"), Piece.Arguments(body), Piece.CallEnd(false)), clues(body))
-    assertEquals(read(sampled(s"${Model}other${InvokeText}flag is true$EndMessage$EndTurn")), Seq(Piece.CallStart("other"), Piece.Arguments("flag is true"), Piece.CallEnd(false)))
+      assertEquals(one(body), Seq(ResponseEvent.CallStart("other"), ResponseEvent.Arguments(body), ResponseEvent.CallEnd(false)), clues(body))
+    assertEquals(read(sampled(s"${Model}other${InvokeText}flag is true$EndMessage$EndTurn")), Seq(ResponseEvent.CallStart("other"), ResponseEvent.Arguments("flag is true"), ResponseEvent.CallEnd(false)))
   }
 
   test("the token that ended the turn completes a call that reads, and a call that was cut off is none") {
@@ -64,7 +64,7 @@ class Inkling2StreamSuite extends munit.FunSuite:
       val reader = ResponseReader(template, thinking = true, tools, controls = controls)
       feed(reader, sampled(body), 5) ++ reader.finish(reason, by)
     assertEquals(calls(ended(FinishReason.Stop, Some(ids(EndTurn)))), Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 3))))
-    assertEquals(ended(FinishReason.Length, None), Seq(Piece.CallEnd(false)))
+    assertEquals(ended(FinishReason.Length, None), Seq(ResponseEvent.CallEnd(false)))
   }
 
   test("a mark that is spelled as ordinary text stays text of its message") {
@@ -85,7 +85,7 @@ class Inkling2StreamSuite extends munit.FunSuite:
 
   test("without tools a call is nothing, the reader of one call ends with it, and nothing is read behind the turn's end") {
     val alone = read(sampled(s"$weather$Model${Text}done$EndMessage$EndTurn"), offered = Nil)
-    assertEquals(alone.filter { case Piece.Content(_) => false; case _ => true }, Nil)
+    assertEquals(alone.filter { case ResponseEvent.Content(_) => false; case _ => true }, Nil)
     assertEquals(answer(alone), "done")
     val single = ResponseReader(template, thinking = true, tools, controls = controls).single
     val pieces = feed(single, sampled(s"$weather$Model${Text}more$EndMessage$EndTurn"), 7) ++ single.finish()

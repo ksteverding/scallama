@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.MadeUpGguf.{Meta, Tensor, meta, withFile}
 import scallama.backend.{ExpertGating, ExpertRouting, MemorySize}
-import scallama.gguf.GgmlType.{F16, F32, Q4_0, Q8_0}
+import scallama.gguf.GgmlType.{F16, F32, Q4_0, Q4_K, Q8_0}
 
 class LightningLoaderSuite extends munit.FunSuite:
   import LightningBlock.*
@@ -99,13 +99,15 @@ class LightningLoaderSuite extends munit.FunSuite:
 
   test("contradictory or unsupported model parameters are named") {
     for (field, value) <- Seq(
-      "nextn_predict_layers" -> Meta.Num(1), "moe_latent_size" -> Meta.Num(16), "attention.causal" -> Meta.Bool(false),
+      "nextn_predict_layers" -> Meta.Num(1), "moe_latent_size" -> Meta.Num(0), "attention.causal" -> Meta.Bool(false),
       "attention.value_length" -> Meta.Num(6), "attention.sliding_window" -> Meta.Num(8),
       "attention.layer_norm_rms_epsilon" -> Meta.Real(Math.nextUp(1e-5f)), "attention.layer_norm_epsilon" -> Meta.Real(0f),
       "ssm.time_step_rank" -> Meta.Num(3), "ssm.group_count" -> Meta.Num(5), "ssm.conv_kernel" -> Meta.Num(3),
       "expert_group_count" -> Meta.Num(2), "expert_group_used_count" -> Meta.Num(2), "expert_shared_count" -> Meta.Num(2),
-      "expert_used_count" -> Meta.Num(5), "expert_gating_func" -> Meta.Num(1),
-      "expert_weights_norm" -> Meta.Bool(false), "expert_weights_scale" -> Meta.Real64(Math.nextUp(2.5)),
+      "expert_count" -> Meta.Num(1025), "expert_used_count" -> Meta.Num(33), "expert_used_count" -> Meta.Num(9),
+      "expert_gating_func" -> Meta.Num(1),
+      "expert_weights_norm" -> Meta.Bool(false), "expert_weights_scale" -> Meta.Real(0f),
+      "expert_weights_scale" -> Meta.Real(-2.5f), "expert_weights_scale" -> Meta.Real(Float.NaN),
       "expert_weights_floor" -> Meta.Real(0f), "vocab_size" -> Meta.Num(63),
     ) do refuses(field, metadata.updated(prefix + field, value))
   }
@@ -116,11 +118,44 @@ class LightningLoaderSuite extends munit.FunSuite:
     }
   }
 
-  test("every required tensor must have the complete shape and storage type") {
+  test("every required tensor must have the complete shape and valid storage type") {
+    val floatOnly = Set("output_norm.weight", "attn_norm.weight", "ssm_conv1d.weight", "ssm_conv1d.bias",
+      "ssm_dt.bias", "ssm_a", "ssm_d", "ssm_norm.weight", "ffn_gate_inp.weight", "exp_probs_b.bias")
     for (t, i) <- tensors.zipWithIndex do
       refuses(t.name, directory = tensors.patch(i, Nil, 1))
       refuses(t.name, directory = tensors.updated(i, t.copy(dims = 1 +: t.dims)))
-      refuses(t.name, directory = tensors.updated(i, t.copy(tpe = F16)))
+      if floatOnly.exists(t.name.endsWith) then
+        refuses(t.name, directory = tensors.updated(i, t.copy(tpe = F16)))
+      else
+        withFile(metadata.toSeq, tensors.updated(i, t.copy(tpe = F16)))(file => assertEquals(ModelConfig.fromGguf(file).layers, 7))
+        val error = intercept[RuntimeException](withFile(metadata.toSeq, tensors.updated(i, t.copy(tpe = Q4_K)))(ModelConfig.fromGguf))
+        assert(error.getMessage.contains(t.name), error.getMessage)
+  }
+
+  test("latent experts require both projections and expert matrices at the latent width") {
+    val latent = 12
+    val fields = metadata ++ Map(prefix + "moe_latent_size" -> Meta.Num(latent),
+      prefix + "expert_used_count" -> Meta.Num(4), prefix + "expert_weights_scale" -> Meta.Real(5f))
+    val base = tensors.map { t =>
+      if t.name.endsWith(".ffn_up_exps.weight") then t.copy(dims = Seq(8, 16, latent))
+      else if t.name.endsWith(".ffn_down_exps.weight") then t.copy(dims = Seq(8, latent, 16))
+      else t
+    }
+    val projections = Seq(1, 3, 6).flatMap(l => Seq(
+      Tensor(s"blk.$l.ffn_latent_down.weight", Seq(latent, 24)),
+      Tensor(s"blk.$l.ffn_latent_up.weight", Seq(24, latent)),
+    ))
+    val full = base ++ projections
+    withFile(fields.toSeq, full) { file =>
+      val c = ModelConfig.fromGguf(file)
+      assertEquals(c.lightning.get.latent, Some(latent))
+      assertEquals(c.experts, Some(ExpertShape(8, 4, 16)))
+      assertEquals(c.expertRouting, ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 5f))
+    }
+    refuses("blk.1.ffn_latent_down.weight", fields, full.filterNot(_.name == "blk.1.ffn_latent_down.weight"))
+    refuses("blk.1.ffn_latent_up.weight", fields, full.filterNot(_.name == "blk.1.ffn_latent_up.weight"))
+    refuses("blk.1.ffn_latent_down.weight", metadata, tensors :+ Tensor("blk.1.ffn_latent_down.weight", Seq(latent, 24)))
+    refuses("blk.1.ffn_up_exps.weight", fields, tensors ++ projections)
   }
 
   test("an added gate, bias, predictor or alternate suffix is rejected by name") {

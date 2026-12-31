@@ -95,7 +95,7 @@ private[scallama] object Preparation:
   def forNote[A](work: => A): A =
     current.fold(work)(p => noteStart.withValue(p.available)(work))
   /** Runs one look at a video, where `visits` looks, this one included, are still to come in this request. */
-  def visiting[A](visits: Int)(work: => A): A =
+  def sharingPixels[A](visits: Int)(work: => A): A =
     current.fold(work)(p => visit.withValue((p.pixels, p.pixels / visits.max(1)))(work))
   def during[A](limits: ServingLimits, upload: Long, reserve: Long => Boolean = _ => true)(work: => A): A =
     scope.withValue(Preparation(limits, upload, reserve))(work)

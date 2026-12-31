@@ -21,14 +21,14 @@ private[scallama] object EmbeddingEndpoint:
         ujson.Str(java.util.Base64.getEncoder.encodeToString(buffer.array()))
 
   def reserve(reservation: ServingBudget#Reservation, items: Int, width: Int, encoding: Encoding,
-      nameLength: Int, nativeWidth: Int): Either[Refusal, Unit] =
+      nameLength: Int, nativeWidth: Int): Either[HttpError, Unit] =
     // This estimate includes boxed JSON numbers, native vectors, the render buffer and the UTF-8 copy.
     val row = 1024L + 4L * nativeWidth + encoding.bytesPerValue * width
     val envelope = ResponseMemory.envelopeBytes(nameLength)
     val bytes = if items > (Long.MaxValue - envelope) / row then Long.MaxValue else envelope + items * row
     reservation.reserve(bytes) { room =>
       val fit = ((room - envelope).max(0L) / row).min(EmbeddingLimits.Items)
-      Refusal(413, "response_too_large",
+      HttpError(413, "response_too_large",
         s"embedding response exceeds the available host budget of $room bytes (at most $fit inputs fit at width $width)")
     }
 
@@ -36,7 +36,7 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
   case OpenAI extends EmbeddingEndpoint("/v1/embeddings")
   case Ollama extends EmbeddingEndpoint("/api/embed")
 
-  private def invalid(message: String) = Left(Refusal.invalid(message))
+  private def invalid(message: String) = Left(HttpError.invalid(message))
   private def integer(v: ujson.Value): Option[Int] = v.numOpt.filter(_.isValidInt).map(_.toInt)
 
   import EmbeddingEndpoint.Encoding
@@ -48,11 +48,11 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
         nativeWidth = engine.config.projected.getOrElse(engine.config.dim))
 
     def texts(items: Seq[String]): Result[Seq[Embedding]] = reserve(items.size).flatMap { _ =>
-      EmbeddingRequests.text(engine, items, truncate, gone, EmbeddingLimits.Tokens).left.map(Refusal.of)
+      EmbeddingRequests.text(engine, items, truncate, gone, EmbeddingLimits.Tokens).left.map(HttpError.of)
     }
 
     def ids(batch: Seq[ujson.Arr]): Result[Seq[Embedding]] = reserve(batch.size).flatMap { _ =>
-      EmbeddingRequests.raw(engine, batch, gone, EmbeddingLimits.Tokens)(readRow).left.map(Refusal.of)
+      EmbeddingRequests.raw(engine, batch, gone, EmbeddingLimits.Tokens)(readRow).left.map(HttpError.of)
     }
 
     private def readRow(row: ujson.Arr): Either[Rejection, Array[Int]] =
@@ -87,16 +87,16 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
       case _ if this == OpenAI => invalid("'input' must be text, token IDs, a list of texts or a list of token-ID arrays")
       case _ => invalid("'input' must be a text or a list of texts")
 
-  def answer(primary: Engine, bytes: Array[Byte], encoder: Option[Engine] = None, gone: () => Boolean = () => false): Either[Refusal, ujson.Value] =
+  def answer(primary: Engine, bytes: Array[Byte], encoder: Option[Engine] = None, gone: () => Boolean = () => false): Either[HttpError, ujson.Value] =
     new ServingBudget().during(answer(primary, bytes, encoder, gone, _))
 
   def answer(primary: Engine, bytes: Array[Byte], encoder: Option[Engine], gone: () => Boolean,
-      reservation: ServingBudget#Reservation): Either[Refusal, ujson.Value] =
+      reservation: ServingBudget#Reservation): Either[HttpError, ujson.Value] =
     val begin = System.nanoTime()
     for
-      body <- EncoderTiming("http-parse", 1)(RequestParser.document(bytes).flatMap(_.objOpt.toRight(Refusal.invalid("expected a JSON object"))))
+      body <- EncoderTiming("http-parse", 1)(RequestParser.document(bytes).flatMap(_.objOpt.toRight(HttpError.invalid("expected a JSON object"))))
       name <- body.get("model") match
-        case Some(value) => value.strOpt.map(Some(_)).toRight(Refusal.invalid("'model' must be a string"))
+        case Some(value) => value.strOpt.map(Some(_)).toRight(HttpError.invalid("'model' must be a string"))
         case None if this == Ollama => invalid("'model' must name the loaded model")
         case None => Right(None)
       engine <- name match
@@ -104,14 +104,14 @@ private[scallama] enum EmbeddingEndpoint(val path: String):
         case Some(id) =>
           val key = id.stripSuffix(":latest")
           if primary.embeddingModelName == key then Right(primary)
-          else encoder.filter(_.embeddingModelName == key).toRight(Refusal(404, "model_not_found", s"model '$id' is not loaded"))
+          else encoder.filter(_.embeddingModelName == key).toRight(HttpError(404, "model_not_found", s"model '$id' is not loaded"))
       truncate <- if this == OpenAI then Right(false) else body.get("truncate") match
         case None => Right(true)
-        case Some(v) => v.boolOpt.toRight(Refusal.invalid("'truncate' must be a boolean"))
+        case Some(v) => v.boolOpt.toRight(HttpError.invalid("'truncate' must be a boolean"))
       wanted <- body.get("dimensions") match
         case None => Right(None)
-        case Some(v) => integer(v).map(Some(_)).toRight(Refusal.invalid("'dimensions' must be a positive integer"))
-      width <- engine.embeddingDimensions.select(wanted).left.map(Refusal.invalid)
+        case Some(v) => integer(v).map(Some(_)).toRight(HttpError.invalid("'dimensions' must be a positive integer"))
+      width <- engine.embeddingDimensions.select(wanted).left.map(HttpError.invalid)
       encoding <- if this == Ollama then Right(Encoding.FloatArray) else body.get("encoding_format") match
         case None | Some(ujson.Str("float")) => Right(Encoding.FloatArray)
         case Some(ujson.Str("base64"))       => Right(Encoding.Base64)

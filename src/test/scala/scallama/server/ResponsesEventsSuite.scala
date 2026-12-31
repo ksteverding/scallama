@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt}
-import scallama.tokenizer.{ChatTemplate, Message, Piece, ResponseReader, Role, SampledText, ToolCall}
+import scallama.tokenizer.{ChatTemplate, Message, ResponseEvent, ResponseReader, Role, SampledText, ToolCall}
 import scala.collection.mutable.ArrayBuffer
 
 class ResponsesEventsSuite extends munit.FunSuite:
@@ -24,8 +24,8 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Content("Hel"), ev)
-    w.piece(Piece.Content("lo"), ev)
+    w.piece(ResponseEvent.Content("Hel"), ev)
+    w.piece(ResponseEvent.Content("lo"), ev)
     w.finish(result("Hello", completion = 2), "stop", includeUsage = true, ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.content_part.added",
@@ -59,8 +59,8 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Reasoning("why"), ev)
-    w.piece(Piece.Content("answer"), ev)
+    w.piece(ResponseEvent.Reasoning("why"), ev)
+    w.piece(ResponseEvent.Content("answer"), ev)
     w.finish(result("whyanswer"), "stop", includeUsage = true, ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.reasoning_text.delta", "response.reasoning_text.done", "response.output_item.done",
@@ -78,8 +78,8 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Commentary("checking"), ev)
-    w.piece(Piece.Content("done"), ev)
+    w.piece(ResponseEvent.Commentary("checking"), ev)
+    w.piece(ResponseEvent.Content("done"), ev)
     w.finish(result("checkingdone"), "stop", includeUsage = true, ev)
     val doneItems = ev.events.filter(_.name == "response.output_item.done").map(_.data("item")).toSeq
     assertEquals(doneItems.map(_.obj.get("phase").flatMap(_.strOpt)), Seq(Some("commentary"), None))
@@ -91,10 +91,10 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer(Map("lookup" -> ResponsesTools.Tool.Function("lookup", None)))
     w.start(ev)
-    w.piece(Piece.CallStart("lookup"), ev)
-    w.piece(Piece.Arguments("""{"q":"""), ev)
-    w.piece(Piece.Arguments("""1}"""), ev)
-    w.piece(Piece.CallEnd(true), ev)
+    w.piece(ResponseEvent.CallStart("lookup"), ev)
+    w.piece(ResponseEvent.Arguments("""{"q":"""), ev)
+    w.piece(ResponseEvent.Arguments("""1}"""), ev)
+    w.piece(ResponseEvent.CallEnd(true), ev)
     w.finish(result(""), "tool_calls", includeUsage = true, ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.delta",
@@ -117,12 +117,12 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer(table)
     w.start(ev)
-    w.piece(Piece.CallStart("apply_patch"), ev)
-    w.piece(Piece.Arguments("""{"input":"*** Begin Patch"}"""), ev)
-    w.piece(Piece.CallEnd(true), ev)
-    w.piece(Piece.CallStart("mcp__goals__get_goal"), ev)
-    w.piece(Piece.Arguments("{}"), ev)
-    w.piece(Piece.CallEnd(true), ev)
+    w.piece(ResponseEvent.CallStart("apply_patch"), ev)
+    w.piece(ResponseEvent.Arguments("""{"input":"*** Begin Patch"}"""), ev)
+    w.piece(ResponseEvent.CallEnd(true), ev)
+    w.piece(ResponseEvent.CallStart("mcp__goals__get_goal"), ev)
+    w.piece(ResponseEvent.Arguments("{}"), ev)
+    w.piece(ResponseEvent.CallEnd(true), ev)
     w.finish(result(""), "tool_calls", includeUsage = true, ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done", "response.output_item.done",
@@ -143,7 +143,7 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Calls(Seq(ToolCall("a", ujson.Obj("x" -> 1)), ToolCall("b", ujson.Obj("y" -> 2)))), ev)
+    w.piece(ResponseEvent.Calls(Seq(ToolCall("a", ujson.Obj("x" -> 1)), ToolCall("b", ujson.Obj("y" -> 2)))), ev)
     w.finish(result(""), "tool_calls", includeUsage = true, ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.output_item.done",
@@ -158,7 +158,7 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val textEv = Recorded()
     val textWriter = writer()
     textWriter.start(textEv)
-    textWriter.piece(Piece.Content("partial"), textEv)
+    textWriter.piece(ResponseEvent.Content("partial"), textEv)
     textWriter.finish(result("partial", FinishReason.Length), "length", includeUsage = true, textEv)
     assertEquals(names(textEv), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.content_part.added", "response.output_text.delta",
@@ -173,9 +173,9 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val callEv = Recorded()
     val callWriter = writer(Map("lookup" -> ResponsesTools.Tool.Function("lookup", None)))
     callWriter.start(callEv)
-    callWriter.piece(Piece.CallStart("lookup"), callEv)
-    callWriter.piece(Piece.Arguments("""{"q":"""), callEv)
-    callWriter.piece(Piece.CallEnd(false), callEv)
+    callWriter.piece(ResponseEvent.CallStart("lookup"), callEv)
+    callWriter.piece(ResponseEvent.Arguments("""{"q":"""), callEv)
+    callWriter.piece(ResponseEvent.CallEnd(false), callEv)
     callWriter.finish(result("", FinishReason.Length), "length", includeUsage = true, callEv)
     assertEquals(names(callEv), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.function_call_arguments.delta", "response.incomplete"))
@@ -205,7 +205,7 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer(Map("apply_patch" -> ResponsesTools.Tool.Custom("apply_patch", None)))
     w.start(ev)
-    Seq(Piece.CallStart("apply_patch"), Piece.Arguments("*** Begin Patch"), Piece.CallEnd(false)).foreach(w.piece(_, ev))
+    Seq(ResponseEvent.CallStart("apply_patch"), ResponseEvent.Arguments("*** Begin Patch"), ResponseEvent.CallEnd(false)).foreach(w.piece(_, ev))
     w.finish(result(""), "stop", includeUsage = true, ev)
     CodexStream.check(ev.events.toSeq)
     assertEquals(ev.events.last.data("response")("output")(0)("input").str, "*** Begin Patch")
@@ -223,17 +223,17 @@ class ResponsesEventsSuite extends munit.FunSuite:
       val w = writer()
       intercept[scallama.WorkScope.Stopped] {
         w.start(ev)
-        w.piece(Piece.Content("Hello"), ev)
+        w.piece(ResponseEvent.Content("Hello"), ev)
         w.finish(result("Hello"), "stop", includeUsage = true, ev)
       }
       assertEquals(ev.events.size, before)
-      w.fail(Refusal.invalid("out of time"), ev)
+      w.fail(HttpError.invalid("out of time"), ev)
       CodexStream.check(ev.events.toSeq)
   }
 
   test("a stream that fails before its first event still starts as every stream does") {
     val ev = Recorded()
-    writer().fail(Refusal.invalid("out of time"), ev)
+    writer().fail(HttpError.invalid("out of time"), ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress", "response.failed"))
     CodexStream.check(ev.events.toSeq)
   }
@@ -243,8 +243,8 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val unsent = new AnswerStream.Events:
       def apply(data: String): Unit = ()
     val size = 20_000
-    for (first, piece) <- Seq(Piece.Content("four") -> Piece.Content("four"), Piece.Reasoning("four") -> Piece.Reasoning("four"),
-        Piece.CallStart("lookup") -> Piece.Arguments("four")) do
+    for (first, piece) <- Seq(ResponseEvent.Content("four") -> ResponseEvent.Content("four"), ResponseEvent.Reasoning("four") -> ResponseEvent.Reasoning("four"),
+        ResponseEvent.CallStart("lookup") -> ResponseEvent.Arguments("four")) do
       val w = writer()
       w.piece(first, unsent)
       val before = bean.getCurrentThreadAllocatedBytes
@@ -257,8 +257,8 @@ class ResponsesEventsSuite extends munit.FunSuite:
     val ev = Recorded()
     val w = writer()
     w.start(ev)
-    w.piece(Piece.Content("partial"), ev)
-    w.fail(Refusal.invalid("boom"), ev)
+    w.piece(ResponseEvent.Content("partial"), ev)
+    w.fail(HttpError.invalid("boom"), ev)
     assertEquals(names(ev), Seq("response.created", "response.in_progress",
       "response.output_item.added", "response.content_part.added", "response.output_text.delta", "response.failed"))
     val response = ev.events.last.data("response")

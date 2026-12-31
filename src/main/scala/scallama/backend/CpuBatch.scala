@@ -3,7 +3,7 @@ package scallama.backend
 import java.util.Arrays
 import java.util.concurrent.{ArrayBlockingQueue, ForkJoinPool}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
-import scallama.{VectorModule, loop, soften}
+import scallama.{VectorModule, loop, softmax}
 import scala.annotation.tailrec
 
 /** Keeps the transposed inputs of at most one product for reuse. Concurrent calls get separate
@@ -157,7 +157,7 @@ private[scallama] object CpuBatch:
               loop(count)(i => record(i, j, CpuBackend.dot(q, at + i * pitch, k, start + j * pitch, dim)))
             }
         loop(count) { i =>
-          soften(scores(i))
+          softmax(scores(i))
           Arrays.fill(mixed(i), 0.0)
         }
         // Convert a block of strided values once for all queries.

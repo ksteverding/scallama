@@ -32,7 +32,7 @@ final class Inkling2Vision(val file: GgufFile, tokenLimit: Int = Int.MaxValue) e
   val mean: IArray[Float] = ImageInput.perChannel(file, "clip.vision.image_mean", 0.5f)
   val std: IArray[Float]  = ImageInput.perChannel(file, "clip.vision.image_std", 0.5f)
 
-  override def givesWay: Boolean = true
+  override def stagesWeights: Boolean = true
   override def dispensable: Boolean = true
   val reading: Reading = Reading.InOrder
   def encoder(backend: Backend): ImageEncoder = Inkling2VisionEncoder(this, backend)

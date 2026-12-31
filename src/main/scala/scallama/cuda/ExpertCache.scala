@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.VectorModule
-import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, Footprint, LendingWorth, Preparing}
+import scallama.backend.{Closing, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, LendingBenefit, StartProgress}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import CudaBackend.DevWeight
 import java.lang.foreign.MemorySegment
@@ -16,7 +16,7 @@ import scala.collection.mutable
   *
   * @param fixedBytes the size of the cache, or `None` for the memory that is free when an
   *                   expert is first needed, less what was reserved and a margin for scratch
-  * @param rewrite    the kernel of `expert_down.cu`, asked for when a layer needs it (`RewrittenDown`)
+  * @param rewrite    the kernel of `expert_down.cu`, asked for when a layer needs it (`DownRewrite`)
   * @param instead    copies pinned memory to the card in place of the driver, for a test
   */
 private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes: Option[Long], rewrite: => Driver#Kernel, instead: Option[(DevPtr, MemorySegment) => Unit] = None, libraryCode: Long = 0L):
@@ -35,28 +35,27 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
 
   def register(gate: TensorInfo, up: TensorInfo, down: TensorInfo, used: Int, bias: Option[ExpertBias[TensorInfo]] = None,
       routerBias: DevPtr = DevPtr.Null, choice: Option[DevExperts.Choice] = None): DevExperts =
-    Seq(gate, up, down).foreach(WeightUpload.requireKernel)
-    val set = DevExperts(sets.length, gate, up, down, used, bias, routerBias, choice = choice)
-    sets += set
-    set
+    Seq(gate, up).foreach(WeightUpload.requireKernel)
+    add(DevExperts(sets.length, gate, up, down, used, bias, routerBias, choice = choice))
 
   /** Experts with only an up matrix and a down matrix. NemoChonk routes at the model width,
     * but the two products use the latent width. With `choice`, it is a gated expert whose gate
     * is its up matrix (`Backend.squaredExperts`).
     */
   def registerUngated(up: TensorInfo, down: TensorInfo, used: Int, choice: Option[DevExperts.Choice] = None): DevExperts =
-    require(choice.isDefined || up.tpe == down.tpe && Set(GgmlType.MXFP4, GgmlType.F32)(up.tpe), s"unsupported ungated experts: $up, $down")
-    Seq(up, down).foreach(WeightUpload.requireKernel)
     val set = DevExperts(sets.length, up, up, down, used, choice = choice, ungated = true, uncapped = choice.isDefined)
-    require(set.dim > 0 && set.hidden > 0 && set.count <= ExpertFfn.MostExperts && used <= ExpertFfn.MostUsed,
+    WeightUpload.requireKernel(set.up)
+    require(set.dim > 0 && set.hidden > 0 && set.count <= ExpertRouting.MostExperts && used <= ExpertRouting.MostUsed,
       s"unsupported ungated expert shape: $up, $down, $used used")
-    sets += set
-    set
+    add(set)
 
   /** A set whose gate and up matrices are one tensor (`Backend.fusedExperts`). */
   def registerFused(gateUp: TensorInfo, down: TensorInfo, used: Int, downScale: Option[IArray[Float]], choice: Option[DevExperts.Choice] = None): DevExperts =
     WeightUpload.requireKernel(gateUp)
-    val set = DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale, choice = choice)
+    add(DevExperts(sets.length, gateUp, gateUp, down, used, fused = true, downScale = downScale, choice = choice))
+
+  /** Adds a set of experts. The card writes down matrices anew that its products do not read. */
+  private def add(set: DevExperts): DevExperts =
     WeightUpload.requireKernel(set.down)
     set.rewritten.foreach(rewriter.register)
     sets += set
@@ -188,7 +187,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       cap > 0 && (spare - (if spare >= stage then stage else 0L)).max(0L) < cap
     }
 
-  def prefetch(more: Long, byUse: Boolean, decoded: DecodedWeights, preparing: Preparing): Option[ExpertLoad] =
+  def prefetch(more: Long, byUse: Boolean, decoded: DecodedWeights, preparing: StartProgress): Option[ExpertLoad] =
     // A fixed context skips `residentKvRoom`. Empty the operands that a first calibration left
     // in use before choosing the pool in either case.
     if fresh.nonEmpty then memory.settle()
@@ -201,7 +200,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
       case _ => initial
     choice.map {
       case chosen @ ExpertLoad.Fill(bytes) =>
-        preparing.during(Preparing.Step.Weights, Some(bytes))(fill(preparing.advanced(Preparing.Step.Weights, _)))
+        preparing.during(StartProgress.Step.Weights, Some(bytes))(fill(preparing.advanced(StartProgress.Step.Weights, _)))
         chosen
       case deferred =>
         val floor = ExpertPools.minimum(groups.map(size))
@@ -211,7 +210,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   /** The all-resident and explicitly requested upload modes keep their original load and
     * launch paths. Only a partial automatic pool pays for trials and CPU workers.
     */
-  def start(more: Long, way: Option[ExpertWay], exact: Boolean, decoded: DecodedWeights, preparing: Preparing, history: => Option[ExpertHistory],
+  def start(more: Long, way: Option[ExpertWay], exact: Boolean, decoded: DecodedWeights, preparing: StartProgress, history: => Option[ExpertHistory],
       wideExperts: Boolean = false, files: Seq[GgufFile | Path] = Nil): Option[ExpertLoad] =
     prefetch(more, way.contains(ExpertWay.ByUse), decoded, preparing).map:
       case ExpertLoad.Context | ExpertLoad.Scratch | ExpertLoad.CacheLimit | ExpertLoad.NoRoom(_) if way.forall(_.usesCpu) =>
@@ -241,7 +240,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     ExpertLoad.Hybrid(s"exact experts: GPU float32 in routing order, ${plan.slots.sum} cached slots, misses uploaded on demand")
 
   @scala.annotation.nowarn("msg=Catching Throwable") // Release worker teams even if a later trial runs out of memory.
-  private def startHybrid(way: Option[ExpertWay], preparing: Preparing, history: Option[ExpertHistory], wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
+  private def startHybrid(way: Option[ExpertWay], preparing: StartProgress, history: Option[ExpertHistory], wideExperts: Boolean, files: Seq[GgufFile | Path]): ExpertLoad =
     val waiting = groups.sortBy(_._1)
     val sizes = waiting.map(size)
     val free = memory.free
@@ -258,9 +257,9 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     val probe = staging.orElse(passing).filter(_ => plan.slots.contains(0))
     val tables = memory.alloc(fresh.map(_.count * 8L).sum)
     val (hybrid, line) = try memory.allocatingState {
-      val tiers = waiting.zip(plan.slots).map { case ((_, layers), slots) => ExpertTier(layers.toIndexedSeq, slots, memory, history.map(_.heat(layers))) }
+      val tiers = waiting.zip(plan.slots).map { case ((_, layers), slots) => ExpertTier(layers.toIndexedSeq, slots, memory, history.map(_.useCounts(layers))) }
       val made = HybridExperts(driver, rewriter, tiers, way, () => stageOf(stageBytes), probe, history, tables)
-      try made -> preparing.during(Preparing.Step.Trials) {
+      try made -> preparing.during(StartProgress.Step.Trials) {
         made.prepare(wideExperts, upload, bytes => use = use.copy(uploadedBytes = use.uploadedBytes + bytes)) {
           pinExperts(made.layers, files.collect { case file: GgufFile => file.byteSize }.sum,
             ExpertPools.onCard(sizes.zip(plan.slots).map((s, n) => s.bytes * n).sum, memory.free, budget.outstanding, remainingCap, libraryCode))
@@ -333,7 +332,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
     */
   def servingLine(line: String): String = lending.map(_.lent).filter(_.slots > 0).fold(line)(HybridExperts.serving(line, hybrids.toSeq, _))
 
-  def lendingWorth(bytes: Long): Option[LendingWorth] = lending.flatMap { lender =>
+  def lendingWorth(bytes: Long): Option[LendingBenefit] = lending.flatMap { lender =>
     hybrids.find(_.lendable.nonEmpty) match
       case Some(model) => Some(lender.worth(bytes, model.link)(hybrids.toSeq.flatMap(_.savings)))
       case None => Option.when(uploading > 0)(lender.worth(bytes, use.uploadedBytes.toDouble / uploading)(savings))
@@ -495,7 +494,7 @@ private final class ExpertCache(driver: Driver, memory: DeviceMemory, fixedBytes
   def deliver(experts: Seq[ExpertUploads.Item]): Unit = uploads.send(experts)
 
   /** Reads a layer's choices while other threads bring experts. */
-  val read = ReadsBeside(driver)
+  val read = AsyncReads(driver)
 
   private val stage  = memory.scratch(cached = true)
   private val stages = ExpertStage(stage(_), uploads.send)
@@ -584,7 +583,7 @@ private object ExpertCache:
     * not after its key is already being made.
     */
   def withHistory[A](history: => Option[ExpertHistory])(body: Option[ExpertHistory] => A): A =
-    VectorModule.demand(VectorModule.Place.HostExperts, "this model")
+    VectorModule.demand(VectorModule.ComputePlace.HostExperts, "this model")
     body(history)
 
   private final case class Budget(reserved: Long, more: Long):

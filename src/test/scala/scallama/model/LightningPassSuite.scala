@@ -37,10 +37,10 @@ class LightningPassSuite extends munit.FunSuite:
         routing: ExpertRouting): SquaredExperts[Buf, Weight] =
       val run = super.squaredExperts(up, down, bias, used, routing)
       val choice = Some(IArray.unsafeFromArray(weight(bias).data))
-      (x, router, n, out) =>
+      (x, by, router, n, out) =>
         val tiny = controlled && up.name == "blk.1.ffn_up_exps.weight"
         val logits = new Array[Float](n * up.shape(0))
-        if tiny then java.util.Arrays.fill(logits, -Math.log((1 << 20) - 1.0).toFloat) else matmul(x, n)(router -> logits)
+        if tiny then java.util.Arrays.fill(logits, -Math.log((1 << 20) - 1.0).toFloat) else matmul(by, n)(router -> logits)
         val routes = Routing.select(logits, n, up.shape(0), used, routing, choice)
         // The publisher adds 1e-20 to the sum. The GGUF recorder floors it at 2^-14.
         // Check that none of the 24 recorded selections activates that floor.
@@ -53,7 +53,7 @@ class LightningPassSuite extends munit.FunSuite:
             assert(sum > 1.0 / 16384, s"${up.name} row $i has selected sigmoid sum $sum")
         selections += routes
         if tiny then nemoOps.get.experts(x, logits, n, up, down, weight(bias), used, routing, out, minimum = 0.0, activate = CpuBackend.ExpertSet.squaredRelu)
-        else run(x, router, n, out)
+        else run(x, by, router, n, out)
 
   private def checkRoutes(routes: Routes, start: Int, end: Int, layer: Int): Unit =
     val slot = experts.indexOf(layer)

@@ -68,7 +68,7 @@ class PrefixPressureSuite extends munit.FunSuite:
       def aside(check: => Unit): Command =
         val reply = new CompletableFuture[Either[Rejection, Unit]]
         checks += reply
-        Command.Aside(() => check, reply)
+        Command.BetweenPasses(() => check, reply)
 
       val allocations = PageAllocations(arena)
       val pageBytes = model.cacheBytes(KvPages.BlockSize)
@@ -241,11 +241,11 @@ class PrefixPressureSuite extends munit.FunSuite:
           assertEquals(slots.tail.toVector.map(allocations.pages), tables.tail)
           assertEquals(gpu.physicalKvBytes(slots.toSeq), 3 * pageBytes)
 
-      firstDecode.thenRun(() => inbox.put(Command.Aside(() => atBoundary(), check))): Unit
+      firstDecode.thenRun(() => inbox.put(Command.BetweenPasses(() => atBoundary(), check))): Unit
       jobs.foreach(job => inbox.put(Command.Generate(job)))
       val finalPages = new CompletableFuture[Either[Rejection, Unit]]
       CompletableFuture.allOf(jobs.map(_.result)*).whenComplete { (_, _) =>
-        inbox.put(Command.Aside(() => assert(slots.tail.forall(slot => allocations.pages(slot).size == 3)), finalPages))
+        inbox.put(Command.BetweenPasses(() => assert(slots.tail.forall(slot => allocations.pages(slot).size == 3)), finalPages))
         inbox.put(Command.Shutdown)
       }: Unit
       scheduler.run()

@@ -14,7 +14,7 @@ private[cuda] final class ExpertTier(val layers: IndexedSeq[DevExperts], val cap
   val restored = previous.isDefined
   private val order = members.indices.sortBy(i => (-previous.fold(0.0)(_.scores(i)), members(i)._2, i))
   val seed = order.take(capacity)
-  val heat = ExpertHeat(members.size, seed, ExpertTier.period(layers), previous.map(_.scores))
+  val heat = ExpertUses(members.size, seed, ExpertTier.period(layers), previous.map(_.scores))
   private def phase(decoded: Long): Int = ((previous.fold(0)(_.phase) + decoded) % heat.period).toInt
   def completed(decoded: Long): Unit = if phase(decoded) == 0 then heat.age()
   def save(decoded: Long): Unit = history.foreach(_.save(heat.counts, phase(decoded)))
@@ -47,4 +47,4 @@ private[cuda] final class ExpertTier(val layers: IndexedSeq[DevExperts], val cap
   def find(set: DevExperts, e: Int): Option[DevPtr] = heat.slot(key(set, e)).map(at)
 
 private[cuda] object ExpertTier:
-  def period(layers: Seq[DevExperts]): Int = layers.map(s => ExpertHeat.period(s.count, s.used)).max
+  def period(layers: Seq[DevExperts]): Int = layers.map(s => ExpertUses.period(s.count, s.used)).max

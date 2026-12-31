@@ -286,7 +286,7 @@ class StyleSuite extends munit.FunSuite:
       "cuda/DenseEntries.scala"    -> 1,
       "cuda/DenseHistory.scala"    -> 1,
       "cuda/DenseOverlap.scala"    -> 5,
-      "cuda/DensePartner.scala"    -> 8,
+      "cuda/DraftPlacement.scala"    -> 8,
       "cuda/DensePlan.scala"       -> 2,
       "cuda/DevExperts.scala"      -> 1,
       "cuda/DeviceMemory.scala"    -> 1,
@@ -294,7 +294,7 @@ class StyleSuite extends munit.FunSuite:
       "cuda/EncoderPassTrials.scala" -> 1,
       "cuda/ExpertCache.scala"     -> 1,
       "cuda/HybridExperts.scala"   -> 1,
-      "cuda/Kept.scala"            -> 1,
+      "cuda/FileStore.scala"            -> 1,
       "cuda/KernelCode.scala"      -> 1,
       "cuda/PinnedExperts.scala"   -> 1,
       "cuda/PowerLimit.scala"      -> 3,
@@ -317,7 +317,7 @@ class StyleSuite extends munit.FunSuite:
       "server/AnswerStream.scala"  -> 6,
       "server/HttpIngress.scala"   -> 3,
       "server/OpenAiRoutes.scala"  -> 12,
-      "server/Refusal.scala"       -> 6,
+      "server/HttpError.scala"       -> 6,
       "tokenizer/BoundedJson.scala" -> 1,
       "tokenizer/HarmonyStream.scala" -> 1,
       "tokenizer/Tokenizer.scala"  -> 2,
@@ -365,6 +365,7 @@ class StyleSuite extends munit.FunSuite:
       "Preparation.scala"                -> 5, // remaining memory, pixels, output samples, video visits and source decode work on the request thread
       "PromptEncoder.scala"              -> 1, // the next source number
       "DraftLength.scala"                -> 1, // the round being timed and its start
+      "Copying.scala"                    -> 1, // the text that is copied from, the round being timed and whose check is settled
       "LookupGate.scala"                 -> 6, // quiet opportunities and how many are waited for, bursts checked, tokens drafted and kept lately, and bursts that paid
       "Job.scala"                        -> 8, // terminal result awaiting slot release, progress and timeline
       "Predicting.scala"                 -> 1, // the single lane's shifted prediction prefix
@@ -372,7 +373,8 @@ class StyleSuite extends munit.FunSuite:
       "SlotShortage.scala"               -> 1, // the count of slots said last
       "model/DenseDraftGate.scala"       -> 2, // speculative time owed and the interval until the next probe, per request
       "model/SessionCache.scala"         -> 7, // the cache a sequence has now, or its rows in host memory, the positions it has memory for, the rows that stay and what was taken out, its pool, and why the cache was lost
-      "model/SessionHistory.scala"       -> 3, // retained scores, the fixed prefill prefix, and the cache_salt of the request
+      "model/SessionHistory.scala"       -> 4, // retained scores, the fixed prefill prefix, the cache_salt of the request, and what one reader has seen
+      "model/latent/GlmCache.scala"      -> 1, // the committed and prepared rows and their absolute positions, owned by one sequence
       "sampling/ConstrainedSampler.scala" -> 2, // grammar position of a single completion, and whether its answer's message has ended
       "StopFilter.scala"                 -> 0,
       "Talk.scala"                       -> 1, // where a spoken answer is
@@ -392,7 +394,7 @@ class StyleSuite extends munit.FunSuite:
       "cuda/DecodedWeights.scala"        -> 5, // what is reserved and wanted; the memory and whether it was asked for; where the next weight is written
       "cuda/DeviceMemory.scala"          -> 3, // scratch, peak bytes and whether everything was released
       "cuda/PagePool.scala"              -> 1, // number of occupied pages in each slab
-      "cuda/ExpertHeat.scala"             -> 2, // shared scale for lazy ageing of the two rankings, and how often an expert changed its place
+      "cuda/ExpertUses.scala"             -> 2, // shared scale for lazy ageing of the two rankings, and how often an expert changed its place
       "cuda/ExpertPromotions.scala"       -> 5, // withdrawn byte ranges, worker receipt, copy bandwidth, consecutive failures and unspent decode credit
       "cuda/HybridExperts.scala"          -> 3, // steps so far and of the pass, and whether new observations await a checkpoint
       "cuda/ExpertCache.scala"           -> 6, // reserved, usage, lending, use at the last look and the time of uploads, and pinned memory
@@ -407,7 +409,11 @@ class StyleSuite extends munit.FunSuite:
       "model/TextEncoder.scala"          -> 1, // reusable input staging on the encoder worker, grown to the largest pass
       "model/PredictionLayer.scala"      -> 2, // which rows of which sequence the layer has read, and those that wait; whether it computes with what it has on the device
       "model/LayerMemory.scala"          -> 3, // whether a sequence's own state is ahead of its last mark; the first place its rings still serve; the states a check goes back to
-      "model/LayerPass.scala"            -> 1, // size and storage of the prompt residual can change once before readiness
+      "model/LayerPass.scala"            -> 2, // size and storage of the prompt residual can change once before readiness; the draft that reads the layers
+      "model/DFlashDrafter.scala"        -> 1, // the rows of the target's sequences that the draft has read
+      "model/DraftModel.scala"           -> 1, // the sequences that the small model has read
+      "model/Dispensable.scala"          -> 1, // whether a proposer computes with what it has on the device
+      "model/TappedRows.scala"           -> 1, // rows of the pass it saw last
       "server/HttpIngress.scala"         -> 5, // the answer's headers and work, its SSE writer and its pulse, owned by the handler; the transfer under way and its alarm, under the alarm's lock
       "server/AnswerStream.scala"        -> 2, // tool calls sent in a stream and whether its writer has started
       "server/ChatEvents.scala"          -> 2, // tool calls sent in a stream, and whether the answer has started

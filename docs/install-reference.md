@@ -88,8 +88,8 @@ README and `docs/`. It holds no native code and needs neither sbt nor the source
 [releases page](https://github.com/ksteverding/scallama/releases) offers it; `sbt dist` builds it from a checkout.
 
 ```sh
-tar -xzf scallama-0.4.1.tar.gz
-scallama-0.4.1/bin/scallama version      # scallama 0.4.1
+tar -xzf scallama-0.5.0.tar.gz
+scallama-0.5.0/bin/scallama version      # scallama 0.5.0
 ```
 
 `bin/scallama` runs from anywhere, or from a link on the `PATH`; it finds its jars through
@@ -103,12 +103,12 @@ In a clone:
 
 ```sh
 bin/scallama --rebuild version     # build the jar and run it
-sbt dist                           # write target/scallama-0.4.1.tar.gz
+sbt dist                           # write target/scallama-0.5.0.tar.gz
 ```
 
 `bin/scallama` builds on first use; pass `--rebuild` as the first argument after a change.
 The version is set in `build.sbt`. A build in a git checkout adds its commit
-(`scallama 0.4.1 (commit …)`), with `+changes` for a modified tree; a build from a source
+(`scallama 0.5.0 (commit …)`), with `+changes` for a modified tree; a build from a source
 archive names the version alone.
 
 ## Getting a model
@@ -117,7 +117,8 @@ archive names the version alone.
 
 - **a GGUF file** by path. Tensor types read: F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0,
   Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4,
-  NVFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). An image model whose file has no image encoder also
+  NVFP4, Q1_0 and Q2_0 (`gguf/Gguf.scala`). F8_E4M3 is read only for a token table with its
+  F32 scale. An image model whose file has no image encoder also
   needs its projector (`--projector F`); a tuned Qwen4 file without its n-gram table needs
   `--ngram-table F`. Of a split GGUF give the first part
   (`…-00001-of-00003.gguf`); the others have to lie beside it under their own names.
@@ -132,10 +133,25 @@ digests, resume from a `.part` file where the registry allows, and reuse blobs f
 stores by hard or symbolic link. Concurrent pulls into one store are safe. A chat-template
 layer over 1 MiB is refused before it is downloaded.
 
-Hugging Face does not give out a quantization that is split into several files to a pull, and
-`scallama pull` says so. Download all parts from the repository's page into one folder and
-give the first part's path. A split model in a local Ollama store is not read from there
-either: give the path of its first file.
+For a split GGUF, `scallama pull hf.co/OWNER/REPO:Q4_K_M` reads the
+[Hub file list](https://huggingface.co/docs/huggingface_hub/en/package_reference/hf_api#huggingface_hub.HfApi.model_info).
+It looks for one set of numbered files such as `Q4_K_M/model-Q4_K_M-00001-of-00003.gguf`.
+All must have a size and a SHA-256 digest. The pull checks space for the remaining bytes,
+downloads one file at a time from the same
+[revision](https://huggingface.co/docs/huggingface_hub/en/guides/download),
+and checks the part count in the first file before fetching the rest. Repeat the same
+command after an interruption. A changed file has a different digest and starts afresh.
+An image or sound encoder in the repository (`mmproj-….gguf`) comes along, as with a model
+in one file: the one of the same quantization, else Q8_0, F16, BF16 or F32 in this order.
+A separate draft file is not fetched. Download it and name it with `--draft`.
+
+Split models go under `scallama/` inside the selected store. Its `blobs/` holds each file
+by digest and numbered links to the parts. Its `manifests/` gets the name only after every
+digest and the assembled GGUF have been checked. A failed update leaves the previous
+model available. Older files may remain on disk. In each store an existing registry
+manifest takes precedence. If it already has that name, choose another store with
+`OLLAMA_MODELS` for the split model. For a split model that another program stored as
+several unnamed layers, give the path to the first numbered file instead.
 
 ## Where it keeps files
 

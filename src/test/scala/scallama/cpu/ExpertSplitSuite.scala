@@ -28,7 +28,7 @@ class ExpertSplitSuite extends munit.FunSuite:
             val scores = Array.tabulate(count)(e => if e == picks.experts(slot) then 1f else 0f)
             val at = slot / split.used * dim
             val out = cpu.alloc(dim)
-            cpu.nemoOps.get.experts(x.slice(at, at + dim), scores, 1, up, down, bias, 1, ExpertRouting(ExpertGating.Sigmoid), out)
+            cpu.nemoOps.get.experts(x.slice(at, at + dim), scores, 1, up, down, bias, 1, ExpertRouting(ExpertGating.Sigmoid), out, minimum = 0.0)
             out
           }
         }

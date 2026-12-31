@@ -296,7 +296,7 @@ class StableDecodeAttentionSuite extends munit.FunSuite:
       gpu.kvStore(cache, 0, Span(0, n, 0), zero, values)
       val result = new Array[Float](dim)
       for pos <- 0 until n do
-        gpu.foreseen("striped", Seq(cache -> pos), () => ()) {
+        gpu.launchEarly("striped", Seq(cache -> pos), () => ()) {
           gpu.attention(zero, cache, 0, Span(0, 1, pos), 1, 1, dim, 1f, window, out)
           gpu.read(out, 0, result)
         }

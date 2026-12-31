@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.gguf.{GgufFile, GgufSummary}
-import scallama.model.{Architecture, Identity, TestedModel, TestedModels}
+import scallama.model.{Architecture, Identity, LightningConfig, TestedModel, TestedModels}
 import scallama.tokenizer.ChatFormat
 import java.nio.file.{Files, Path}
 import scala.util.Try
@@ -18,13 +18,21 @@ enum Support(val word: String):
   case Unsupported(family: String) extends Support("not supported")
 
 object Support:
+  private[scallama] val MtpIgnored = "MTP layer not used"
+
+  private[scallama] def unusedPrediction(engine: Engine): Option[String] =
+    Option.when(engine.config.lightning.exists(_.prediction.isDefined) && !engine.speculating)(MtpIgnored)
+
   /** @param name the name the model was found by in a store, if it was found by one */
   def of(name: Option[String], file: GgufSummary): Support =
     val identity = Identity.of(name, file)
     Architecture.parse(identity.family).fold(
       _ => Unsupported(identity.family),
-      // A family the engine has no pass for is not one it supports, tried or not.
-      family => if family.runnable then TestedModels.find(identity).fold(Untested(family))(Tested(_)) else Unsupported(identity.family),
+      family =>
+        if !family.runnable then Unsupported(identity.family)
+        // The checks for Lightning's 30b tag cover the Q4_0 file without the prediction layer.
+        else if LightningConfig.hasPrediction(file) then Untested(family)
+        else TestedModels.find(identity).fold(Untested(family))(Tested(_)),
     )
 
   /** The support of the model that `ref` names. `ref` is either a name in a store or a file
@@ -50,11 +58,11 @@ object Support:
   /** All the lines the user is told once at load about what the engine does not know of a
     * model. There is one line for each: that the model was never tried, the encoders and the
     * voice that come with the model and that the engine runs without, and a decoder in the
-    * model's package that is not used.
+    * model's package or a prediction layer in its file that is not used.
     *
     * @param chosen whether the user specified what drafts, or that nothing does: then the
-    *               decoder is not mentioned
+    *               packaged decoder is not mentioned
     */
   def notes(engine: Engine, chosen: Boolean): Seq[String] =
     of(engine.modelName).flatMap(line(engine.modelName, _, engine.chatFormat, engine.supportsTools)).toSeq ++
-      engine.unknownParts.lines ++ Option.unless(chosen)(PairedDecoder.line(engine.modelName)).flatten
+      engine.unknownParts.lines ++ unusedPrediction(engine) ++ Option.unless(chosen)(PairedDecoder.line(engine.modelName)).flatten

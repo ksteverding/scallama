@@ -3,7 +3,7 @@ package scallama.model
 import java.nio.file.{Files, Path}
 import scala.util.Using
 import scallama.{Fixtures, MadeUpGguf, PredictionDifference}
-import scallama.backend.{Backend, CpuBackend, DeltaShape, KvCacheType, Preparing}
+import scallama.backend.{Backend, CpuBackend, DeltaShape, KvCacheType, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 
@@ -84,7 +84,7 @@ class BonsaiSuite extends munit.FunSuite:
   test("the processor reads the grouped model from mapped weights"):
     Using.resource(GgufFile.open(file)) { gguf =>
       val config = ModelConfig.fromGguf(gguf)
-      Using.resource(CpuBackend.forModel(config.architecture, gguf, KvCacheType.Native, Preparing.Silent)) { cpu =>
+      Using.resource(CpuBackend.forModel(config.architecture, gguf, KvCacheType.Native, StartProgress.Silent)) { cpu =>
         assert(cpu.weight(gguf.tensor("output.weight")).stored.nonEmpty)
         checkPrompts("mapped processor", gguf, cpu)
       }
@@ -148,7 +148,7 @@ class BonsaiSuite extends munit.FunSuite:
         MadeUpGguf.withFile(other ++ flag, tensors) { plain =>
           Using.resource(CpuBackend()) { cpu =>
             val model = Transformer(cpu, plain, maxBatch = 6)
-            assert(model.walk.stack.weights.groupedValues.isEmpty)
+            assert(model.layerPass.stack.weights.groupedValues.isEmpty)
             Using.resource(model.newSession(6)) { s =>
               val got = s.eval(Input.tokens(Array(1, 4, 1, 5, 9, 2)))
               val difference = PredictionDifference(expected, got)

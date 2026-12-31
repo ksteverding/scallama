@@ -107,21 +107,21 @@ class MistralToolSuite extends munit.FunSuite:
   private val wire = """[TOOL_CALLS]get_weather[ARGS]{"city":"Paris"}"""
   private val second = """[TOOL_CALLS]lookup[ARGS]{"q":"x"}"""
 
-  private def pieces(chunks: Seq[String], stream: Boolean = true, offered: Seq[ujson.Value] = Seq(tool1, tool2)): Seq[Piece] =
+  private def pieces(chunks: Seq[String], stream: Boolean = true, offered: Seq[ujson.Value] = Seq(tool1, tool2)): Seq[ResponseEvent] =
     val reader = ResponseReader(template, thinking = false, offered, streamArguments = stream)
     chunks.flatMap(reader.feed) ++ reader.finish()
 
-  private def calls(found: Seq[Piece]): Seq[ToolCall] =
-    found.collect { case Piece.Calls(cs) => cs }.flatten
+  private def calls(found: Seq[ResponseEvent]): Seq[ToolCall] =
+    found.collect { case ResponseEvent.Calls(cs) => cs }.flatten
 
-  private def started(found: Seq[Piece]): Seq[(String, String)] =
+  private def started(found: Seq[ResponseEvent]): Seq[(String, String)] =
     val out = Vector.newBuilder[(String, String)]
     var name = ""
     val args = new StringBuilder
     found.foreach {
-      case Piece.CallStart(n) => name = n; args.clear()
-      case Piece.Arguments(s) => args ++= s
-      case Piece.CallEnd(_)   => out += name -> args.result()
+      case ResponseEvent.CallStart(n) => name = n; args.clear()
+      case ResponseEvent.Arguments(s) => args ++= s
+      case ResponseEvent.CallEnd(_)   => out += name -> args.result()
       case _                  => ()
     }
     out.result()
@@ -129,9 +129,9 @@ class MistralToolSuite extends munit.FunSuite:
   test("a call is parsed whole and streamed, one character at a time") {
     for chunks <- Seq(Seq(wire), wire.map(_.toString), Seq(wire.take(7), wire.drop(7))) do
       val streamed = pieces(chunks)
-      assertEquals(streamed.collect { case Piece.CallStart(n) => n }, Seq("get_weather"))
-      assertEquals(streamed.collect { case Piece.CallEnd(ok) => ok }, Seq(true))
-      assertEquals(streamed.collect { case Piece.Arguments(s) => s }.mkString, """{"city":"Paris"}""")
+      assertEquals(streamed.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather"))
+      assertEquals(streamed.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true))
+      assertEquals(streamed.collect { case ResponseEvent.Arguments(s) => s }.mkString, """{"city":"Paris"}""")
       val whole = pieces(chunks, stream = false)
       assertEquals(calls(whole), Seq(ToolCall("get_weather", ujson.Obj("city" -> "Paris"))))
   }
@@ -139,8 +139,8 @@ class MistralToolSuite extends munit.FunSuite:
   test("several calls in one turn are parsed and streamed in order") {
     for chunks <- Seq(Seq(wire + second), (wire + second).map(_.toString)) do
       val streamed = pieces(chunks)
-      assertEquals(streamed.collect { case Piece.CallStart(n) => n }, Seq("get_weather", "lookup"))
-      assertEquals(streamed.collect { case Piece.CallEnd(ok) => ok }, Seq(true, true))
+      assertEquals(streamed.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather", "lookup"))
+      assertEquals(streamed.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(true, true))
       assertEquals(started(streamed), Seq("get_weather" -> """{"city":"Paris"}""", "lookup" -> """{"q":"x"}"""))
       assertEquals(calls(pieces(chunks, stream = false)), Seq(
         ToolCall("get_weather", ujson.Obj("city" -> "Paris")),
@@ -164,18 +164,18 @@ class MistralToolSuite extends munit.FunSuite:
   test("a call cut off before its arguments object closes is not a complete call") {
     val cut = """[TOOL_CALLS]get_weather[ARGS]{"city":"Par"""
     val streamed = pieces(Seq(cut))
-    assertEquals(streamed.collect { case Piece.CallStart(n) => n }, Seq("get_weather"))
-    assertEquals(streamed.collect { case Piece.CallEnd(ok) => ok }, Seq(false))
-    assert(streamed.collect { case Piece.Arguments(s) => s }.mkString.startsWith("""{"city":"Par"""))
+    assertEquals(streamed.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather"))
+    assertEquals(streamed.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false))
+    assert(streamed.collect { case ResponseEvent.Arguments(s) => s }.mkString.startsWith("""{"city":"Par"""))
     val whole = pieces(Seq(cut), stream = false)
-    assert(!whole.exists { case Piece.Calls(_) => true; case _ => false })
-    assertEquals(whole.collect { case Piece.CallEnd(ok) => ok }, Seq(false))
-    assertEquals(whole.collect { case Piece.CallStart(n) => n }, Seq("get_weather"))
-    assertEquals(whole.collect { case Piece.Arguments(s) => s }.mkString, """{"city":"Par""")
+    assert(!whole.exists { case ResponseEvent.Calls(_) => true; case _ => false })
+    assertEquals(whole.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false))
+    assertEquals(whole.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather"))
+    assertEquals(whole.collect { case ResponseEvent.Arguments(s) => s }.mkString, """{"city":"Par""")
     val beforeArgs = pieces(Seq("[TOOL_CALLS]get_weather[AR"))
-    assertEquals(beforeArgs.collect { case Piece.CallEnd(ok) => ok }, Seq(false))
-    assertEquals(beforeArgs.collect { case Piece.Content(s) => s }.mkString, "[TOOL_CALLS]get_weather[AR")
-    assertEquals(pieces(Seq("[TOOL_CALLS]get_weather[AR"), stream = false).collect { case Piece.Content(s) => s }.mkString,
+    assertEquals(beforeArgs.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false))
+    assertEquals(beforeArgs.collect { case ResponseEvent.Content(s) => s }.mkString, "[TOOL_CALLS]get_weather[AR")
+    assertEquals(pieces(Seq("[TOOL_CALLS]get_weather[AR"), stream = false).collect { case ResponseEvent.Content(s) => s }.mkString,
       "[TOOL_CALLS]get_weather[AR")
   }
 
@@ -186,21 +186,21 @@ class MistralToolSuite extends munit.FunSuite:
     )
     for (text, args) <- cases; chunks <- Seq(Seq(text), text.map(_.toString)) do
       val streamed = pieces(chunks)
-      assertEquals(streamed.collect { case Piece.CallStart(n) => n }, Seq("get_weather"), text)
-      assertEquals(streamed.collect { case Piece.CallEnd(ok) => ok }, Seq(false), text)
-      assertEquals(streamed.collect { case Piece.Arguments(s) => s }.mkString, args, text)
-      assert(!streamed.exists { case Piece.Calls(_) => true; case _ => false }, text)
+      assertEquals(streamed.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather"), text)
+      assertEquals(streamed.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false), text)
+      assertEquals(streamed.collect { case ResponseEvent.Arguments(s) => s }.mkString, args, text)
+      assert(!streamed.exists { case ResponseEvent.Calls(_) => true; case _ => false }, text)
       val whole = pieces(chunks, stream = false)
-      assertEquals(whole.collect { case Piece.CallStart(n) => n }, Seq("get_weather"), text)
-      assertEquals(whole.collect { case Piece.CallEnd(ok) => ok }, Seq(false), text)
-      assertEquals(whole.collect { case Piece.Arguments(s) => s }.mkString, args, text)
-      assert(!whole.exists { case Piece.Calls(_) => true; case _ => false }, text)
+      assertEquals(whole.collect { case ResponseEvent.CallStart(n) => n }, Seq("get_weather"), text)
+      assertEquals(whole.collect { case ResponseEvent.CallEnd(ok) => ok }, Seq(false), text)
+      assertEquals(whole.collect { case ResponseEvent.Arguments(s) => s }.mkString, args, text)
+      assert(!whole.exists { case ResponseEvent.Calls(_) => true; case _ => false }, text)
   }
 
   test("prose stays content around calls, and markers inside a JSON string do not split the call") {
     val text = """Let me check. [TOOL_CALLS]get_weather[ARGS]{"city":"[TOOL_CALLS]"} Done."""
     val found = pieces(Seq(text))
-    assertEquals(found.collect { case Piece.Content(s) => s }.mkString.trim, "Let me check. Done.")
+    assertEquals(found.collect { case ResponseEvent.Content(s) => s }.mkString.trim, "Let me check. Done.")
     assertEquals(started(found), Seq("get_weather" -> """{"city":"[TOOL_CALLS]"}"""))
     assertEquals(calls(pieces(Seq(text), stream = false)), Seq(ToolCall("get_weather", ujson.Obj("city" -> "[TOOL_CALLS]"))))
   }

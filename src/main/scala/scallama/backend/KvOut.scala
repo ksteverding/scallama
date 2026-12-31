@@ -12,7 +12,7 @@ import scallama.sumOf
   * Every page of the pool, in it or out, has a fingerprint (`mark`). The fingerprint is made
   * when the pool is made or when the page enters the pool, and it is kept on the device of the
   * cache. The queries of a pass score every such page of a layer against its fingerprint
-  * (`score`, by the rule of `KvOut.shares`). What those scores add up to since they were last
+  * (`score`, by the rule of `KvOut.pageScores`). What those scores add up to since they were last
   * read is read once between passes (`scored`), and the sequence uses it to choose which pages
   * are in the pool. `Q` is the backend's buffer of queries.
   */
@@ -69,7 +69,7 @@ trait KvOut[C, Q] extends AutoCloseable:
 
   /** Scores the marked pages of layer `layer` for the queries in rows `row0 until row0 + rows`
     * of `q`, with attention's `scale`. Each row has `heads` heads of `headDim`. Attention
-    * receives the queries normalized and rotated. Each page's share by `KvOut.shares` is added
+    * receives the queries normalized and rotated. Each page's share by `KvOut.pageScores` is added
     * to what the page has been given since `scored` was last read. A layer that is not pooled,
     * or has no marked page, is not scored. The marked pages are `0 until marked(layer)`. Pages
     * let go (below `kept`) are not scored and are given nothing. `cap` is the soft cap of the
@@ -193,7 +193,7 @@ object KvOut:
     * it keeps single scores in theirs. This is the rule of every backend, in double precision
     * here; the device's sums are in floats.
     */
-  def shares(q: Array[Float], rows: Int, heads: Int, kvHeads: Int, headDim: Int, scale: Float, marks: IndexedSeq[Array[Float]], cap: Option[Float] = None): Array[Float] =
+  def pageScores(q: Array[Float], rows: Int, heads: Int, kvHeads: Int, headDim: Int, scale: Float, marks: IndexedSeq[Array[Float]], cap: Option[Float] = None): Array[Float] =
     require(rows >= 0 && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && q.length >= rows * heads * headDim)
     val width = kvHeads * headDim
     require(marks.forall(_.length == Eighths * width), "a fingerprint of every page in the layer's width")

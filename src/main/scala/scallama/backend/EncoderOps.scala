@@ -43,7 +43,7 @@ private[scallama] trait EncoderOps[B, W]:
   type Attend = (B, B, B, EncoderSpans[B], B) => Unit
   def bindAttention(heads: Int, width: Int, scale: Float): Attend =
     (q, k, v, spans, out) => attention(q, k, v, spans, heads, width, scale, out)
-  def calibrate(groups: Seq[Seq[W]], rows: Int, measuring: Measuring): Unit = ()
+  def calibrate(groups: Seq[Seq[W]], rows: Int, measuring: MeasureMode): Unit = ()
   /** Wait for submitted kernels when deciding whether another layer fits the startup time budget. */
   def synchronize(): Unit = ()
   def budget: Option[Long]

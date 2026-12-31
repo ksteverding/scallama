@@ -5,13 +5,15 @@ import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scallama.argMax
+import scallama.backend.EarlyLaunches
 import scallama.gguf.GgufFile
 import scallama.model.{Fork, Input, RecurrentModelFile, Transformer}
 
 /** Driver call counts for recurrent models (gated delta rule and short convolution from
   * `RecurrentModelFile` / `TinyRecurrentFiles`): prompts, decode steps, saving a mark at the
   * end of a message, rewinding to a mark, reusing a spare mark, and forking a second
-  * conversation from a mark.
+  * conversation from a mark. Steps of a model that keeps only the last inputs of its
+  * convolutions are recorded and given to the card ahead. Those of one with matrices are not.
   */
 class CountDriverRecurrentSuite extends munit.FunSuite:
   override val munitTimeout = 4.minutes
@@ -89,16 +91,19 @@ class CountDriverRecurrentSuite extends munit.FunSuite:
 
       val cDirect = ("upload 128" :: convKernels(1).map("launch " + _)) :+ "download 128"
       val cCold =
-        val withTable = insertBefore(cDirect, "launch short_conv 1x1x1", List("upload 32"))
-        insertBefore(withTable, "launch attention 1x1x1", List("alloc 512")) ++ List("wait context", "free")
+        // The table of the rows and the room for the copy of the memory come before the pass.
+        List("upload 32", "alloc 512") ++ insertBefore(cDirect, "launch attention 1x1x1", List("alloc 512")) ++ List("wait context", "free")
       assertEquals(CountDriver.calls(trace, "conv decode 1"), cCold)
       assertEquals(CountDriver.calls(trace, "conv decode 2"), cDirect)
+      assertEquals(CountDriver.calls(trace, "conv decode 3"), cDirect)
+      assertEquals(CountDriver.calls(trace, "conv decode 4"), cDirect ++ List("graph") ++ convKernels(1).map("node " + _) :+ "instantiate")
+      assertEquals(CountDriver.calls(trace, "conv decode 5"), List("upload 128", "copy-async 512", "replay") ++
+        convKernels(1).map("replayed " + _) ++ List("update prepare_qkv_f32 3x1x1", "update attention 1x1x1", "download 128"))
       assertEquals(CountDriver.calls(trace, "conv mark"), List("alloc 4", "alloc 512", "zero 512", "copy 512"))
       val cBranch = ("upload 256" :: insertBefore(convKernels(2).map("launch " + _), "launch short_conv 1x2x1", List("upload 32"))) :+ "download 128"
       assertEquals(CountDriver.calls(trace, "conv branch"), cBranch)
       assertEquals(CountDriver.calls(trace, "conv rewind"), Nil)
-      val cResumedBody = insertBefore(cDirect, "launch short_conv 1x1x1", List("upload 32"))
-      assertEquals(CountDriver.calls(trace, "conv resumed"), "copy 512" :: cResumedBody)
+      assertEquals(CountDriver.calls(trace, "conv resumed"), "copy 512" :: "upload 32" :: cDirect)
 
       assertEquals(CountDriver.walk(root, "scallama.cuda.CountDriverRecurrentProbe", steps, Seq("plain"), extraEnv = env), trace)
       val control = CountDriver.walk(root, "scallama.cuda.CountDriverRecurrentProbe", steps, Seq("extra"), extraEnv = env)
@@ -106,7 +111,20 @@ class CountDriverRecurrentSuite extends munit.FunSuite:
         assertEquals(CountDriver.calls(control, label), CountDriver.calls(trace, label), label)
       val changed = CountDriver.calls(control, "conv resumed")
       CountDriver.report("conv resumed with extra calls", changed)
-      assertEquals(changed, ("copy 512" :: CountDriver.ControlCalls) ++ cResumedBody)
+      assertEquals(changed, ("copy 512" :: "upload 32" :: CountDriver.ControlCalls) ++ cDirect)
+    }
+  }
+
+  test("of 40 steps for 1, 2 and 4 conversations, those after the fourth are replayed, but none where the memory has matrices") {
+    CountDriver.withDriver("count-driver-recurrent-long") { root =>
+      val trace = CountDriver.walk(root, "scallama.cuda.CountDriverRecurrentLongProbe", CountDriverRecurrentLongProbe.steps,
+        extraEnv = Map("RECORDING_VOCAB" -> "32"))
+      for conversations <- CountDriverRecurrentLongProbe.Conversations do
+        def calls(kind: String) = CountDriver.calls(trace, s"$kind-$conversations")
+        val (conv, delta) = (calls("conv"), calls("delta"))
+        assertEquals(conv.count(_ == "replay"), CountDriverRecurrentLongProbe.Replayed, clues(conversations))
+        assert(!conv.exists(_.startsWith("launch ")), clues(conversations))
+        assert(!delta.exists(call => call == "replay" || call == "graph" || call.startsWith("copy-async ")), clues(conversations))
     }
   }
 
@@ -114,7 +132,8 @@ object CountDriverRecurrentProbe:
   val steps: List[String] = List(
     "delta prompt", "delta decode 1", "delta decode 2", "delta mark", "delta branch",
     "delta mark 2", "delta rewind", "delta resumed", "delta mark reuse", "delta fork", "delta forked",
-    "conv prompt", "conv decode 1", "conv decode 2", "conv mark", "conv branch", "conv rewind", "conv resumed",
+    "conv prompt", "conv decode 1", "conv decode 2", "conv decode 3", "conv decode 4", "conv decode 5",
+    "conv mark", "conv branch", "conv rewind", "conv resumed",
   )
 
   private def evalStep(model: Transformer, session: model.Session, inputs: Array[Input], label: String, meanwhile: () => Unit = () => ()): Int =
@@ -159,14 +178,15 @@ object CountDriverRecurrentProbe:
       Using.resource(model.newSession(64)) { session =>
         val scratch = Option.when(extra)(gpu.alloc(1))
         val prompt = Input.tokens(Array(1, 2, 4, 5))
-        val t1 = evalStep(model, session, prompt, "conv prompt")
-        val t2 = evalStep(model, session, Array(Input.token(t1)), "conv decode 1")
-        val t3 = evalStep(model, session, Array(Input.token(t2)), "conv decode 2")
+        val first = evalStep(model, session, prompt, "conv prompt")
+        val last = (1 to 5).foldLeft(first)((token, i) => evalStep(model, session, Array(Input.token(token)), s"conv decode $i"))
         marked("conv mark")(session.mark())
-        evalStep(model, session, Input.tokens(Array(t3, 6)), "conv branch"): Unit
-        marked("conv rewind")(require(session.truncate(6) == 6))
+        val markedAt = session.position
+        evalStep(model, session, Input.tokens(Array(last, 6)), "conv branch"): Unit
+        marked("conv rewind")(require(session.truncate(markedAt) == markedAt))
         evalStep(model, session, Array(Input.token(7)), "conv resumed",
           meanwhile = () => scratch.foreach(CountDriver.injectControl(gpu, _))): Unit
+        require(gpu.foreseenPasses == Some(EarlyLaunches(1L, 0L)), s"unexpected counts: ${gpu.foreseenPasses}")
       }
     }
 
@@ -175,4 +195,35 @@ object CountDriverRecurrentProbe:
     val extra = args.contains("extra")
     RecurrentModelFile.file(delta = true, context = 64)(runDelta)
     RecurrentModelFile.file(delta = false, context = 64)(runConv(_, extra))
+    println("finished")
+
+object CountDriverRecurrentLongProbe:
+  val Conversations = Seq(1, 2, 4)
+  private val Steps = 40
+  /** The first step makes room for attention, and the next three record the pass. */
+  private val Recording = 4
+  val Replayed: Int = Steps - Recording
+  val steps: List[String] = for kind <- List("delta", "conv"); n <- Conversations.toList yield s"$kind-$n"
+
+  private def run(file: GgufFile, kind: String, conversations: Int): Unit =
+    Using.resource(CudaBackend(exact = true)) { gpu =>
+      val model = Transformer(gpu, file, maxBatch = 16)
+      model.calibrate(conversations, 64)
+      val sessions = Vector.fill(conversations)(model.newSession(64))
+      def step(inputs: Array[Input]): Unit =
+        for logits <- model.evalTogether(sessions.map(_ -> inputs)) do require(argMax(logits.length)(logits(_)) == 3)
+      try
+        step(Input.tokens(Array(1, 2, 4, 5)))
+        for _ <- 1 to Recording do step(Array(Input.token(3)))
+        println(s"$kind-$conversations")
+        for _ <- 1 to Replayed do step(Array(Input.token(3)))
+        println("end")
+        require(gpu.foreseenPasses.exists(_.repeated == 0L), s"$kind-$conversations: ${gpu.foreseenPasses}")
+      finally sessions.foreach(_.close())
+    }
+
+  def main(args: Array[String]): Unit =
+    CountDriver.verifyLoaded()
+    for (kind, delta) <- Seq("delta" -> true, "conv" -> false) do
+      RecurrentModelFile.file(delta = delta, context = 64)(file => Conversations.foreach(run(file, kind, _)))
     println("finished")

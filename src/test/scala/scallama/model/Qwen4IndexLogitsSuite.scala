@@ -71,7 +71,7 @@ class Qwen4IndexLogitsSuite extends munit.FunSuite:
         read(prompt.drop(donor.position), "prompt")
         assertEquals(donor.position, prompt.length)
         assert(donor.reservedPositions >= prompt.length)
-        assertEquals(Fork.gives(donor, next, fork.history.sourceKeys), at)
+        assertEquals(Fork.sharedPrefix(donor, next, fork.history.sourceKeys), at)
         assertEquals(Fork(model)(donor, fork, next, at), at)
 
         // Go backwards so each mark is still there. Complete the open block a token at a time.

@@ -92,8 +92,8 @@ class Lfm2MoeTemplateSuite extends munit.FunSuite:
       val reader = ResponseReader(format, think, Nil)
       val text = (if opens then "" else "<think>") + "now</think>later"
       val parts = text.grouped(2).flatMap(reader.feed(_)).toList ++ reader.finish()
-      assertEquals(parts.collect { case Piece.Reasoning(value) => value }.mkString, "now")
-      assertEquals(parts.collect { case Piece.Content(value) => value }.mkString, "later")
+      assertEquals(parts.collect { case ResponseEvent.Reasoning(value) => value }.mkString, "now")
+      assertEquals(parts.collect { case ResponseEvent.Content(value) => value }.mkString, "later")
 
   private def ids(encoder: PromptEncoder, prompt: Prompt): List[Int] =
     val encoded = encoder.encode(prompt).fold(problem => fail(problem.message), identity)

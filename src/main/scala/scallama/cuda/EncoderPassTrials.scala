@@ -1,14 +1,14 @@
 package scallama.cuda
 
 import scallama.withValue
-import scallama.backend.TrialReading
+import scallama.backend.TrialConditions
 import scala.collection.mutable
 
 /** For one worker and passes with one text of one exact length. Change one matrix shape (or attention
   * geometry) at a time. Every sample is an actual request that ends in a readback.
   */
 private[cuda] final class EncoderPassTrials(choices: Seq[EncoderPassTrials.Choice], now: () => Long = System.nanoTime,
-    read: () => TrialReading = () => TrialReading()):
+    read: () => TrialConditions = () => TrialConditions()):
   private final class Attempt(val choice: EncoderPassTrials.Choice, val repeated: Boolean = false):
     lazy val start = read().withoutClocks
     val times = mutable.ArrayBuffer.empty[Long]

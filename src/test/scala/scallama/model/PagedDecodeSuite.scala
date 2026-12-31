@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.Fixtures
-import scallama.backend.{CpuBackend, Foreseen, KvCacheType}
+import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 
@@ -54,7 +54,7 @@ class PagedDecodeSuite extends munit.FunSuite:
       val before = gpu.pagedAttentionUsage.gatheredRows
       val later = Iterator.iterate(first)(before => model.evalTogether(sessions.zip(before).map((session, logits) => session -> Array(Input.token(likeliest(logits))))).map(_.clone()))
         .slice(1, steps + 1).toSeq
-      val Foreseen(ahead, missed) = gpu.foreseenPasses.getOrElse(Foreseen(0L, 0L))
+      val EarlyLaunches(ahead, missed) = gpu.foreseenPasses.getOrElse(EarlyLaunches(0L, 0L))
       Decoded(first ++ later.flatten, ahead, missed, gpu.pagedAttentionUsage.gatheredRows - before)
     }
 
@@ -136,7 +136,7 @@ class PagedDecodeSuite extends munit.FunSuite:
         // A slot joins a warm pair, then leaves it. Both width changes retire the old graph.
         val three  = steps(Seq(reader, donor, third), after.last :+ thirdScores, 12)
         val pair   = steps(Seq(reader, donor), three.last.take(2), 12)
-        val Foreseen(ahead, missed) = gpu.foreseenPasses.getOrElse(Foreseen(0L, 0L))
+        val EarlyLaunches(ahead, missed) = gpu.foreseenPasses.getOrElse(EarlyLaunches(0L, 0L))
         Decoded(Seq(first, second, again) ++ (both ++ alone ++ after ++ three ++ pair).flatten, ahead, missed)
       }
     val (ahead, walked) = (run(foresight = true), run(foresight = false))

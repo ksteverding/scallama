@@ -10,8 +10,9 @@ import scallama.model.ModelConfig
   * @param remembers whether the model has layers with a recurrent memory, which cannot go back to an earlier
   *                  point in the text
   * @param bytes     the size of the file that holds its weights
-  * @param together  whether that decoder drafts for several requests at once. A Gemma 4 assistant does, in the
-  *                  passes that the requests share (`Drafting`); an ordinary draft model takes one at a time
+  * @param together  whether the engine drafts with it by itself for several requests at once, in the passes that
+  *                  they share (`Drafting`). It does so with a Gemma 4 assistant. An ordinary draft model takes memory
+  *                  for every request, so with several slots it drafts only where it is asked for
   */
 final case class SpeculationFacts(paired: Boolean, generates: Boolean, remembers: Boolean, bytes: Long, together: Boolean = false)
 
@@ -22,8 +23,8 @@ enum Speculation:
   /** The model's own assistant drafts for it. */
   case Assistant
 
-  /** The model comes with a draft model, and several requests together keep it idle: one request
-    * at a time would use it.
+  /** The model comes with a draft model that the engine takes by itself for one request at a time,
+    * and there are several slots.
     */
   case AssistantIdle
 

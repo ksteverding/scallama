@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.backend.{DeltaShape, ExpertRouting, LatentExperts, NemoOps}
 import scallama.cuda.CudaBackend.{DevBuf, DevWeight}
-import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
+import scallama.gguf.{GgmlType, TensorInfo}
 
 /** Fixed stream coefficients and ungated experts for NemoChonk. The index is kept
   * with the sequence, and each expert set joins the cache at load.
@@ -12,9 +12,8 @@ private[cuda] final class CudaNemo(card: CudaBackend) extends NemoOps[DevBuf, De
   private val attention = card.streamOps.get.nemo
   export attention.{choose, prefix}
 
-  override def check(file: GgufFile, headDim: Int, context: Int): Unit =
+  override def check(headDim: Int, context: Int): Unit =
     require(headDim <= 256 && context <= (1 << 24), "NemoChonk CUDA supports heads up to 256 values and positions up to 2^24")
-    file.tensors.valuesIterator.foreach(CudaNemo.checkWeight)
 
   def router(input: DevBuf, n: Int, weight: DevWeight, scores: DevBuf): Unit =
     card.setup.products.router(input.ptr, n, weight, scores.ptr)
@@ -48,18 +47,3 @@ private[cuda] final class CudaNemo(card: CudaBackend) extends NemoOps[DevBuf, De
     require(bias.tpe == GgmlType.F32, "NemoChonk needs F32 expert selection bias")
     val set = card.setup.expertStore.registerUngated(up, down, used)
     (x, scores, n, out) => experts.ungated(x.ptr, scores.ptr, n, set, bias.ptr, used, routing, out.ptr)
-
-private[cuda] object CudaNemo:
-  /** The small vectors, the convolution and the router go straight to float kernels.
-    * The stream matrices and the indexer's signed weights have only a few values, so
-    * `NemoWeights` turns them into floats from any format.
-    */
-  def checkWeight(t: TensorInfo): Unit =
-    import GgmlType.*
-    val name = t.name
-    val packed =
-      if t.shape.length == 1 || name.endsWith(".ssm_conv1d.weight") || name.endsWith(".ffn_gate_inp.weight") then false
-      else if name.endsWith("_mix.weight") || name.endsWith(".indexer.proj.weight") then true
-      else if name.endsWith("_exps.weight") then t.tpe == MXFP4
-      else Set(Q8_0, Q6_K, Q4_K)(t.tpe)
-    require(t.tpe == F32 || packed, s"NemoChonk on CUDA does not support ${t.tpe} for $name")

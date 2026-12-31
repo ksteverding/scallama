@@ -7,7 +7,7 @@ class NullModelSuite extends munit.FunSuite:
   private val caps = AgentHistory.Capabilities(images = false, commentary = false)
   private def messages = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "hi")))
 
-  private def check(body: ujson.Obj)(read: Array[Byte] => Either[Refusal, Parsed]): Unit =
+  private def check(body: ujson.Obj)(read: Array[Byte] => Either[HttpError, Parsed]): Unit =
     def parse() = read(body.render().getBytes(UTF_8))
     val omitted = parse()
     assert(omitted.isRight, omitted)

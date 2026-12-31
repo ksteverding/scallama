@@ -125,6 +125,14 @@ int cuMemcpyDtoH_v2(void *dst, uint64_t src, size_t bytes) {
         ((float *)dst)[3] = 1.0f;
         return 0;
     }
+    // A top-1 rehearsal returns the winning index and its score for each row.
+    if (bytes > 0 && bytes <= env_size("RECORDING_TOP_ROWS", 0) * 2 * sizeof(int) && bytes % (2 * sizeof(int)) == 0) {
+        for (size_t i = 0; i < bytes / sizeof(int); i += 2) {
+            ((int *)dst)[i] = 3;
+            ((float *)dst)[i + 1] = 1.0f;
+        }
+        return 0;
+    }
     size_t used = env_size("RECORDING_ROUTER_IDS", 0);
     if (used > 0 && bytes > 0 && bytes % (used * sizeof(float)) == 0) {
         float *w = (float *)dst;
@@ -139,10 +147,13 @@ int cuMemcpyDtoHAsync_v2(void *dst, uint64_t src, size_t bytes, void *stream) {
     record("download-async", bytes);
     size_t experts = env_size("RECORDING_ROUTER_EXPERTS", 0);
     size_t used = env_size("RECORDING_ROUTER_IDS", 0);
-    if (used > 0 && experts >= used && bytes > 0 && bytes % (used * sizeof(int)) == 0) {
-        size_t rows = bytes / (used * sizeof(int));
+    if (used > 0 && experts >= used && bytes > 0 && bytes % (used * (sizeof(float) + sizeof(int))) == 0) {
+        size_t rows = bytes / (used * (sizeof(float) + sizeof(int)));
+        size_t count = rows * used;
         size_t base = rows == 1 ? ((router_singles++ / 4) * used) % experts : 0;
-        int *ids = (int *)dst;
+        float *w = (float *)dst;
+        int *ids = (int *)(w + count);
+        for (size_t i = 0; i < count; ++i) w[i] = 1.0f / (float)used;
         for (size_t r = 0; r < rows; ++r)
             for (size_t k = 0; k < used; ++k)
                 ids[r * used + k] = (int)((base + r * used + k) % experts);

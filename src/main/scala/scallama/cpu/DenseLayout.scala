@@ -47,7 +47,7 @@ private[scallama] object DenseLayout:
     val next = close.minBy(l => (other(l), primary(l), l.ordinal))
     if other(next) <= 0.90 * other(best) then next else best
 
-  private def mixed(one: Double, eight: Double) = (5 * one + eight / DenseTrial.Burst) / 6
+  private def mixed(one: Double, eight: Double) = (5 * one + eight / DenseTrial.BatchRows) / 6
   /** Keep close single-row contenders for draft pricing. When the loss is wide, even free
     * prompt rows must bring the candidate within the mixed score's tie window.
     */
@@ -58,8 +58,8 @@ private[scallama] object DenseLayout:
     * per row of an eight-row pass.
     */
   def plain(times: Map[DenseLayout, DenseTimes]): DenseLayout =
-    def prompt(l: DenseLayout) = times(l)(DenseTrial.Burst) / DenseTrial.Burst
-    rank(times.map((l, t) => l -> mixed(t.one, t(DenseTrial.Burst))), prompt)
+    def prompt(l: DenseLayout) = times(l)(DenseTrial.BatchRows) / DenseTrial.BatchRows
+    rank(times.map((l, t) => l -> mixed(t.one, t(DenseTrial.BatchRows))), prompt)
 
   def drafting(costs: Map[DenseLayout, DenseDraftCost], limit: Int): DenseLayout =
     rank(costs.map((l, c) => l -> c.perToken(c.bestWidth(limit))), l => costs(l).paired)

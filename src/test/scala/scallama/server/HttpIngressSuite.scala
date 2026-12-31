@@ -272,7 +272,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
         val began = new CountDownLatch(1)
         val queued = new CountDownLatch(1)
         val reply = new java.util.concurrent.CompletableFuture[Either[scallama.Rejection, Unit]]()
-        val command = scallama.Command.Aside(() => {
+        val command = scallama.Command.BetweenPasses(() => {
           began.countDown()
           require(queued.await(10, TimeUnit.SECONDS))
           throw OutOfMemoryError("Java heap space")
@@ -313,7 +313,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
     val ingress = HttpIngress(limits)
     val out = ByteArrayOutputStream()
     val ex = new Exchange("/v1/chat/completions", ByteArrayInputStream(Array.emptyByteArray), out)
-    ingress.refuse(ex, Refusal.of(scallama.Rejection.NoCapacity("no room for another sequence slot")))
+    ingress.refuse(ex, HttpError.of(scallama.Rejection.NoCapacity("no room for another sequence slot")))
     assertEquals(ex.status, 503)
     assertEquals(ex.headers.getFirst("Retry-After"), "7")
     assertEquals(ujson.read(out.toByteArray)("error")("code").str, "capacity_exhausted")
@@ -379,8 +379,8 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
             (ex, out)
           val held = ingress.memory.preparation()
           val largest = limits.preparationBytes - (64L << 10)
-          assert(held.reserve(largest + 1)(_ => Refusal.of(scallama.Rejection.Busy)).isLeft)
-          assert(held.reserve(largest)(_ => Refusal.of(scallama.Rejection.Busy)).isRight)
+          assert(held.reserve(largest + 1)(_ => HttpError.of(scallama.Rejection.Busy)).isLeft)
+          assert(held.reserve(largest)(_ => HttpError.of(scallama.Rejection.Busy)).isRight)
           try
             assertEquals(post(ujson.Str("hi"))._1.status, 200)
             for stream <- Seq(false, true) do
@@ -573,7 +573,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
         val routes = OpenAiRoutes(engine, None, ingress, WorkQueue(limits))
         def available(): Boolean =
           val other = ingress.memory.preparation()
-          try other.reserve(65536)(_ => Refusal.of(scallama.Rejection.Busy)).isRight
+          try other.reserve(65536)(_ => HttpError.of(scallama.Rejection.Busy)).isRight
           finally other.release()
         val atSubmission = AtomicBoolean()
         engine.submitHook.set { case "before" => atSubmission.set(available()); case _ => () }

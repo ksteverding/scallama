@@ -60,7 +60,23 @@ class LinearAttentionSuite extends munit.FunSuite:
     b.read(out, 0, read)
     read
 
-  private val shapes = Seq(DeltaShape(16, 16, 128, 4), DeltaShape(4, 8, 64, 4), DeltaShape(2, 6, 32, 3), DeltaShape(2, 4, 80, 4), DeltaShape(2, 4, 96, 4), DeltaShape(2, 2, 256, 2))
+  private val flashNext = DeltaShape(16, 48, 128, 4, sigmoidGate = true)
+
+  test("Flash Next uses the same query for value heads 0, 16 and 32, with a nonzero sigmoid gate at zero") {
+    val in = Inputs(flashNext, 1, 47)
+    import flashNext.*
+    // Only query zero is parallel to its key. All keys and values have just their first component.
+    java.util.Arrays.fill(in.mixed, 0f)
+    java.util.Arrays.fill(in.gate, 0f)
+    for h <- 0 until keyHeads do
+      in.mixed(h * headDim + (if h == 0 then 0 else 1)) = 1f
+      in.mixed(keyDim + h * headDim) = 1f
+    for h <- 0 until valueHeads do in.mixed(2 * keyDim + h * headDim) = 1f
+    val out = outputs(cpu, in, Seq(Seq((0, 0, 1))))
+    assertEquals(out.indices.filter(i => out(i) != 0f).toList, List(0, 16 * 128, 32 * 128))
+  }
+
+  private val shapes = Seq(flashNext, DeltaShape(16, 16, 128, 4), DeltaShape(4, 8, 64, 4), DeltaShape(2, 6, 32, 3), DeltaShape(2, 4, 80, 4), DeltaShape(2, 4, 96, 4), DeltaShape(2, 2, 256, 2))
 
   for shape <- shapes do
     test(s"the delta rule on the device agrees with the reference: $shape") {
@@ -208,6 +224,23 @@ class LinearAttentionSuite extends munit.FunSuite:
     val alone     = outputs(gpu, inMixed, Seq(Seq((0, 0, 72)), Seq((1, 72, 1)), Seq((2, 73, 7))))
     val together  = outputs(gpu, inMixed, Seq(Seq((0, 0, 72), (1, 72, 1), (2, 73, 7))))
     assert(relativeError(together, alone) < 1e-5)
+  }
+
+  test("Flash Next's sigmoid-gated delta rule agrees with the CPU for 65 rows together and one at a time") {
+    val device = gpu
+    val in = Inputs(flashNext, 65, 365)
+    val whole = Seq(Seq((0, 0, in.rows)))
+    val expected = outputs(cpu, in, whole)
+    val prompt = outputs(device, in, whole)
+    val decoded = outputs(device, in, (0 until in.rows).map(r => Seq((0, r, 1))))
+    assert(expected.exists(_ != 0f) && expected.forall(_.isFinite))
+    assert(prompt.forall(_.isFinite) && decoded.forall(_.isFinite))
+    val promptError = relativeError(prompt, expected)
+    val decodeError = relativeError(decoded, expected)
+    val stepError = relativeError(prompt, decoded)
+    assert(promptError < 2e-3, clues(promptError))
+    assert(decodeError < 2e-4, clues(decodeError))
+    assert(stepError < 2e-3, clues(stepError))
   }
 
   private val small = DeltaShape(4, 8, 64, 4)

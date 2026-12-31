@@ -53,7 +53,7 @@ class RowSharingSuite extends munit.FunSuite:
     assertEquals(chosen.withWay(3, Way.Tiles(4)).written, "2 2 t4 2 2 2 2 2 eights eights")
     // Five to eight input rows go as eight do, and more than eight are another choice.
     assertEquals(chosen.withWay(8, Way.Tiles(8)).written, "2 2 2 2 t8 t8 t8 t8 eights eights")
-    assertEquals(AtWork.toSeq, Seq(2, 3, 4, 8))
+    assertEquals(ServingRows.toSeq, Seq(2, 3, 4, 8))
   }
 
   test("a choice is kept by format, width and the rows of the matrices, so models with other matrices of a width do not share it") {

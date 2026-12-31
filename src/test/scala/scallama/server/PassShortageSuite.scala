@@ -34,7 +34,7 @@ class PassShortageSuite extends munit.FunSuite:
           val began = CountDownLatch(1)
           val queued = CountDownLatch(2)
           val reply = CompletableFuture[Either[Rejection, Unit]]()
-          val pause = Command.Aside(() => {
+          val pause = Command.BetweenPasses(() => {
             began.countDown()
             require(queued.await(10, TimeUnit.SECONDS))
           }, reply)
@@ -58,7 +58,7 @@ class PassShortageSuite extends munit.FunSuite:
     val error = new RuntimeException("state") with scallama.backend.MemoryFault:
       val outOfMemory = true
       val terminal = false
-    assertEquals(Refusal.failure(error), Refusal.of(Rejection.OutOfMemory("state")))
+    assertEquals(HttpError.failure(error), HttpError.of(Rejection.OutOfMemory("state")))
     error.addSuppressed(IllegalStateException("release"))
-    assertEquals(Refusal.failure(error).status, 500)
+    assertEquals(HttpError.failure(error).status, 500)
   }

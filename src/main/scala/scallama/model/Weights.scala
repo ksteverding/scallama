@@ -11,7 +11,7 @@ import scala.collection.mutable
   * taken from the key projection, biases, a gate on the output of attention, experts,
   * and layers of linear attention or convolution. The file's tensors decide which parts are used.
   */
-private[model] final class Weights[B <: Backend & Singleton](val backend: B, gguf: GgufFile, config: ModelConfig, val first: Int = 0, end: Option[Int] = None, positions: Int = 0, offset: Int = 0):
+private[model] final class Weights[B <: Backend & Singleton](val backend: B, gguf: GgufFile, config: ModelConfig, val first: Int = 0, end: Option[Int] = None, positions: Int = 0, offset: Int = 0, finalNorm: Boolean = true):
   import backend.Weight
   import config.*
   require(!architecture.denseFirst || backend.supportsExpertRouting(expertRouting),
@@ -35,7 +35,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     * output is normalized (`denseAfter`, `routedAfter`), and the block outputs the sum of the
     * two. The router reads the same input as the experts, including the gains on that input.
     */
-  final case class Beside(dense: Dense, denseAfter: Weight, routed: Routed, routedBefore: Weight, routedAfter: Weight) extends FeedForward
+  final case class DenseRouted(dense: Dense, denseAfter: Weight, routed: Routed, routedBefore: Weight, routedAfter: Weight) extends FeedForward
 
   /** What lets the tokens of a sequence see each other in a layer. */
   sealed trait Mixer
@@ -176,8 +176,9 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       requirePlain("token_types.weight")
       requirePlain(outputTensor.getOrElse(embedding).name)
   validateShapes()
-  // Gemma 4's expert pass takes two factors as they are stored (`fusedRouted`).
-  Factors.requireRead(gguf)(t => architecture == Architecture.Gemma4 && (t.name.endsWith(".ffn_down_exps.scale") || t.name.endsWith(".ffn_gate_inp.scale")))
+  // Gemma 4's pass takes two factors as they are stored, beside experts with gate and up in one tensor (`fusedRouted`).
+  Factors.requireRead(gguf)(t => architecture == Architecture.Gemma4 && Seq("ffn_down_exps.scale", "ffn_gate_inp.scale").exists(name =>
+    t.name.endsWith(s".$name") && gguf.tensors.contains(t.name.stripSuffix(name) + "ffn_gate_up_exps.weight")))
 
   final class Layer(i: Int):
     private val number = offset + i
@@ -384,7 +385,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       case None => routed(router)
       case Some(gateUp) =>
         val before = tensor("pre_ffw_norm_2")
-        Beside(dense(), gain(tensor("post_ffw_norm_1"), dim), fusedRouted(router, gateUp, before), backend.weight(before), gain(tensor("post_ffw_norm_2"), dim))
+        DenseRouted(dense(), gain(tensor("post_ffw_norm_1"), dim), fusedRouted(router, gateUp, before), backend.weight(before), gain(tensor("post_ffw_norm_2"), dim))
 
     val ffn: FeedForward = if architecture == Architecture.Flint then flintFfn else find("ffn_gate_inp").fold[FeedForward](dense())(withExperts)
     val ffnPostNorm: Option[Weight] = if streams.isDefined then None else optionalGain("post_ffw_norm", dim)
@@ -405,7 +406,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         case Routed(router, _, shared) =>
           Option.unless(tensor("ffn_gate_inp").tpe == GgmlType.F32)(router).toSeq ++ shared.toSeq.flatMap(s => Seq(s.expert.gate, s.expert.up, s.expert.down))
         // Its router is made F32 at load.
-        case Beside(dense, _, _, _, _) => Seq(dense.gate, dense.up, dense.down)
+        case DenseRouted(dense, _, _, _, _) => Seq(dense.gate, dense.up, dense.down)
       ofMixer ++ ofFeedForward
 
   ropeAxes.foreach(backend.prepareRotation)
@@ -498,7 +499,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
   def batched(from: Int): Seq[Seq[Weight]] =
     lightningWeights.fold(nano.fold(blocks.toSeq.drop(from - first).map(_.batched))(_.layers.toSeq.map(_.batched)))(_.batched)
 
-  val lightningWeights = lightning.map(shape => LightningWeights[backend.type](backend, gguf, config, shape))
+  val lightningWeights = lightning.map(shape => LightningWeights[backend.type](backend, gguf, config, shape, offset))
   val nano = nemo.map(shape => NemoWeights[backend.type](backend, gguf, config, shape))
   val looped: Option[LoopWeights[backend.type]] = looping.map { shape =>
     require(first == 0 && end.isEmpty, "a looped model is not split between devices")
@@ -516,7 +517,7 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
       case _        => false
   }
   // LFM2 names its last norm `token_embd_norm`, the name of the norm after the embeddings.
-  val outNorm: Option[Weight] = outputNormTensor.map(backend.weight)
+  val outNorm: Option[Weight] = if finalNorm then outputNormTensor.map(backend.weight) else None
   val streamed: Option[StreamWeights[backend.type]] = streams.map { shape =>
     require(first == 0 && end.isEmpty, "a model of several streams is not split between devices")
     StreamWeights[backend.type](backend, gguf, config, shape, offset)

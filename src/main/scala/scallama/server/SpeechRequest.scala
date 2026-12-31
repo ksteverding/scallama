@@ -1,6 +1,6 @@
 package scallama.server
 
-import scallama.Spoken
+import scallama.SpeechResult
 import scallama.audio.Waveform
 
 /** The form in which `/v1/audio/speech` sends sound. `Pcm` is the bare samples: 16 bits, low byte first. */
@@ -10,7 +10,7 @@ private[server] enum SpeechFormat(val name: String):
 
   def contentType: String = s"audio/$name"
 
-  def encode(said: Spoken): Array[Byte] = this match
+  def encode(said: SpeechResult): Array[Byte] = this match
     case Wav => Waveform.encode(said.samples, said.rate)
     case Pcm => Waveform.pcm(said.samples)
 
@@ -29,15 +29,15 @@ private[server] object SpeechRequest:
     for
       json    <- RequestParser.document(body)
       request <- JsonFields.request(json)
-      text    <- request.text("input").filter(_.nonEmpty).toRight(Refusal.invalid("'input' must be the text to read out"))
+      text    <- request.text("input").filter(_.nonEmpty).toRight(HttpError.invalid("'input' must be the text to read out"))
       format  <- format(request)
       stream  <- stream(request)
     yield SpeechRequest(text, request.text("voice").getOrElse("female"), request.text("language").getOrElse("en"), format, stream)
 
   private def format(request: JsonFields): Result[SpeechFormat] =
     request.raw("response_format").fold(Right(SpeechFormat.Wav)) { value =>
-      SpeechFormat.values.find(format => value.strOpt.contains(format.name)).toRight(Refusal.invalid("'response_format' is wav or pcm"))
+      SpeechFormat.values.find(format => value.strOpt.contains(format.name)).toRight(HttpError.invalid("'response_format' is wav or pcm"))
     }
 
   private def stream(request: JsonFields): Result[Boolean] =
-    request.raw("stream").fold(Right(false))(_.boolOpt.toRight(Refusal.invalid("'stream' is true or false")))
+    request.raw("stream").fold(Right(false))(_.boolOpt.toRight(HttpError.invalid("'stream' is true or false")))

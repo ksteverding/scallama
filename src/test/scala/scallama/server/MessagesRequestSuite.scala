@@ -15,10 +15,10 @@ class MessagesRequestSuite extends munit.FunSuite:
       images: Boolean = false): RequestParser =
     RequestParser("test", true, images, false, toolFormat = format, thinksUnasked = thinksUnasked)
 
-  private def parse(obj: ujson.Obj, p: RequestParser = parser(), capabilities: AgentHistory.Capabilities = caps): Either[Refusal, MessagesRequest.Reading] =
+  private def parse(obj: ujson.Obj, p: RequestParser = parser(), capabilities: AgentHistory.Capabilities = caps): Either[HttpError, MessagesRequest.ParsedRequest] =
     MessagesRequest.parse(obj.render().getBytes(UTF_8), p, capabilities)
 
-  private def asChat(reading: MessagesRequest.Reading): Prompt.Chat = reading.parsed.request.prompt match
+  private def asChat(reading: MessagesRequest.ParsedRequest): Prompt.Chat = reading.parsed.request.prompt match
     case chat: Prompt.Chat => chat
     case other => fail(s"expected a chat prompt, got $other")
 
@@ -190,7 +190,7 @@ class MessagesRequestSuite extends munit.FunSuite:
     val tool = asChat(history).messages(1)
     assertEquals((tool.role, tool.content), (Role.Tool, "Error: bad"))
 
-    def toolHistory(blocks: ujson.Value*): Either[Refusal, MessagesRequest.Reading] =
+    def toolHistory(blocks: ujson.Value*): Either[HttpError, MessagesRequest.ParsedRequest] =
       parse(body("messages" -> ujson.Arr(
         ujson.Obj("role" -> "assistant", "content" -> ujson.Arr(call)),
         ujson.Obj("role" -> "user", "content" -> ujson.Arr(ujson.Obj("type" -> "tool_result", "tool_use_id" -> "t1", "content" -> ujson.Arr.from(blocks)))),
@@ -298,24 +298,24 @@ class MessagesRequestSuite extends munit.FunSuite:
   }
 
   test("Messages errors use the protocol's type names and the prompt-too-long words") {
-    assertEquals(Refusal.of(Rejection.ContextOverflow(100, 64)).messages,
+    assertEquals(HttpError.of(Rejection.ContextOverflow(100, 64)).messages,
       ujson.Obj("type" -> "error", "error" -> ujson.Obj("type" -> "invalid_request_error", "message" -> "prompt is too long: 100 tokens > 64 maximum")))
-    assertEquals(Refusal.of(Rejection.PromptOverflow(100, 64)).messages("error")("message").str,
+    assertEquals(HttpError.of(Rejection.PromptOverflow(100, 64)).messages("error")("message").str,
       "prompt is too long: 100 tokens > 64 maximum")
     // Crush reads the two numbers out of just these words, and compacts; it does not look at the code.
     val words = """maximum context length is (\d+) tokens.*?resulted in (\d+) tokens""".r.unanchored
     for reason <- Seq(Rejection.ContextOverflow(100, 64), Rejection.ImageContextOverflow(100, 64)) do
-      val error = Refusal.of(reason).json()("error")
+      val error = HttpError.of(reason).json()("error")
       assertEquals(error("code").str, "context_length_exceeded")
       error("message").str match
         case words(most, needed) => assertEquals((most, needed), ("64", "100"))
         case other               => fail(other)
-    assertEquals(Refusal(404, "model_not_found", "no").messages("error")("type").str, "not_found_error")
-    assertEquals(Refusal(413, "request_too_large", "big").messages("error")("type").str, "request_too_large")
-    assertEquals(Refusal(504, "request_timeout", "slow").messages("error")("type").str, "timeout_error")
-    assertEquals(Refusal(405, "method_not_allowed", "use POST").messages("error")("type").str, "invalid_request_error")
-    assertEquals(Refusal(503, "server_busy", "busy").messages("error")("type").str, "overloaded_error")
-    assertEquals(Refusal(500, "tool_call_missing", "none").messages("error")("type").str, "api_error")
+    assertEquals(HttpError(404, "model_not_found", "no").messages("error")("type").str, "not_found_error")
+    assertEquals(HttpError(413, "request_too_large", "big").messages("error")("type").str, "request_too_large")
+    assertEquals(HttpError(504, "request_timeout", "slow").messages("error")("type").str, "timeout_error")
+    assertEquals(HttpError(405, "method_not_allowed", "use POST").messages("error")("type").str, "invalid_request_error")
+    assertEquals(HttpError(503, "server_busy", "busy").messages("error")("type").str, "overloaded_error")
+    assertEquals(HttpError(500, "tool_call_missing", "none").messages("error")("type").str, "api_error")
   }
 
   test("whole Messages answers are built from the collected blocks with usage and stop reasons") {

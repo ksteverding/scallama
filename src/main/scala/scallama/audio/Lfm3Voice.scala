@@ -280,9 +280,9 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     * order and looks back, so the sound of a frame is ready once the frame is. The speaker has
     * one codec, so one piece of speech must finish before the next begins.
     */
-  def sounding(): scallama.Voice.Sounding = Sounding()
+  def sounding(): scallama.Voice.SpeechSynth = Sounding()
 
-  final class Sounding extends scallama.Voice.Sounding:
+  final class Sounding extends scallama.Voice.SpeechSynth:
     backend.clear(codecMemory)
     private val istft = Unwinding(Transform, Hop)
     // Each transform frame has Transform - Hop samples beyond its hop. Half of that is

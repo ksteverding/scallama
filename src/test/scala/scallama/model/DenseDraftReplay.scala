@@ -6,7 +6,7 @@ import scala.collection.mutable
 
 /** A column is one possible next output on the recorded greedy continuation.
   * + and - are judged guesses, including shadows judged by an ordinary singleton.
-  * A bonus or unprobed singleton supplies no verdict. At a gap we take a plain
+  * A bonus or an unprobed single row gives no result. At a gap we take a plain
   * step or cap a run of matches there. Guesses beyond a known rejection can be
   * priced in full since the target never consults their verdicts.
   */
@@ -59,7 +59,7 @@ private[model] object DenseDraftReplay:
     DenseDraftCost(n => 1e6 * target(n), 1e6 * alone, 1e6 * step)
 
   private val Pass = raw"Dense pass rows=(\d+) position=(\d+) ms=([\d.]+).*".r
-  private val Verdict = raw"Dense draft position=(\d+) proposed=(\d+) verified=(\d+) accepted=(\d+)".r
+  private val Checked = raw"Dense draft position=(\d+) proposed=(\d+) verified=(\d+) accepted=(\d+)".r
   private val Shadow = raw"Dense draft singleton position=(\d+) match=(true|false)".r
 
   private def median(values: Seq[Double]): Double =
@@ -87,7 +87,7 @@ private[model] object DenseDraftReplay:
       ps.filter(_._3 >= prompt).foreach { (_, n, _, ms) => times(n) :+= ms }
       val text = work.slice(ps.head._1, groups.lift(i + 1).fold(work.size)(_.head._1))
       if text.exists(_.startsWith("Dense draft position=")) then text.foreach {
-        case Verdict(pos, _, verified, accepted) => mark(pos.toInt - prompt - 1, accepted.toInt, verified.toInt)
+        case Checked(pos, _, verified, accepted) => mark(pos.toInt - prompt - 1, accepted.toInt, verified.toInt)
         case Shadow(pos, matched) => trace(pos.toInt - prompt - 1) = if matched == "true" then '+' else '-'
         case _ => ()
       }

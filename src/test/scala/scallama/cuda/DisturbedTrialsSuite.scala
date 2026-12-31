@@ -2,7 +2,7 @@ package scallama.cuda
 
 class DisturbedTrialsSuite extends munit.FunSuite:
   test("when repeated runs stall, retry a complete balanced comparison once and leave the store alone") {
-    val saved = Remembered(Kept(None), "made up")
+    val saved = MeasureStore(FileStore(None), "made up")
     val samples = Iterator.continually(Seq(100L, 100L, 400L, 400L)).flatten.flatMap(t => Seq(0L, t))
     val timer = Trials.Timer(() => (), () => samples.next())
     val launches = scala.collection.mutable.ArrayBuffer.empty[Int]
@@ -15,14 +15,14 @@ class DisturbedTrialsSuite extends munit.FunSuite:
   }
 
   test("process count, run queue and processor count can each veto even constant times") {
-    import scallama.backend.TrialReading
-    val quiet = TrialReading(sm = Some(1200), memory = Some(5000), waiting = Some(10), at = 100)
+    import scallama.backend.TrialConditions
+    val quiet = TrialConditions(sm = Some(1200), memory = Some(5000), waiting = Some(10), at = 100)
     val end = quiet.copy(at = 200)
     for busy <- Seq(end.copy(other = true),
         end.copy(processors = 1), end.copy(waiting = Some(30))) do
       for recovers <- Seq(true, false) do
         val readings = Iterator(quiet, busy, quiet, if recovers then end else busy)
-        val saved = Remembered(Kept(None), "card")
+        val saved = MeasureStore(FileStore(None), "card")
         val clock = Iterator.continually(Seq(100L, 90L, 90L, 100L)).flatten.flatMap(t => Seq(0L, t))
         val timer = Trials.Timer(() => (), () => clock.next())
         Trials.optional("rows", () => (), () => readings.next()) {
@@ -57,41 +57,41 @@ class DisturbedTrialsSuite extends munit.FunSuite:
   }
 
   test("a failure during cleanup still reaches the caller") {
-    val failure = scallama.backend.TrialReading.Disturbed("clock")
+    val failure = scallama.backend.TrialConditions.Disturbed("clock")
     failure.addSuppressed(IllegalStateException("cleanup"))
-    intercept[scallama.backend.TrialReading.Disturbed] {
+    intercept[scallama.backend.TrialConditions.Disturbed] {
       Trials.optional("product", () => ())(throw failure)
     }
   }
 
   test("a disturbed report leaves the saved row profile installed") {
-    import scallama.backend.{Measuring, TrialReading}
+    import scallama.backend.{MeasureMode, TrialConditions}
     import scallama.gguf.GgmlType
-    val store = Remembered(Kept(None), "rows")
+    val store = MeasureStore(FileStore(None), "rows")
     val rows = RowSharing.Candidates(Seq(1, 2), Nil)
     val best = RowSharing.Way.Rows(2)
-    def run(mode: Measuring) =
+    def run(mode: MeasureMode) =
       val plans = RowPlans(false, None)
       Trials.optional("rows", () => ()) {
         plans.calibrate(GgmlType.Q4_K, 2048, 8192, rows, Some(store), mode) { (wanted, _, report) =>
-          if report then throw TrialReading.Disturbed("clock")
+          if report then throw TrialConditions.Disturbed("clock")
           RowSharing.measureEach(rows, wanted, RowSharingSuite.times((w, _) => if w == best then 1.0 else 1.5))
         }
       }
       plans.sharing.get(GgmlType.Q4_K -> 2048).map(_.way(2))
-    assertEquals(run(Measuring.AsKept), Some(best))
-    assertEquals(run(Measuring.ForReport), Some(best))
+    assertEquals(run(MeasureMode.AsKept), Some(best))
+    assertEquals(run(MeasureMode.ForReport), Some(best))
   }
 
   test("a short encoder comparison gets one retry and restores the load choice") {
-    import scallama.backend.TrialReading
+    import scallama.backend.TrialConditions
     var clock = 0L
     var selected = "load"
     var visits = 0
     val choose = EncoderPassTrials.Choice("product", Vector("load", "alternative"), way => selected = way)
     val trials = EncoderPassTrials(Seq(choose), () => clock, () => {
       visits += 1
-      TrialReading(other = true)
+      TrialConditions(other = true)
     })
     for _ <- 1 to 40 do trials.run { clock += (if selected == "load" then 200L else 100L) }
     assertEquals(visits, 4)
@@ -99,10 +99,10 @@ class DisturbedTrialsSuite extends munit.FunSuite:
   }
 
   test("a clock change leaves a balanced row comparison usable but rejects an absolute cost") {
-    import scallama.backend.TrialReading
-    val start = TrialReading(sm = Some(1200), memory = Some(5000))
+    import scallama.backend.TrialConditions
+    val start = TrialConditions(sm = Some(1200), memory = Some(5000))
     for end <- Seq(start.copy(sm = Some(1100)), start.copy(memory = Some(4000))) do
-      val saved = Remembered(Kept(None), "card")
+      val saved = MeasureStore(FileStore(None), "card")
       val readings = Iterator.continually(Seq(start, end)).flatten
       val samples = Iterator.continually(Seq(100L, 90L, 90L, 100L)).flatten.flatMap(t => Seq(0L, t))
       val timer = Trials.Timer(() => (), () => samples.next())
@@ -117,36 +117,36 @@ class DisturbedTrialsSuite extends munit.FunSuite:
   }
 
   test("a refused row timing does not hide a saved batch result") {
-    import scallama.backend.Measuring
+    import scallama.backend.MeasureMode
     val before = Calibration.Measured(Seq(Calibration.Sample(Calibration.Route.RowWise, 16, 1.0)), Seq(16 -> None), 0.5)
-    val store = Remembered(Kept(None), "batches")
+    val store = MeasureStore(FileStore(None), "batches")
     var timings = 0
-    def find(what: String, priced: Boolean, measuring: Measuring) =
+    def find(what: String, priced: Boolean, measuring: MeasureMode) =
       Calibration.find(what, Some(store), priced, measuring) { _ => timings += 1; before }
-    assertEquals(find("product", priced = false, Measuring.AsKept), None)
-    assertEquals(find("product", priced = true, Measuring.AsKept).map(_.written), Some(before.written))
-    for mode <- Seq(Measuring.AsKept, Measuring.ForReport) do
+    assertEquals(find("product", priced = false, MeasureMode.AsKept), None)
+    assertEquals(find("product", priced = true, MeasureMode.AsKept).map(_.written), Some(before.written))
+    for mode <- Seq(MeasureMode.AsKept, MeasureMode.ForReport) do
       assertEquals(find("product", priced = false, mode).map(_.written), Some(before.written))
     assertEquals(timings, 1)
-    assert(find("product", priced = true, Measuring.ForReport).isDefined)
+    assert(find("product", priced = true, MeasureMode.ForReport).isDefined)
     assertEquals(timings, 2)
   }
 
   test("attention is planned on a card whose clock keeps moving") {
-    import scallama.backend.TrialReading
+    import scallama.backend.TrialConditions
     val clocks = Iterator.iterate(900)(sm => if sm >= 1200 then 900 else sm + 15)
     var plan = Option.empty[AttentionPlan.Plan]
     val times = Iterator.iterate(0L)(_ + 100L)
-    Trials.optional("attention", () => (), () => TrialReading(sm = Some(clocks.next()))) {
+    Trials.optional("attention", () => (), () => TrialConditions(sm = Some(clocks.next()))) {
       plan = Some(AttentionPlan.trial(mostRows = 2, mostReach = 256, Trials.Timer(() => (), () => times.next()))((_, _, _) => Some(() => ())))
     }
     assert(plan.exists(_.way(1, 256).isDefined))
   }
 
   test("a refused row trial reports that the default is temporary and the next load measures again") {
-    import scallama.backend.{Measuring, TrialReading}
+    import scallama.backend.{MeasureMode, TrialConditions}
     import scallama.gguf.GgmlType
-    val store = Remembered(Kept(None), "rejected")
+    val store = MeasureStore(FileStore(None), "rejected")
     val candidates = RowSharing.Candidates(Seq(1, 2), Nil)
     val format = GgmlType.Q4_K
     val output = new java.io.ByteArrayOutputStream()
@@ -155,8 +155,8 @@ class DisturbedTrialsSuite extends munit.FunSuite:
       val samples = Iterator.continually(Seq(90L, 100L, 100L, 90L)).flatten.flatMap(t => Seq(0L, t))
       val timer = Trials.Timer(() => (), () => samples.next())
       Console.withErr(output) {
-        Trials.optional("rows", () => (), () => TrialReading(other = busy)) {
-          plans.calibrate(format, 2048, 8192, candidates, Some(store), Measuring.AsKept) { (wanted, _, _) =>
+        Trials.optional("rows", () => (), () => TrialConditions(other = busy)) {
+          plans.calibrate(format, 2048, 8192, candidates, Some(store), MeasureMode.AsKept) { (wanted, _, _) =>
             RowSharing.measureEach(candidates, wanted, (ways, _) => timer.compare(ways, _ => ())(_ => ()))
           }
         }
@@ -174,13 +174,13 @@ class DisturbedTrialsSuite extends munit.FunSuite:
     var clock = 0L
     var selected = "load"
     val choice = EncoderPassTrials.Choice("product", Vector("load", "alternative"), way => selected = way)
-    val trials = EncoderPassTrials(Seq(choice), () => clock, () => scallama.backend.TrialReading(sm = Some(clock.toInt)))
+    val trials = EncoderPassTrials(Seq(choice), () => clock, () => scallama.backend.TrialConditions(sm = Some(clock.toInt)))
     for _ <- 1 to 32 do trials.run { clock += (if selected == "load" then 200L else 100L) }
     assertEquals(selected, "alternative")
   }
 
   test("a clock change between the link and the products does not discard both") {
-    val readings = Iterator(900, 915).map(n => scallama.backend.TrialReading(sm = Some(n)))
+    val readings = Iterator(900, 915).map(n => scallama.backend.TrialConditions(sm = Some(n)))
     val trials = scallama.model.DensePlacement.Trials()
     assert(trials.calibrate(None, () => readings.next()).keep)
   }

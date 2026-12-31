@@ -2,7 +2,7 @@ package scallama.model
 
 import scallama.{Lfm2MoeFixture, MadeUpGguf, PromptLookup, sumOf}
 import scallama.MadeUpGguf.Meta
-import scallama.backend.{CpuBackend, ExpertGating, ExpertRouting, KvCacheType, Preparing}
+import scallama.backend.{CpuBackend, ExpertGating, ExpertRouting, KvCacheType, StartProgress}
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 import scala.collection.mutable
 import scala.util.Using
@@ -76,7 +76,7 @@ class Lfm2MoePassSuite extends munit.FunSuite:
   test("the processor keeps quantized dense matrices mapped and matches the FP64 pass"):
     Lfm2MoeFixture(packedDense = true).withFile { file =>
       val family = ModelConfig.fromGguf(file).architecture
-      Using.resource(CpuBackend.forModel(family, file.tensors.values, KvCacheType.Native, Preparing.Silent)) { cpu =>
+      Using.resource(CpuBackend.forModel(family, file.tensors.values, KvCacheType.Native, StartProgress.Silent)) { cpu =>
         for (name, format) <- Seq("gate" -> GgmlType.Q4_K, "up" -> GgmlType.Q4_K, "down" -> GgmlType.Q8_0) do
           val weight = cpu.weight(file.tensor(s"blk.0.ffn_$name.weight"))
           assertEquals(weight.stored.map(_.tpe), Some(format))

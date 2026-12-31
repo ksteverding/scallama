@@ -6,7 +6,7 @@ import scallama.*
 import scallama.Fixtures.ok
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
-import scallama.backend.{Backend, CpuBackend, CpuPagedKv, KvLayout, KvPages, Measuring}
+import scallama.backend.{Backend, CpuBackend, CpuPagedKv, KvLayout, KvPages, MeasureMode}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 
@@ -98,8 +98,8 @@ class LookupBatchSuite extends munit.FunSuite:
       assertEquals(PromptLookup.chosen(model.config, None), Some(PromptLookup.FewRequests))
       assertEquals(PromptLookup.chosen(model.config, Some("0")), None)
       assertEquals(PromptLookup.chosen(model.config, Some("1")), Some(Int.MaxValue))
-      assertEquals(PromptLookup.chosen(model.config, None, Measuring.ForReport), None)
-      assertEquals(PromptLookup.chosen(model.config, Some("1"), Measuring.ForReport), Some(Int.MaxValue))
+      assertEquals(PromptLookup.chosen(model.config, None, MeasureMode.ForReport), None)
+      assertEquals(PromptLookup.chosen(model.config, Some("1"), MeasureMode.ForReport), Some(Int.MaxValue))
       val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cpu), PromptLookup.FewRequests)
       val prompt = Encoded(Input.tokens(Array.fill(4)(0)), Nil)
       def lane() =
@@ -166,7 +166,7 @@ class LookupBatchSuite extends munit.FunSuite:
               widths += rows.intValue
               if rows.intValue > 2 then
                 throw CudaError("no scratch for extra output rows", outOfMemory = true)
-            case _ :: (lanes: Seq[?]) :: _ if name == "foreseen" =>
+            case _ :: (lanes: Seq[?]) :: _ if name == "launchEarly" =>
               retries += lanes.collect { case (_, pos: Int) => pos }
             case _ :: (keep: Integer) :: Nil if name == "truncateKv" && widths.lastOption.contains(3) =>
               trims += keep.intValue

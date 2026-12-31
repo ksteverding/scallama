@@ -3,7 +3,7 @@ package scallama.server
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionResult, FinishReason, Prompt, ServingLimits}
-import scallama.tokenizer.{Piece, Role}
+import scallama.tokenizer.{ResponseEvent, Role}
 
 class ToolIntegerSuite extends munit.FunSuite:
   private val parser = RequestParser("test", true, false, false)
@@ -11,7 +11,7 @@ class ToolIntegerSuite extends munit.FunSuite:
   private val id = "9007199254740993"
   private val nested = s"""{"id":$id,"items":[-9223372036854775809,"$id",1.25]}"""
 
-  private def chat(parsed: Either[Refusal, Parsed]): Prompt.Chat =
+  private def chat(parsed: Either[HttpError, Parsed]): Prompt.Chat =
     parsed.fold(error => fail(error.message), _.request.prompt) match
       case prompt: Prompt.Chat => prompt
       case other => fail(s"expected a chat, got $other")
@@ -31,9 +31,9 @@ class ToolIntegerSuite extends munit.FunSuite:
         ujson.read(data).obj.get("delta").flatMap(_.obj.get("partial_json")).foreach(value => deltas ++= value.str)
     val writer = MessagesEvents.Writer(MessagesEvents.Reply("test", None, 1))
     writer.start(events)
-    writer.piece(Piece.CallStart("lookup"), events)
-    nested.grouped(8).foreach(part => writer.piece(Piece.Arguments(part), events))
-    writer.piece(Piece.CallEnd(true), events)
+    writer.piece(ResponseEvent.CallStart("lookup"), events)
+    nested.grouped(8).foreach(part => writer.piece(ResponseEvent.Arguments(part), events))
+    writer.piece(ResponseEvent.CallEnd(true), events)
     writer.finish(CompletionResult("", FinishReason.Stop, 1, 0, 1, 0, 0), "tool_calls", true, events)
     assertEquals(deltas.result(), nested)
     val out = ByteArrayOutputStream()

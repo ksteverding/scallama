@@ -56,9 +56,9 @@ class Q4KSingletonRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val exact = Kernels(driver, exact = true, Kept.byDefault, memory, stableBatching = true)
+      val exact = Kernels(driver, exact = true, FileStore.byDefault, memory, stableBatching = true)
       try
-        assertEquals(exact.q4Singleton, Kernels.Q4Singleton.Reference)
+        assertEquals(exact.q4Singleton, Kernels.Q4SingleRow.Reference)
         assert(exact.integer.isEmpty)
         assertEquals(exact.matmul(format).name, "matmul_q4_k")
       finally
@@ -71,8 +71,8 @@ class Q4KSingletonRowsSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(Driver(), Arena.ofConfined()) { (driver, host) =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory, stableBatching = true)
-      val standard = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory, stableBatching = true)
+      val standard = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         def upload(data: MemorySegment): DevPtr =
           val native = host.allocate(data.byteSize())
@@ -82,11 +82,11 @@ class Q4KSingletonRowsSuite extends munit.FunSuite:
           device
         val family = kernels.integer(format)
         val historical = standard.integer(format)
-        assertEquals(standard.q4Singleton, Kernels.Q4Singleton.Stock)
+        assertEquals(standard.q4Singleton, Kernels.Q4SingleRow.Stock)
         assertEquals(historical.forRows(1).name, "matmul_q4_stock_i8_n1")
         assertEquals(historical.experts.get.routed.name, "matmul_q4_stock_i8_routed")
         assert(historical.singletonGroups.isEmpty)
-        assertEquals(kernels.q4Singleton, Kernels.Q4Singleton.Canonical)
+        assertEquals(kernels.q4Singleton, Kernels.Q4SingleRow.Canonical)
         assertEquals(family.forRows(1).name, "matmul_q4_k_i8_n1")
         assertEquals(family.experts.get.routed.name, "matmul_q4_k_i8_routed")
         assertEquals(family.forRows(2).name, historical.forRows(2).name)

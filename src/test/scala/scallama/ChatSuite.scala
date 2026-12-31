@@ -3,7 +3,7 @@ package scallama
 import scallama.backend.CpuBackend
 import scallama.model.SlidingWindowFixture
 import scallama.server.OpenAiServer
-import scallama.tokenizer.{Message, Role, Stretch}
+import scallama.tokenizer.{Message, Role, Segment}
 import scallama.video.Ffmpeg
 import scallama.Fixtures.ok
 import java.io.{ByteArrayOutputStream, PrintStream}
@@ -36,7 +36,7 @@ class ChatSuite extends munit.FunSuite:
       }
     finally Files.deleteIfExists(path): Unit
 
-  private def partAt(parts: Seq[Stretch], time: Double): Int =
+  private def partAt(parts: Seq[Segment], time: Double): Int =
     val index = parts.indexWhere(part => part.from <= time && time < part.until)
     assert(index >= 0, s"no part contains $time in $parts")
     index + 1

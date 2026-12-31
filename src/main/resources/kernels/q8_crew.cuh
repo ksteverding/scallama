@@ -4,7 +4,7 @@
 // them and multiplies in turn. The card's memory gives half a line of 128 bytes no faster than a whole one, so weights
 // came at half its speed, and with few blocks each step waited for the one before. Here `openers` bring 128 or 256
 // columns of a row at once and unpack them, `bringers` bring the inputs, and all other warps multiply. A block is as
-// tall as `CrewTiles` makes it: one to a multiprocessor for a short batch, which reads each weight once.
+// tall as `Q8TileShapes` makes it: one to a multiprocessor for a short batch, which reads each weight once.
 //
 // The sums are those of the tiles to the bit: block by block in the order of the columns, one rounding for the scale of
 // the weights and one for the sum. For cols % 64 == 0.

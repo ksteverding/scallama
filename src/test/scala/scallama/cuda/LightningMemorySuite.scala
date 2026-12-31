@@ -1,9 +1,10 @@
 package scallama.cuda
 
 import java.util.concurrent.atomic.LongAdder
+import scala.collection.mutable.ArrayBuffer
 import scala.util.Using
-import scallama.{Engine, EngineOptions, ListCommand, LoadParts, MadeUpGguf, ModelKind, NemoMemory}
-import scallama.backend.{CpuBackend, ExpertLoad, Footprint, KvCacheType, KvLayout, KvWanted, MemoryUse}
+import scallama.{Engine, EngineOptions, ListCommand, LoadParts, MadeUpGguf, ModelKind, NemoMemory, SlotMemory}
+import scallama.backend.{CpuBackend, ExpertLoad, ExpertRouting, Footprint, KvCacheType, KvLayout, KvFormatNeeds, MemoryUse, SquaredExperts}
 import scallama.gguf.TensorInfo
 import scallama.model.{DeviceNeeds, LightningFiles, ModelConfig, SessionCache, StoredModel, Transformer}
 
@@ -49,6 +50,49 @@ class LightningMemorySuite extends munit.FunSuite:
     }
   }
 
+  test("store Lightning loads and budgets only the 52 decoder blocks, including 23 pairs of expert stacks") {
+    LightningFiles.store { file =>
+      val dense = ArrayBuffer.empty[TensorInfo]
+      val pairs = ArrayBuffer.empty[(String, String)]
+      val device = new Counting:
+        override def weight(t: TensorInfo): Weight =
+          dense += t
+          super.weight(t)
+        override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int,
+            routing: ExpertRouting): SquaredExperts[Buf, Weight] =
+          pairs += up.name -> down.name
+          super.squaredExperts(up, down, choice, used, routing)
+      Using.resource(device) { backend =>
+        val config = Transformer(backend, file, maxBatch = 8).config
+        assertEquals(config.layers, 52)
+        assertEquals(config.trainedContext, 1048576)
+        assertEquals(pairs.size, 23)
+        val loaded = dense.iterator.map(_.name) ++ pairs.iterator.flatMap((up, down) => Iterator(up, down))
+        val expected = file.storedTensors.keysIterator.filterNot(k => k == "token_embd.weight" || k.startsWith("blk.52."))
+        assertEquals(loaded.toList.sorted, expected.toList.sorted)
+        val n = config.automaticContext
+        val need = DeviceNeeds(file, None, config, LoadParts.LargerPass, n, _ * 2L)
+        assertEquals(need.weights, dense.iterator.map(DeviceNeeds.onDevice).sum)
+        assertEquals(need.weights, 1832878848L)
+        // Both matrices of a pair take 34 bytes per 32 values on the card, even where stored as Q5_0.
+        val layer = 128L * 2 * 2688 * 1856 / 32 * 34
+        assertEquals(need.recurrent.get.reserve, Footprint.ScratchReserve + layer)
+        val slots = 4
+        val kept = slots * state * (1 + Transformer.MaxMarks)
+        val full = need.weights + 23 * layer + need.scratch + kept + slots * 6144L * n
+        assertEquals(LoadParts.largerPassNeeds(file, config, n, slots, _ * 2L, kept, 0L), Some(full))
+      }
+    }
+  }
+
+  test("the Lightning host RAM warning omits the store prediction block and its experts") {
+    LightningFiles.store { file =>
+      assertEquals(NemoMemory.warning(file, Some(25000000000L)), None)
+      val warning = NemoMemory.warning(file, Some(8L << 30)).get
+      assert(warning.contains("24.3 GB") && warning.contains("21.0 GiB of routed experts"), warning)
+    }
+  }
+
   test("the first live state counts at admission and each slot has one at either KV precision") {
     LightningFiles.header { file =>
       val config = ModelConfig.fromGguf(file)
@@ -70,7 +114,7 @@ class LightningMemorySuite extends munit.FunSuite:
       val rounded = native.copy(page = page)
       assertEquals(rounded.needs(0), rounded.weights + rounded.scratch + 24 * page)
       val slots = 4
-      val wanted = KvWanted(n, slots, native, packed, Set(128), None)
+      val wanted = KvFormatNeeds(n, slots, native, packed, Set(128), None)
       val room = native.weights + native.scratch + slots * state + 2 * native.cache(n, slots)
       assertEquals(wanted.choose(room, Set(128)).format, KvCacheType.Native)
       // The caches may take half of what is free beside the model, rounded up.
@@ -101,8 +145,8 @@ class LightningMemorySuite extends munit.FunSuite:
           val ordinary = Engine.slotContext(config.automaticContext, options, Some(free), model.cacheBytes)
           val initial = config.statePlanes(ordinary, SessionCache.First)
           val kv = Engine.cacheBudget(ordinary, slots, Some(free), model.cacheBytes)
-          backend.reserve(kv.reserved + LoadParts.laterState(model, ordinary, slots, SessionCache.First))
-          val each = LoadParts.residentContext(model, ordinary, slots, None, kv, None, initial)
+          backend.reserve(kv.reserved + SlotMemory.laterState(model, ordinary, slots, SessionCache.First))
+          val each = SlotMemory.residentContext(model, ordinary, slots, None, kv, None, initial)
           def required(n: Int): Long =
             val cache = 3072L * bytes * n
             slots * (state * (1 + Transformer.MaxMarks) + cache) + (if n > SessionCache.Small then cache else 0L)
@@ -111,7 +155,7 @@ class LightningMemorySuite extends munit.FunSuite:
           else
             assert(required(each) <= room, clues(gib, slots, bytes, each))
             assert(each == limit || required(each + 1) > room, clues(gib, slots, bytes, each))
-          val finalKv = LoadParts.Reservation(ordinary, SessionCache.First, kv).resize(model, slots, Some(free), None)(each, SessionCache.Small).kv
+          val finalKv = SlotMemory.Reservation(ordinary, SessionCache.First, kv).resize(model, slots, Some(free), None)(each, SessionCache.Small).kv
           assertEquals(held.sum + initial.sum + finalKv.more, required(each))
           if gib == 4 && bytes == 4 then
             val pool = ExpertPools.exact(Seq(ExpertPools.Size(pair, 23 * 128, 6)), free, required(each), None)
@@ -173,8 +217,8 @@ class LightningMemorySuite extends munit.FunSuite:
       def need(row: Int => Long) = DeviceNeeds(file, None, config, Transformer.DefaultBatch, n, row)
       val native = need(_ * 2L)
       val slots = 22
-      val least = KvWanted.NativeFloor
-      val wanted = KvWanted(n, slots, native, need(KvCacheType.q8RowBytes), Set(128), None, floor = Some(least))
+      val least = KvFormatNeeds.NativeFloor
+      val wanted = KvFormatNeeds(n, slots, native, need(KvCacheType.q8RowBytes), Set(128), None, floor = Some(least))
       val required = native.weights + native.scratch + slots * (1 + Transformer.MaxMarks) * state +
         stage + Footprint.ScratchReserve + native.cache(least, slots + 1)
       assertEquals(wanted.choose(required, Set(128)).format, KvCacheType.Native)

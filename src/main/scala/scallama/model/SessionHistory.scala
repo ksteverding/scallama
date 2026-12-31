@@ -95,9 +95,22 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
   def blockBoundary(at: Int): Boolean =
     at <= 0 || at >= length || !apply(at).block.exists(apply(at - 1).block.contains)
 
-  def commonPrefix(prompt: Array[Input]): Int =
-    val shared = Math.min(prompt.length, length)
-    Iterator.range(0, shared).find(i => prompt(i) != apply(i)).getOrElse(shared)
+  def commonPrefix(prompt: Array[Input]): Int = same(0, Math.min(prompt.length, length))(prompt(_))
+
+  /** How many inputs from the start `other` has too. It is known to have those before `from`. */
+  def commonPrefix(other: SessionHistory, from: Int): Int = same(from, Math.min(other.length, length))(other(_))
+
+  private inline def same(from: Int, until: Int)(inline other: Int => Input): Int =
+    Iterator.range(from, until).find(i => other(i) != apply(i)).getOrElse(until)
+
+  // The inputs before this position have been here since the last call of `noted`.
+  private var unchanged = 0
+
+  /** How many inputs from the start are those that were here when `noted` was last called. One
+    * reader can keep up with the history this way, whatever was taken back and read in between.
+    */
+  def stayed: Int = unchanged
+  def noted(): Unit = unchanged = length
 
   def append(inputs: Array[Input]): Unit =
     recent ++= inputs
@@ -124,6 +137,7 @@ private[scallama] final class SessionHistory(layout: KvLayout, places: Boolean =
 
   def truncate(keep: Int): Unit =
     fixedEnd = fixedEnd.min(keep)
+    unchanged = unchanged.min(keep)
     if output.exists(_.end > keep) then forgetOutput()
     if keep == 0 then past.clear()
     recent.takeInPlace(keep - past.length)

@@ -19,8 +19,8 @@ class PowerLimitSuite extends munit.FunSuite:
   private val hot    = 0x20L
   private val both   = 0x4L | 0x40L
 
-  private def remembered(lines: (String, String)*): Remembered =
-    val memory = Remembered(Kept(Some(Files.createTempDirectory("scallama-power"))), "a card")
+  private def remembered(lines: (String, String)*): MeasureStore =
+    val memory = MeasureStore(FileStore(Some(Files.createTempDirectory("scallama-power"))), "a card")
     lines.foreach((what, value) => memory(what) = value)
     memory
 
@@ -92,7 +92,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("a card that was never seen at work is taken as not throttled, one that was as it was seen, and what is said goes before both") {
-    def limit(kept: Option[Remembered], said: Option[Boolean]) =
+    def limit(kept: Option[MeasureStore], said: Option[Boolean]) =
       val made = PowerLimit(nowhere, kept, said)
       try (made.throttled, made.described)
       finally made.close()
@@ -126,7 +126,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("two open calibration stores preserve both writers' decisions") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-writers")))
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-writers")))
     def open() = store(disk, "card", Some("model")).get
     val power = open()
     val adaptive = open()
@@ -141,7 +141,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("an upgraded comparison drops only winners, not card facts") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-upgrade-winners")))
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-upgrade-winners")))
     val old = store(disk, "a card", Some("model")).get
     Seen(true, 1, Evidence.Readings(10, 10, 10)).keep(Some(old))
     for state <- CardState.values; k <- Comparing.Keys do
@@ -155,8 +155,8 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("a winner is read only with the basis it compared") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-winner-basis")))
-    val store = Remembered(disk, "a card")
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-winner-basis")))
+    val store = MeasureStore(disk, "a card")
     val key = Comparing.kept(CardState.ByPower, 3)
     store(key) = Comparing.write(Profile.Rules, "A")
     assertEquals(Comparing.write(Profile.Rules, "A"), "rules@A")
@@ -169,7 +169,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("what was seen is kept for a card with a model: another model, or no model, does not read it") {
-    val kept  = Kept(Some(Files.createTempDirectory("scallama-power")))
+    val kept  = FileStore(Some(Files.createTempDirectory("scallama-power")))
     val large = "blk.0.attn_q.weight [5120×5120] Q4_K"
     val small = "blk.0.attn_q.weight [2048×2048] Q8_0"
     for store <- store(kept, "a card", Some(large)) do store(What) = Seen(true, 1.0, Evidence.Readings(10, 9, 0)).written
@@ -178,12 +178,12 @@ class PowerLimitSuite extends munit.FunSuite:
     assertEquals(store(kept, "another card", Some(large)).flatMap(_(What)), None)
     assertEquals(store(kept, "a card", None), None)
     // A line kept for the card alone, as before, is not what a model's start reads.
-    Remembered(kept, "at work|a card")(What) = Seen(true, 3.0, Evidence.Readings(30, 30, 0)).written
+    MeasureStore(kept, "at work|a card")(What) = Seen(true, 3.0, Evidence.Readings(30, 30, 0)).written
     assertEquals(store(kept, "a card", Some(small)).flatMap(_(What)), None)
   }
 
   test("a power limit set for the card keeps its own verdicts, and the card's own limit keeps those it had") {
-    val kept   = Kept(Some(Files.createTempDirectory("scallama-limit")))
+    val kept   = FileStore(Some(Files.createTempDirectory("scallama-limit")))
     val model  = Some("blk.0.attn_q.weight [5120×5120] Q4_K")
     val seen   = Seen(true, 1.0, Evidence.Readings(10, 9, 0)).written
     for store <- store(kept, "a card", model) do store(What) = seen
@@ -192,13 +192,13 @@ class PowerLimitSuite extends munit.FunSuite:
     assertEquals(store(kept, "a card", model, setLimit = Some(100)).flatMap(_(What)), None)
     assertEquals(store(kept, "a card", model, setLimit = Some(110)).flatMap(_(What)).flatMap(read), Some(false))
     // What was kept before a limit was known is what the card's own limit still reads.
-    assertEquals(Remembered(kept, s"at work|a card|${model.get}")(What), Some(seen))
+    assertEquals(MeasureStore(kept, s"at work|a card|${model.get}")(What), Some(seen))
     assertEquals(store(kept, "a card", model).flatMap(_(What)).flatMap(read), Some(true))
   }
 
   test("only a wide run under the limit can clear a stored throttled verdict") {
-    val root = Kept(Some(Files.createTempDirectory("scallama-verdict")))
-    def stored = Remembered(root, "model on card")
+    val root = FileStore(Some(Files.createTempDirectory("scallama-verdict")))
+    def stored = MeasureStore(root, "model on card")
     val busy = second / 2
     val warm = Said.Reasons(Seq.fill(5)(capped))
     val cool = Said.Reasons(Seq.fill(5)(idle))
@@ -215,7 +215,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("a report makes no promise to change the power verdict at the next start") {
-    val local = store(Kept(None), "card", Some("model"), reporting = true)
+    val local = store(FileStore(None), "card", Some("model"), reporting = true)
     scala.util.Using.resource(PowerLimit(nowhere, local, Some(false))) { limit =>
       limit.observe(System.nanoTime(), second, second, Said.Reasons(Seq.fill(EnoughReadings)(capped)))
       assert(limit.afterWork.exists(_.contains("for this run only")), limit.afterWork)
@@ -233,7 +233,7 @@ class PowerLimitSuite extends munit.FunSuite:
   }
 
   test("heat after a free first observation starts the next load capped without changing its power plan") {
-    val disk = Kept(Some(Files.createTempDirectory("scallama-heat")))
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-heat")))
     def stored = store(disk, "card", Some("model"))
     val began = System.nanoTime()
     def observe(limit: PowerLimit, mask: Long, stretch: Int) =
@@ -261,7 +261,7 @@ class PowerLimitSuite extends munit.FunSuite:
 
   test("wide cool work clears records after restricted cool work") {
     assume(scallama.Fixtures.hasCuda, "requires a CUDA card")
-    val disk = Kept(Some(Files.createTempDirectory("scallama-wide")))
+    val disk = FileStore(Some(Files.createTempDirectory("scallama-wide")))
     def stored = store(disk, "card", Some("model"))
     def verdict = (stored.flatMap(_(What)).flatMap(read), wasHot(stored))
     Seen(true, 1, Evidence.Readings(10, 10, 10)).keep(stored)

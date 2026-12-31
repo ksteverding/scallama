@@ -20,9 +20,9 @@ class XmlToolHistorySuite extends munit.FunSuite:
   private def read(template: ChatTemplate, chunks: Seq[String]): ujson.Value =
     val reader = ResponseReader(template, false, Seq(tool)).automatic
     val events = chunks.flatMap(reader.feed) ++ reader.finish()
-    assertEquals(events.collect { case Piece.CallStart(name) => name }, Seq("echo"))
-    assertEquals(events.collect { case Piece.CallEnd(valid) => valid }, Seq(true))
-    HistoryJson(events.collect { case Piece.Arguments(s) => s }.mkString)
+    assertEquals(events.collect { case ResponseEvent.CallStart(name) => name }, Seq("echo"))
+    assertEquals(events.collect { case ResponseEvent.CallEnd(valid) => valid }, Seq(true))
+    HistoryJson(events.collect { case ResponseEvent.Arguments(s) => s }.mkString)
 
   test("Granite's tool catalog escapes a function field name as JSON") {
     val fn = ujson.Obj("name" -> "echo", "a\"b\\c" -> ujson.Str("v"))
@@ -56,7 +56,7 @@ class XmlToolHistorySuite extends munit.FunSuite:
         val parsed = read(template, Seq(wire.take(i), wire.drop(i)))
         assertEquals(parsed("raw").str, value, clues(name, i))
       val buffered = ResponseReader(template, false, Seq(tool))
-      val calls = (buffered.feed(wire) ++ buffered.finish()).collect { case Piece.Calls(cs) => cs }.flatten
+      val calls = (buffered.feed(wire) ++ buffered.finish()).collect { case ResponseEvent.Calls(cs) => cs }.flatten
       assertEquals(calls.map(_.arguments("raw").str), Seq(value), name)
   }
 

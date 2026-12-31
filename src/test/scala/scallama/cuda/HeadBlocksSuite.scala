@@ -114,7 +114,7 @@ class HeadBlocksSuite extends munit.FunSuite:
     Using.resource(Driver()) { driver =>
       assume(driver.hasAsyncCopies, "needs the kernel for batches")
       val memory  = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val (dim, rows, positions) = (128, 1024, 4160)
         val most = kernels.attendBatch(dim).kernel.maxBlockThreads / Kernels.Warp
@@ -143,7 +143,7 @@ class HeadBlocksSuite extends munit.FunSuite:
         for cache <- Seq(whole, paged) do caches.store(cache, 0, Span(0, positions, 0), k, v)
         val q   = upload(numbers(rows * heads * dim, 7))
         val out = upload(new Array[Float](rows * heads * dim))
-        val store = Remembered(Kept(None), "test device")
+        val store = MeasureStore(FileStore(None), "test device")
         // No window, one that cuts every batch but the first, and one that cuts the later ones only.
         for window <- Seq(Int.MaxValue, 700, 1024) do
           val shape = Heads(heads, kvHeads, dim, window)

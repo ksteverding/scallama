@@ -54,26 +54,26 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
         else State.In(Body.Ignore)
       case None => State.In(Body.Ignore)
 
-  private def endMessage(complete: Boolean): Seq[Piece] = state match
+  private def endMessage(complete: Boolean): Seq[ResponseEvent] = state match
     case State.In(Body.Function(name)) =>
-      if !complete then Seq(Piece.CallEnd(false))
+      if !complete then Seq(ResponseEvent.CallEnd(false))
       else
         templates.MuseGlimmerTools.parse(held.result(), tools) match
           // The model closed the call, but it is not in the format: the client sees it as written.
-          case Nil   => Seq(Piece.CallStart(name), Piece.Arguments(held.result()), Piece.CallEnd(false))
-          case calls => Seq(Piece.Calls(if oneCall then calls.take(1) else calls))
+          case Nil   => Seq(ResponseEvent.CallStart(name), ResponseEvent.Arguments(held.result()), ResponseEvent.CallEnd(false))
+          case calls => Seq(ResponseEvent.Calls(if oneCall then calls.take(1) else calls))
     case _ => Nil
 
-  protected def ordinary(text: String): Seq[Piece] = state match
-    case State.In(Body.Self)       => Seq(Piece.Reasoning(text))
-    case State.In(Body.User)       => Seq(Piece.Content(text))
-    case State.In(Body.Commentary) => Seq(Piece.Commentary(text))
+  protected def ordinary(text: String): Seq[ResponseEvent] = state match
+    case State.In(Body.Self)       => Seq(ResponseEvent.Reasoning(text))
+    case State.In(Body.User)       => Seq(ResponseEvent.Content(text))
+    case State.In(Body.Commentary) => Seq(ResponseEvent.Commentary(text))
     case State.In(Body.Function(_)) | State.Header(_) =>
       held ++= text
       Nil
     case _ => Nil
 
-  protected def special(id: Int, text: String): Seq[Piece] =
+  protected def special(id: Int, text: String): Seq[ResponseEvent] =
     controls.get(id) match
       case _ if state == State.Finished => Nil
       case Some(tag @ (Eom | Eot)) =>
@@ -95,8 +95,8 @@ private[tokenizer] final class MuseGlimmerStream(tools: Seq[ujson.Value], contro
         case State.Header(_) => Nil
         case _               => ordinary(text)
 
-  def finish(stop: Option[Int]): Seq[Piece] =
-    val pieces = Vector.newBuilder[Piece]
+  def finish(stop: Option[Int]): Seq[ResponseEvent] =
+    val pieces = Vector.newBuilder[ResponseEvent]
     fragments.flush(text => { pieces ++= ordinary(text); () })
     // The model ends a turn with `<|eot|>` or with the vocabulary's own end token.
     pieces ++= endMessage(complete = stop.isDefined)

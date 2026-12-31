@@ -137,10 +137,8 @@ enum Architecture(val id: String, val ropePairing: RopePairing, val activation: 
     */
   case MuseGlimmer extends Architecture("muse-glimmer", RopePairing.Adjacent)
 
-  /** A block-diffusion drafter with a selector. It is recognized so that its files are refused
-    * by name: the engine does not run drafters.
-    */
-  case Dflash extends Architecture("dflash", RopePairing.Adjacent)
+  /** A block drafter. It borrows its target's vocabulary and cannot generate on its own. */
+  case Dflash extends Architecture("dflash", RopePairing.SplitHalf)
 
   def textEncoder: Boolean = this == Bert || this == NomicBert
 

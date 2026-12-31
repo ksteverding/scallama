@@ -41,6 +41,7 @@ enum GgmlType(val id: Int, val blockElems: Int, val blockBytes: Int):
   case NVFP4 extends GgmlType(40, 64, 36)
   case Q1_0 extends GgmlType(41, 128, 18)
   case Q2_0 extends GgmlType(42, 64, 18)
+  case F8_E4M3 extends GgmlType(43, 1, 1)
 
   def byteSize(elems: Long): Long = Math.multiplyExact(elems / blockElems, blockBytes.toLong)
 
@@ -52,6 +53,7 @@ object GgmlType:
 
   private val byId = values.map(t => t.id -> t).toMap
   def fromId(id: Int): Either[String, GgmlType] = id match
+    case 19  => Left("unsupported IQ1_S tensor (ggml type id 19)")
     case 142 => Left("unsupported PQ2_0 tensor. Use the Q2_0 GGUF file instead.")
     case 143 => Left("unsupported PTQ1_0 tensor. Use the Q2_0 GGUF file instead.")
     case _   => byId.get(id).toRight(s"unsupported ggml tensor type id $id")
@@ -89,7 +91,7 @@ enum MetaValue:
 /** A tensor stored in the file. `shape` is outermost-first (rows, cols), the reverse of the
   * on-disk order. `data` is a zero-copy view into the memory-mapped file.
   *
-  * @param factors what multiplies the values that the blocks of an NVFP4 tensor hold: one
+  * @param factors what multiplies the entries of an F8_E4M3 table or the blocks of an NVFP4 matrix: one
   *                factor, or one for each matrix of the outermost dimension (`Factors`). It is
   *                none where the file has none, which is a factor of one.
   */
@@ -109,12 +111,12 @@ final case class TensorInfo(name: String, shape: IArray[Int], tpe: GgmlType, dat
 object TensorInfo:
   private[gguf] def elements(shape: IArray[Int]): Long = shape.foldLeft(1L)((n, dim) => Math.multiplyExact(n, dim.toLong))
 
-  /** A tensor of a format that has no factors. This is not used for NVFP4: a part of a tensor or
+  /** A tensor of a format that has no factors. For NVFP4 and F8_E4M3, a part of a tensor or
     * another shape of it is a `copy`, which keeps the factors. A new tensor would lose them
     * unnoticed.
     */
   def apply(name: String, shape: IArray[Int], tpe: GgmlType, data: MemorySegment): TensorInfo =
-    require(tpe != GgmlType.NVFP4, s"$name is NVFP4 and says nothing of its factors")
+    require(tpe != GgmlType.NVFP4 && tpe != GgmlType.F8_E4M3, s"$name is $tpe and says nothing of its factors")
     TensorInfo(name, shape, tpe, data, None)
 
 /** A parsed, memory-mapped GGUF file, or the files of a split model read as one (`SplitParts`).
@@ -241,11 +243,9 @@ object GgufFile:
   /** Opens the model in the file at `path`, with the files next to it when it is the first part of a split model. */
   def open(path: Path): GgufFile = opened(path)((first, read) => SplitParts.of(first)(read))
 
-  /** The same for a file from which one tensor is wanted: a later part of a split model is taken on its own. */
+  /** The same for a file from which one tensor is wanted: a later part suffices unless the table needs a scale from another part. */
   def openForTensor(path: Path): GgufFile =
-    opened(path) { (first, read) =>
-      if SplitParts.later(first) then Seq(first) else SplitParts.of(first)(read)
-    }
+    opened(path)((part, read) => SplitParts.forTensor(part, Factors.missingScale(part.tensors))(read))
 
   private def opened(path: Path)(gather: (Mapped, Path => Mapped) => Seq[Mapped]): GgufFile =
     val arena = Arena.ofShared()
@@ -266,7 +266,17 @@ object GgufFile:
 
   private def joined(parts: Seq[Mapped], arena: Arena): GgufFile =
     val first   = parts.head
-    val stored  = VectorMap.from(parts.flatMap(_.tensors))
+    // Some writers give every tensor four dimensions. A padded vector identifies the convention, and a
+    // part that holds only expert matrices has none, so all parts are asked together. One part alone is
+    // asked by its norms, because a matrix can have four dimensions of its own with ones in front.
+    def padded(parts: Seq[Mapped], vector: String => Boolean) =
+      def all = parts.iterator.flatMap(_.tensors.valuesIterator)
+      all.forall(_.shape.length == MaxRank) && all.exists(t => vector(t.name) && t.shape.init.forall(_ == 1))
+    val every  = padded(parts, _ => true)
+    val stored = VectorMap.from(parts.iterator.flatMap { part =>
+      if every || padded(Seq(part), _.endsWith("norm.weight")) then part.tensors.iterator.map((name, t) => name -> t.copy(shape = t.shape.drop(t.shape.init.takeWhile(_ == 1).length)))
+      else part.tensors.iterator
+    })
     val family  = first.string("general.architecture")
     val tensors = FusedRows.apart(family, Factors.joined(stored), key => family.flatMap(f => first.number(s"$f.$key")).filter(_.isValidInt).map(_.toInt))
     val ids     = parts.flatMap(part => MappedIdentity(part.path, part.segment))
@@ -280,6 +290,9 @@ object GgufFile:
   def summary(path: Path): GgufSummary =
     val parts = SplitParts.of(brief(path))(brief)
     parts.head.said.copy(tensors = parts.flatMap(_.names).toSet, bytes = parts.map(_.said.bytes).sum)
+
+  /** Read one header before the remaining files have been downloaded. */
+  private[scallama] def partSummary(path: Path): GgufSummary = brief(path).said
 
   private final case class Brief(path: Path, said: GgufSummary) extends Part:
     export said.{number, string}
@@ -334,20 +347,16 @@ object GgufFile:
     val head      = header(path, in)
     val meta      = VectorMap.from(in.entries(head.metaCount)(in.value))
     val raws      = Vector.fill(head.tensorCount)(tensor(in))
-    // Some writers give every tensor of a file four dimensions, with the outer ones set to 1 where
-    // it has fewer. Then its vectors, such as those of the normalizations, have three such ones too.
-    val padded = raws.forall(_.shape.length == MaxRank) && raws.exists(_.shape.init.forall(_ == 1))
     val alignment = meta.get("general.alignment").collect(MetaReader.long.read).getOrElse(DefaultAlignment)
     val data      = TensorData(path, seg, alignment, in.position)
-    Mapped(path, seg, head.version, meta, data.tensors(raws, padded = padded))
+    Mapped(path, seg, head.version, meta, data.tensors(raws))
 
   private final case class Raw(name: String, shape: IArray[Int], tpe: GgmlType, offset: Long, size: Long):
     def end: Long = offset + size
 
   private def tensor(in: Cursor): Raw =
     val name = in.string()
-    val rank = in.rank(name)
-    val dims = Array.fill(rank) {
+    val dims = Array.fill(in.rank(name)) {
       val dimension = in.i64()
       if dimension < 0 || dimension > Int.MaxValue then
         throw GgufError(s"tensor '$name': a dimension of $dimension does not fit the range the engine can address")
@@ -364,13 +373,11 @@ object GgufFile:
     if alignment <= 0 || (alignment & (alignment - 1)) != 0 then throw GgufError(s"an alignment of $alignment is not a positive power of two: the file is damaged")
     private val dataStart = alignedStart(path, alignment, headerEnd)
 
-    def tensors(raws: Vector[Raw], padded: Boolean): VectorMap[String, TensorInfo] =
-      def shape(r: Raw): IArray[Int] = if padded then r.shape.drop(r.shape.init.takeWhile(_ == 1).length) else r.shape
-
+    def tensors(raws: Vector[Raw]): VectorMap[String, TensorInfo] =
       val stored = VectorMap.from(raws.map { r =>
         val at = tensorStart(r.name, dataStart, r.offset)
         if r.offset % alignment != 0 then throw GgufError(s"tensor '${r.name}': data offset ${r.offset} is not aligned to $alignment bytes")
-        r.name -> TensorInfo(r.name, shape(r), r.tpe, dataSlice(r.name, seg, at, r.size), None)
+        r.name -> TensorInfo(r.name, r.shape, r.tpe, dataSlice(r.name, seg, at, r.size), None)
       })
       if stored.size != raws.size then duplicate(raws.iterator.map(_.name))
       checkRanges(raws)

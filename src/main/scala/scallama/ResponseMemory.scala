@@ -32,6 +32,10 @@ private[scallama] object ResponseMemory:
   def envelopeBytes(modelLength: Int): Long = 4096L + 32L * modelLength
   def itemBytes(text: String, overhead: Long = 1024L): Long = overhead + 64L * text.length
 
+  /** A token in a list of likely tokens: its fixed part, and all of it. Each byte becomes a boxed JSON number. */
+  val TokenEntry: Long = 1536L
+  def tokenBytes(text: String, bytes: Array[Byte]): Long = TokenEntry + 48L * text.length + 160L * bytes.length
+
   /** Writers building a whole answer allow two bytes per UTF-16 unit. The piece overhead is chosen, not measured. */
   def chargePiece(text: String): Unit = current.foreach(_.charge(64L + 2L * text.length))
 

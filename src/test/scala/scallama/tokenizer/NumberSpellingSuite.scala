@@ -3,7 +3,7 @@ package scallama.tokenizer
 import scallama.Fixtures.ok
 import scallama.decision.{Alternative, Decider, DecisionRequest, Question, QuestionKind}
 import scallama.model.DecisionHead
-import templates.{Mistral, Nemotron, Qwen3Coder, Qwen4}
+import templates.{Glm4, Mistral, Nemotron, Qwen3Coder, Qwen4}
 
 /** The arguments of an earlier call, as the chat template in each family's own files writes
   * them. The expected texts are what those templates give in Jinja. An integer stays an
@@ -23,6 +23,7 @@ class NumberSpellingSuite extends munit.FunSuite:
 
   private val fields = Seq("x" -> "10.0", "n" -> "3", "e" -> "1e-07", "list" -> "[1.0, 2]", "o" -> """{"y": 2.0}""")
   private val json = """{"x": 10.0, "n": 3, "e": 1e-07, "list": [1.0, 2], "o": {"y": 2.0}}"""
+  private val tagged = fields.map((name, value) => s"<arg_key>$name</arg_key><arg_value>$value</arg_value>").mkString("<tool_call>move", "", "</tool_call>")
   private val xml = fields.map((name, value) => s"<parameter=$name>\n$value\n</parameter>\n").mkString("<function=move>\n", "", "</function>")
 
   for (family, template, expected) <- Seq[(String, ChatTemplate, String)](
@@ -37,7 +38,8 @@ class NumberSpellingSuite extends munit.FunSuite:
     ("Llama 3", Llama3, s"""{"name": "move", "parameters": $json}"""),
     ("Gemma 4", Gemma4, "call:move{e:1e-07,list:[1.0,2],n:3,o:{y:2.0},x:10.0}"),
     ("Muse Glimmer", MuseGlimmer(), fields.map((name, value) => s"""<atem:parameter name="$name">$value</atem:parameter>\n""").mkString),
-    ("Flint", Flint, fields.map((name, value) => s"<arg_key>$name</arg_key><arg_value>$value</arg_value>").mkString("<tool_call>move", "", "</tool_call>")),
+    ("Flint", Flint, tagged),
+    ("GLM-4.7-Flash", Glm4, tagged),
     ("Mistral", Mistral(Mistral.Generation.V7), s"[TOOL_CALLS]move[ARGS]$json"),
     ("NemoChonk", NemoChonk(), s"[TOOL_CALLS]move[ARGS]$json"),
   ) do

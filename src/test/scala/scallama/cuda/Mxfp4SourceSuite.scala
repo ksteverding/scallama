@@ -10,7 +10,7 @@ class Mxfp4SourceSuite extends munit.FunSuite:
   override val munitTimeout = 15.minutes
   private val integer = (1 to 8).map(n => s"n$n") ++ Seq("routed", "grouped")
   private val products = Seq("matmul_mxfp4", "matmul_mxfp4_pairs", "dequant_mxfp4", "matmul_bf16", "dequant_bf16",
-    "bf16_qkv_bias_row", "bf16_bias_residual_row", "add_qkv_bias_row", "expert_route", "expert_route_exact", "expert_gated_quantize", "expert_gated_bias", "expert_mix_bias", "attention", "attention_f16", "causal_softmax_f16", "attention_merge", "norm_quantize_half") ++
+    "bf16_qkv_bias_row", "bf16_bias_residual_row", "add_qkv_bias_row", "expert_route", "expert_route_exact", "expert_route_sigmoid", "expert_gated_quantize", "expert_gated_bias", "expert_mix_bias", "attention", "attention_f16", "causal_softmax_f16", "attention_merge", "norm_quantize_half") ++
     integer.map("matmul_mxfp4_i8_" + _)
   private val stacks = for r <- Seq(2, 4); n <- 2 to 8 yield s"matmul_mxfp4_stacked_i8_r${r}_n$n"
   private val tiles = Seq("gemm_mxfp4_i8_c1", "gemm_mxfp4_i8_c2", "few_mxfp4_i8", "few_mxfp4_i8_t2", "few_mxfp4_i8_t4",

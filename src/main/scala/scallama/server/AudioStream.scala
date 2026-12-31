@@ -1,6 +1,6 @@
 package scallama.server
 
-import scallama.{OutputHandover, Rejection, ResponsePart, Spoken, WorkScope}
+import scallama.{OutputHandover, Rejection, ResponsePart, SpeechResult, WorkScope}
 import scallama.audio.Waveform
 import java.io.IOException
 import java.util.{Base64, UUID}
@@ -11,8 +11,8 @@ import scala.util.control.NonFatal
   * first. A failure after the status line ends the stream with one error event, and only while
   * the writer still works.
   */
-private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply, event: AnswerStream.Events, refuseBeforeStart: Refusal => Boolean):
-  def run(ring: OutputHandover)(generate: => Either[Rejection, Spoken]): Unit =
+private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply, event: AnswerStream.Events, refuseBeforeStart: HttpError => Boolean):
+  def run(ring: OutputHandover)(generate: => Either[Rejection, SpeechResult]): Unit =
     val id = s"audio-${UUID.randomUUID}"
     def send(delta: ujson.Obj, text: String = "", finish: ujson.Value = ujson.Null): Unit =
       event(reply.chunk(delta, text, finish).render())
@@ -20,7 +20,7 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
     def part(delta: ujson.Obj, text: String = ""): Unit =
       greeting
       send(delta, text)
-    def endRefusal(refusal: Refusal, greet: Boolean): Unit =
+    def endRefusal(refusal: HttpError, greet: Boolean): Unit =
       if !refuseBeforeStart(refusal) then
         if greet then greeting
         event.end(Seq(refusal.json().render()))
@@ -34,7 +34,7 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
       }, () => event.alive())(generate)
       said match
         case Left(rejection) =>
-          endRefusal(Refusal.of(rejection), greet = true)
+          endRefusal(HttpError.of(rejection), greet = true)
         case Right(all) =>
           greeting
           val usage = Option.when(parsed.includeUsage)(ujson.Obj("prompt_tokens" -> all.promptTokens, "completion_tokens" -> all.steps,
@@ -45,4 +45,4 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
       case NonFatal(e) =>
         WorkScope.check()
         Console.err.println(s"request failed: $e")
-        endRefusal(Refusal.failure(e), greet = false)
+        endRefusal(HttpError.failure(e), greet = false)

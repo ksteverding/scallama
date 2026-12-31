@@ -4,7 +4,7 @@ import scallama.Fixtures.ok
 import scallama.model.ModelStore
 import scallama.gguf.GgufFile
 import scallama.sampling.SamplingParams
-import scallama.tokenizer.{ChatTemplate, Message, Piece, ReasoningEffort, Role}
+import scallama.tokenizer.{ChatTemplate, Message, ResponseEvent, ReasoningEffort, Role}
 import scala.util.Using
 
 /** Run explicitly with Test / runMain. Each record has sampled IDs taken from the sampler,
@@ -43,9 +43,9 @@ object GptOssComparison:
           case c: Prompt.Chat =>
             val reader = engine.reader(c)
             val pieces = reader.replay(result)
-            data("reasoning") = pieces.collect { case Piece.Reasoning(s) => s }.mkString
-            data("answer") = pieces.collect { case Piece.Content(s) => s }.mkString
-            data("calls") = ujson.Arr.from(pieces.collect { case Piece.Calls(calls) => calls }.flatten.map(c =>
+            data("reasoning") = pieces.collect { case ResponseEvent.Reasoning(s) => s }.mkString
+            data("answer") = pieces.collect { case ResponseEvent.Content(s) => s }.mkString
+            data("calls") = ujson.Arr.from(pieces.collect { case ResponseEvent.Calls(calls) => calls }.flatten.map(c =>
               ujson.Obj("name" -> c.name, "arguments" -> c.arguments)))
           case _ => ()
         println(data.render())

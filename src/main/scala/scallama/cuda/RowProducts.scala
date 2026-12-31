@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.{Measuring, MemoryFault}
+import scallama.backend.{MeasureMode, MemoryFault}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.{Product, Quantized}
 import scallama.gguf.GgmlType
@@ -198,7 +198,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     *                 into an output: (the weight, the input, the output, the rows, the
     *                 warps on a tile or none for a warp to a row)
     */
-  def calibrateHalf(weights: Seq[DevWeight], remembered: Option[Remembered], trials: Trials)(
+  def calibrateHalf(weights: Seq[DevWeight], remembered: Option[MeasureStore], trials: Trials)(
       multiply: (DevWeight, DevPtr, DevPtr, Int, Option[Int]) => Unit,
   ): Unit =
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty && kernels.fewHalf.isDefined then
@@ -222,7 +222,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     * row once for all input rows. It is modelled on `calibrateHalf`: it uses the same
     * trial and keeps the result under its own key.
     */
-  def calibrateFloatRows(weights: Seq[DevWeight], remembered: Option[Remembered], trials: Trials)(
+  def calibrateFloatRows(weights: Seq[DevWeight], remembered: Option[MeasureStore], trials: Trials)(
       multiply: (DevWeight, DevPtr, DevPtr, Int, Boolean) => Unit,
   ): Unit =
     def measureFormat(same: Seq[DevWeight], cols: Int, what: String, dest: scala.collection.mutable.HashMap[Int, Int]): Unit =
@@ -271,19 +271,19 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     * @param quantize converts rows from floats to integer codes: (the rows, how many,
     *                 their width)
     */
-  def calibrate(weights: Seq[DevWeight], remembered: Option[Remembered], measuring: Measuring, trials: Trials)(quantize: (DevPtr, Int, Int) => Quantized): Unit =
+  def calibrate(weights: Seq[DevWeight], remembered: Option[MeasureStore], measuring: MeasureMode, trials: Trials)(quantize: (DevPtr, Int, Int) => Quantized): Unit =
     for ((tpe, cols), same) <- weights.filter(w => kernels.integer.contains(w.tpe) && w.cols % Warp == 0).groupBy(w => (w.tpe, w.cols)) do
       val candidates = choices(tpe, cols)
       if fixed.isEmpty && candidates.hasChoice then
         val most = same.map(_.rows).max
         val rowBytes = tpe.byteSize(cols)
-        val short = trial(most, rowBytes, trials.stretch, tiled = false)
-        val sample = trial(most, rowBytes, trials.stretch, candidates.tiles.nonEmpty)
+        val short = trial(most, rowBytes, trials.trialBytes, tiled = false)
+        val sample = trial(most, rowBytes, trials.trialBytes, candidates.tiles.nonEmpty)
         def calibrateGrid(grid: Sample): Unit =
           val changed = Option.when(grid != short)(grid.rows)
           plans.calibrate(tpe, cols, most, candidates, remembered.filter(_ => tilesFrom.isEmpty), measuring, changed) { (wanted, stood, report) =>
             val (made, timings) = measure(same, grid, candidates, trials, quantize, wanted, stood, report)
-            if measuring == Measuring.ForReport then timed((tpe, cols)) = timings
+            if measuring == MeasureMode.ForReport then timed((tpe, cols)) = timings
             made
           }
         // On a full card the larger output scratch might not fit.
@@ -302,11 +302,11 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
       kernels.q4Singleton.key, kernels.wideInputs, kernels.wideExperts)
     Comparing.basis(build, plans.choicesWritten ++ RowProducts.thresholds(halfFrom, halfRowsFrom, bf16RowsFrom))
 
-  def cappedPass: Boolean = plans.restrictedPass(kernels.q4Singleton == Kernels.Q4Singleton.Canonical)
+  def cappedPass: Boolean = plans.restrictedPass(kernels.q4Singleton == Kernels.Q4SingleRow.Canonical)
 
-  def singletonReport: String = plans.singletonReport(kernels.q4Singleton == Kernels.Q4Singleton.Canonical)
+  def singletonReport: String = plans.singletonReport(kernels.q4Singleton == Kernels.Q4SingleRow.Canonical)
 
-  private def canonicalQ4(tpe: GgmlType): Boolean = tpe == GgmlType.Q4_K && kernels.q4Singleton == Kernels.Q4Singleton.Canonical
+  private def canonicalQ4(tpe: GgmlType): Boolean = tpe == GgmlType.Q4_K && kernels.q4Singleton == Kernels.Q4SingleRow.Canonical
 
   private def choices(tpe: GgmlType, cols: Int): RowSharing.Candidates =
     val family = kernels.integer(tpe)
@@ -314,7 +314,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
     val tiles = if kernels.few.contains(tpe) && tilesFrom.isEmpty then RowSharing.tileCandidates(cols) else Seq.empty
     RowSharing.Candidates(RowSharing.candidates(tpe, cols), tiles,
       family.forRows(1).maxBlockThreads / Warp, family.singletonGroups.fold(0)(_.maxBlockThreads / Warp), rowOnlySingleton = canonicalQ4(tpe),
-      stacks = family.stacked.keys.toSeq.sorted, stableSingleton = kernels.q4Singleton == Kernels.Q4Singleton.Canonical,
+      stacks = family.stacked.keys.toSeq.sorted, stableSingleton = kernels.q4Singleton == Kernels.Q4SingleRow.Canonical,
       // A 16-bit input has two tensor products per tile. A warp can still win at four or
       // eight rows, even on a card that runs at its power limit.
       compareWhenThrottled = kernels.wideInputs && (tpe == GgmlType.Q4_0 || (kernels.extendedWide && tpe == GgmlType.Q8_0)) && tiles.nonEmpty, batchGrid = acrossTiles(tpe))
@@ -388,9 +388,9 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           f"  $inputs%10d" + ways.map(way => timings.collectFirst { case (`way`, `inputs`, seconds) => f"${seconds * 1e6}%10.1f µs" }.getOrElse(f"${"-"}%13s")).mkString
         }
       val layout = chosen.way(1) match
-        case Way.Rows(_) if kernels.wideInputs && KernelRows.groupedSingleton(tpe) && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", one row with one group per lane"
+        case Way.Rows(_) if kernels.wideInputs && KernelRows.groupedSingleton(tpe) && kernels.q4Singleton == Kernels.Q4SingleRow.Canonical => ", one row with one group per lane"
         case Way.Rows(_) if canonicalQ4(tpe) => ", one row with two groups per lane"
-        case Way.Rows(_) if tpe == GgmlType.Q6_K && kernels.q4Singleton == Kernels.Q4Singleton.Canonical => ", one row with distributed groups"
+        case Way.Rows(_) if tpe == GgmlType.Q6_K && kernels.q4Singleton == Kernels.Q4SingleRow.Canonical => ", one row with distributed groups"
         case _                                  => ""
       val plan = if acrossTiles(tpe) then
         val short = RowSharing.Chosen(chosen.byInputs.take(MaxRowsPerPass))

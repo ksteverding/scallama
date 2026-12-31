@@ -44,7 +44,7 @@ class ParkedConversationsSuite extends munit.FunSuite:
     def aside(check: => Unit): Command =
       val reply = new CompletableFuture[Either[Rejection, Unit]]
       checks += reply
-      Command.Aside(() => check, reply)
+      Command.BetweenPasses(() => check, reply)
     /** Runs the commands one after the other, each job when the job before it has ended, and then shuts down. */
     def inTurn(commands: Seq[Command]): Unit =
       def put(i: Int): Unit = commands.lift(i).fold(inbox.add(Command.Shutdown): Unit) {

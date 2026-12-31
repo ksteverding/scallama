@@ -20,14 +20,20 @@ enum PairedDecoder:
     */
   case Unfit
 
+  /** Muse Glimmer's DFlash2: it drafts a whole block at once from hidden states of its target. */
+  case Block
+
   /** Something else: the model runs without it. */
   case Unknown
 
-  /** Whether the engine drafts with it. */
-  def usable: Boolean = this == Assistant || this == Draft
+  /** Whether the engine drafts with it by itself. */
+  def usable: Boolean = this == Assistant || this == Draft || this == Block
+
+  /** Whether it drafts for several requests at once without a cache for each of them (`Drafting`). */
+  def together: Boolean = this == Assistant || this == Block
 
 object PairedDecoder:
-  private val GemmaAssistant = "gemma4-assistant"
+  private[scallama] val GemmaAssistant = "gemma4-assistant"
 
   /** What speculative decoding with a draft model needs to match in both vocabularies. The
     * headers give it without the words themselves (the engine's own check is of the loaded
@@ -47,7 +53,10 @@ object PairedDecoder:
     }
 
   def classify(decoder: GgufSummary, target: GgufSummary): PairedDecoder =
-    if decoder.string("general.architecture").contains(GemmaAssistant) then Assistant
+    val family = decoder.string("general.architecture")
+    if family.contains(GemmaAssistant) then Assistant
+    else if family.contains(Architecture.Dflash.id) then
+      if target.string("general.architecture").contains(Architecture.MuseGlimmer.id) then Block else Unknown
     else if !writes(decoder) || vocabulary(decoder)._2.isEmpty || vocabulary(decoder) != vocabulary(target) then Unknown
     else if remembers(decoder) || remembers(target) then Unfit
     else Draft
@@ -64,10 +73,10 @@ object PairedDecoder:
   /** The decoder the engine takes by itself for `ref`: one it can draft with. */
   def usable(ref: String): Option[Path] = of(ref).collect { case (path, kind) if kind.usable => path }
 
-  /** Whether the decoder `ref` comes with drafts for several requests at once (`Drafting`): a Gemma 4 assistant. */
-  def together(ref: String): Boolean = of(ref).exists(_(1) == Assistant)
+  /** Whether the decoder `ref` comes with drafts for several requests at once. */
+  def together(ref: String): Boolean = of(ref).exists(_(1).together)
 
-  /** The decoder `--assistant auto` asks for, or the sentence that says why there is none to use. */
+  /** The decoder `--draft on` asks for, or the sentence that says why there is none to use. */
   def asked(ref: String): Either[String, Path] =
     ModelStore.assistant(ref).flatMap { path =>
       of(ref).map(_._2) match

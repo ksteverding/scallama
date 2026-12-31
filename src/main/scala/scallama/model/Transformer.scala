@@ -1,7 +1,7 @@
 package scallama.model
 
-import scallama.{loop, runs, Stretch, Top}
-import scallama.backend.{AxisPositions, Backend, KeptAfter, KvLayout, KvPages, Measuring, Span, StablePass}
+import scallama.{loop, runs, Run, Top}
+import scallama.backend.{AxisPositions, Backend, KeptAfter, KvLayout, KvPages, MeasureMode, Span, StablePass}
 import scallama.gguf.GgufFile
 import scala.collection.mutable
 import scala.util.chaining.*
@@ -17,7 +17,7 @@ import scala.util.chaining.*
   * @param longPasses whether a pass may hold several batches (see `maxPass`). It may unless
   *                   this says otherwise or the model cannot.
   */
-final class Transformer private (val backend: Backend, private[model] val gguf: GgufFile, requested: Int, longPasses: Option[Boolean], private[scallama] val placement: Option[DensePlacement], positions: Int):
+final class Transformer private[model] (val backend: Backend, private[model] val gguf: GgufFile, requested: Int, longPasses: Option[Boolean], private[scallama] val placement: Option[DensePlacement], positions: Int):
   def this(backend: Backend, gguf: GgufFile, maxBatch: Int = Transformer.DefaultBatch, longPasses: Option[Boolean] = None, @scala.annotation.unroll positions: Int = 0) =
     this(backend, gguf, maxBatch, longPasses, backend.densePlacement(gguf), positions)
   val maxBatch: Int = placement.fold(requested)(p => requested.min(p.batch))
@@ -42,6 +42,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private val atFirst = if longPasses.isEmpty && config.streams.nonEmpty && placement.isEmpty then maxBatch else longest
 
   private val first = placement.fold(0)(_.count)
+  private def residentPair: Boolean = placement.exists(_.residentPair)
   private val weights = Weights[backend.type](backend, gguf, config, placement.fold(0)(_.firstCardWeight), positions = positions)
   import weights.outNorm
   private val output = weights.output
@@ -51,27 +52,27 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     * one row for each of `sequences` sequences, and attention looks back on up to `positions`
     * positions.
     */
-  def calibrate(sequences: Int, positions: Int, measuring: Measuring = Measuring.AsKept): Unit =
+  def calibrate(sequences: Int, positions: Int, measuring: MeasureMode = MeasureMode.AsKept): Unit =
     def card(): Unit = calibrateProducts(sequences, measuring)(positions)
     placement.fold(card())(_.calibrate(this, positions)(card()))
 
   /** Measures the products now and returns a function that measures attention for the final
     * context length of a slot.
     */
-  private[scallama] def calibrateProducts(sequences: Int, measuring: Measuring): Int => Unit =
+  private[scallama] def calibrateProducts(sequences: Int, measuring: MeasureMode): Int => Unit =
     val width = if placement.isDefined then maxBatch else atFirst
     backend.calibrate(weights.batched(first).map(_.map(_ -> width)) :+ Seq(output -> sequences), measuring)
     length => backend.calibrateAttention(attentionShapes, length, maxBatch)
 
   private[model] val stack = Layers[backend.type](weights, config, maxBatch, atFirst)
   private[scallama] def predictor(limit: Int, fit: Int => Int = identity): NextToken[backend.type] = NextToken[backend.type](stack, gguf, config, maxPass, limit, fit)
-  private[model] val walk = LayerPass[backend.type](stack, config, gguf, maxBatch, atFirst, placement, positions, longest)
-  export walk.{maxPass, promptRows, trimResidual, lengthenPasses, longerPassBytes}
+  private[model] val layerPass = LayerPass[backend.type](stack, config, gguf, maxBatch, atFirst, placement, positions, longest)
+  export layerPass.{maxPass, promptRows, trimResidual, lengthenPasses, longerPassBytes}
   private val results = PassOutput[backend.type](stack, config, atFirst, placement.flatMap(_.timing))
   import results.{last, logits}
   /** The final states of a batch, rows of `dim`: what the decision head reads. */
   private lazy val headRows: Buf        = backend.alloc(maxBatch * dim)
-  import walk.{embedHost, x}
+  import layerPass.{embedHost, x}
 
   /** What a sequence of so many positions keeps of each layer. */
   private[scallama] val layout = SessionCache.layout(config, maxBatch, atFirst)
@@ -92,11 +93,11 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     // A model whose layers borrow keys has no pool of pages, because the queries of those
     // layers choose nothing.
     private[model] val keys: SessionCache[backend.type] = SessionCache[backend.type](backend, cardLayout, contextSize, paged, initialPositions, pages && attention.forall(_.borrowed.isEmpty), trainedContext, pageHostBytes,
-      mayAllocate = bound, gives = bound.isDefined, shapes = attentionShapes, blockBoundary = history.blockBoundary, beside = () => recurrentState)(Option.when(placement.isEmpty && cuts && !paged && backend.cutsKv && config.cutsRows)(stack.turnFirst))
+      mayAllocate = bound, gives = bound.isDefined, shapes = attentionShapes, blockBoundary = history.blockBoundary, beside = () => recurrentState)(layerPass.rotation(this, cuts && !paged))
     private[model] def cache: backend.KvCache = keys.cache
-    private[Transformer] val host = placement.map(DenseState(_, layout, contextSize, initialHostPositions))
+    private[model] val host = placement.map(DenseState(_, layout, contextSize, initialHostPositions, paged))
     private val released = new java.util.concurrent.atomic.AtomicBoolean(false)
-    private val damaged = new java.util.concurrent.atomic.AtomicBoolean(false)
+    private[model] val damaged = new java.util.concurrent.atomic.AtomicBoolean(false)
     private[Transformer] val stateOwner = new Object
     private[Transformer] def checkOpen(): Unit =
       if released.get() || damaged.get() then throw IllegalStateException("the session has been closed or could not be repaired")
@@ -110,17 +111,18 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     /** Whether the session can still be used after a repair. */
     private[scallama] def usable: Boolean = !released.get() && !damaged.get() && keys.usable
     // What the cache does for a sequence that outgrows it, and what it has memory for now.
-    export keys.{cutAway, goesOn, keep, passRoom, plan, pool, row, positions as reservedPositions}
+    export keys.{cutAway, slides, keep, passRoom, plan, pool, row, positions as reservedPositions}
     def makePool(pages: Int, written: Int): Unit =
       checkOpen()
       keys.makePool(pages, written)
     /** What the layers of linear attention remember of the sequence, and copies of that state
       * as it was at each mark, in order. These are the marks where such a model can go back.
       */
-    private[model] val recurrentState = LayerMemory[backend.type](backend, config, contextSize, keys.positions)(Some(storage -> (() => keys.cache)))
+    private[model] val recurrentState = LayerMemory[backend.type](backend, config, contextSize, keys.positions)(Some(storage -> (() => keys.cache)), layerPass.hostStates)
+    private[scallama] def reserveMarks(): Unit = recurrentState.reserveMarks()
     private[Transformer] def memory = recurrentState.live
     /** For models with positions on several axes: where each evaluated input is. */
-    private[model] val places  = mutable.ArrayBuffer.empty[Place]
+    private[model] val places  = mutable.ArrayBuffer.empty[InputPosition]
     private[Transformer] val out     = new Array[Float](vocabSize)
     // A session retains one extra vocabulary row for each verification output it has needed.
     private val extraLogits = mutable.Map.empty[Int, Array[Float]]
@@ -163,12 +165,12 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       left
 
     /** Marks the proposals of a check as decided, so the lender gets the states of its rows back. */
-    private def settle(): Unit = if recurrentState.undecided then { recurrentState.restore(); recurrentState.settle(); walk.checks.decided() }
+    private def settle(): Unit = if recurrentState.undecided then { recurrentState.restore(); recurrentState.settle(); layerPass.checks.decided() }
 
     /** A pass that failed has no effect, and neither has the check it made. The lender gets
       * the states of its rows back.
       */
-    private[model] def rewindToMark(): Unit = { recurrentState.settle(); walk.checks.decided(); keepPrefix(recurrentState.windBack()): Unit }
+    private[model] def rewindToMark(): Unit = { recurrentState.settle(); layerPass.checks.decided(); keepPrefix(recurrentState.windBack()): Unit }
 
     private[scallama] def failedPass(): Unit =
       host.foreach(_.truncate(position))
@@ -176,7 +178,8 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       // The first pass can already have changed the memory at the recorded position zero.
       // Queue the repair instead of asking a failing device to do more work in the handler.
       if memory.isDefined then rewindToMark()
-      else if storage.compact then keepPrefix(keys.windBack(0)): Unit
+      // Neither a ring nor a pair that removed middle rows can undo an overwrite.
+      else if storage.compact || residentPair && cutAway > 0 then keepPrefix(keys.windBack(0)): Unit
       else if paged then backend.truncateKv(cache, position)
 
     /** Saves a checkpoint of the recurrent state at the current position. When there are more
@@ -189,9 +192,9 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
 
     private[scallama] def canCheckPair: Boolean = maxPass >= 2 && config.indexer.forall(_.exactUntil != position + 1)
 
-    private[scallama] def checkPair[A](tokens: Array[Int], k: Int = 1)(decide: IndexedSeq[Top] => A): A =
+    private[scallama] def checkPair[A](tokens: Array[Int], k: Int = 1, decode: Boolean = true)(decide: IndexedSeq[Top] => A): A =
       require(tokens.length == 2 && canCheckPair, "a prediction needs two rows using the same attention path")
-      val scores = verifyRows(tokens, decode = true, Vector(KeptAfter(1, recurrentState.spareState)), Some(k))((_, n) => backend.top(logits, n, vocabSize, k.min(vocabSize)))
+      val scores = verifyRows(tokens, decode, Vector(KeptAfter(1, recurrentState.spareState)), Some(k))((_, n) => backend.top(logits, n, vocabSize, k.min(vocabSize)))
       try decide(scores) finally settle()
 
     export history.{commonPrefix, fixedPrefix, certify as certifyPrefix, forgetOutput as forgetPromptOutput}
@@ -221,7 +224,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       require(inputs.nonEmpty, "eval needs at least one input")
       wholeBatch(inputs.length)
       overflow(inputs.length).foreach(throw _)
-      val media = walk.residualRows > maxPass && inputs.length > maxPass && inputs.exists(!_.isToken)
+      val media = layerPass.residualRows > maxPass && inputs.length > maxPass && inputs.exists(!_.isToken)
       val passes = Input.passes(inputs, remaining => if media then maxPass else promptRows(remaining))
       passes.foreach(pass => evalTogether(Seq(this -> pass), sources))
       out
@@ -246,7 +249,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       val most = if projected || !causal then maxBatch else maxPass
       if config.wholeText && inputs.length > maxBatch then
         require(position == 0, "a Gemma embedding reads the whole text from position zero")
-        evaluated(Seq(Part(this, inputs, 0, Sources.none)))(walk.textStates(x, inputs, projected, cache, host))
+        evaluated(Seq(Part(this, inputs, 0, Sources.none)))(layerPass.textStates(x, inputs, projected, cache, host))
       else
         Input.passes(inputs, _ => most).map(pass => statesOf(this, pass, projected)).reduce(_ ++ _)
 
@@ -263,7 +266,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     private[scallama] def embedding(inputs: Array[Input], pooling: Pooling): Array[Float] =
       checkOpen()
       val projected = config.pooling.isDefined && config.projected.isDefined
-      val rows = if config.wholeText && inputs.length > maxBatch && placement.isEmpty then walk.whole.independent(x, inputs, projected)
+      val rows = if config.wholeText && inputs.length > maxBatch && placement.isEmpty then layerPass.whole.independent(x, inputs, projected)
         else states(inputs, projected)
       pooling(rows, config.projected.filter(_ => projected).getOrElse(dim))
 
@@ -307,27 +310,28 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       wholeBatch(n)
       overflow(n).foreach(throw _)
       val start = position
-      try
-        val rows = (0 until n by maxPass).flatMap { first =>
-          val chunk = if n <= maxPass then tokens else tokens.slice(first, first + maxPass)
-          val parts = Seq(Part(this, Input.tokens(chunk), 0, Sources.none, lent = lent))
-          evaluated(parts, decode, checked = lent.nonEmpty, retryable = true) {
-            top.foreach(k => backend.claimTop(vocabSize, k.min(vocabSize)))
-            forward(parts, decode = decode && placement.isDefined)
-            results.project(x, chunk.indices)
-            if n > maxPass then results.saveChunk(first, chunk.length)
-            read(first, chunk.length)
+      def chunks(): IndexedSeq[A] =
+        try
+          val rows = (0 until n by maxPass).flatMap { first =>
+            val chunk = if n <= maxPass then tokens else tokens.slice(first, first + maxPass)
+            val parts = Seq(Part(this, Input.tokens(chunk), 0, Sources.none, lent = lent))
+            evaluated(parts, decode, checked = lent.nonEmpty, retryable = true) {
+              top.foreach(k => backend.claimTop(vocabSize, k.min(vocabSize)))
+              forward(parts, decode = decode && placement.isDefined)
+              results.project(x, chunk.indices)
+              if n > maxPass then results.saveChunk(first, chunk.length)
+              read(first, chunk.length)
+            }
           }
-        }
-        if n > maxPass then results.finishChunks(n)
-        results.publish(stateOwner, n)
-        rows
-      catch
-        case scallama.backend.MemoryFault.Terminal(error) => throw error
-        case scala.util.control.NonFatal(error) =>
-          if position > start then repair(error) { truncate(start): Unit }
-          if n > maxPass && position != start then damaged.set(true)
-          throw error
+          if n > maxPass then results.finishChunks(n)
+          results.publish(stateOwner, n)
+          rows
+        catch
+          case scallama.backend.MemoryFault.Terminal(error) => throw error
+          case error if layerPass.repairable(error) =>
+            repair(error)(layerPass.failedVerification(this, start, chunked = n > maxPass))
+            throw error
+      if residentPair && paged && n > maxPass then LayerSplit.preservingTail(this)(chunks()) else chunks()
 
   /** What an assistant reads from its target (`Assisting`). These are the final normalized
     * states of the rows whose logits the previous pass produced, in order, and the embedding
@@ -367,7 +371,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     */
   private[scallama] def newSession(contextSize: Int, paged: Boolean, first: Int, cuts: Boolean, pages: Boolean, hostFirst: Int, pageHostBytes: Long, bound: Option[KvLayout => Boolean], drafts: Option[Int => Boolean]): Session = backend.allocatingState:
     require(!paged || canSharePrefixes, "shared KV pages require unrestricted causal attention")
-    Session(LongRope.sessionCapacity(longRope, positions, contextSize.min(trainedContext)), paged, first, cuts, pages, hostFirst, pageHostBytes, bound, drafts)
+    Session(layerPass.sessionCapacity(contextSize), paged, layerPass.initialPositions(first), cuts, pages, hostFirst, pageHostBytes, bound, drafts)
 
   private[scallama] def physicalKvBytes(sessions: Seq[Session]): Long =
     backend.physicalKvBytes(sessions.map(_.cache))
@@ -383,7 +387,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     *
     * `meanwhile` runs once, at the beginning, for work that the caller has to do and that the
     * pass does not wait for. Where the device is given the pass before the host goes through
-    * it here, that work runs while the device works (`Backend.foreseen`). `coming` (of
+    * it here, that work runs while the device works (`Backend.launchEarly`). `coming` (of
     * `evalRows`) is what sequences read in their next pass, as far as the caller knows it.
     * The host looks into it while the device works.
     */
@@ -420,7 +424,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
         // use arrays that only a draft check needs.
         (0 until asked(i)).map(j => readLogits(outputs.offsets(i) + j, if j == asked(i) - 1 then parts(i)(0).out else parts(i)(0).outs(j)))
       })(few => backend.top(logits, outputs.offsets.last, vocabSize, Math.min(few, vocabSize)))
-      outputs.byLane(rows)
+      outputs.bySequence(rows)
     }
 
   private[scallama] def evalPromptBlock(parts: Seq[(Session, Array[Input])], rows: Int, few: Option[Int], meanwhile: () => Unit, scheduled: Boolean = false): IndexedSeq[Array[Float] | Top] =
@@ -433,14 +437,15 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     *
     * The steps of a generation have one input for each sequence and repeat with nothing
     * changed but the position. A backend may give its device such a pass whole before the
-    * host goes through it here (`Backend.foreseen`), at the price of going through it twice
+    * host goes through it here (`Backend.launchEarly`), at the price of going through it twice
     * now and then. This is safe because a step writes only what the same step writes again:
     * its rows of the stream, and keys and values after the end of the cache. A session
     * counts those as written only afterwards. With shared pages, the keys and values go into
     * a page that is the session's alone: a page it shares is copied before the pass. Layers
-    * that keep a memory change it as they go, so the passes of a model with such layers are
-    * not given to the device early. The one exception is a looped model: its memory is part
-    * of what tells its passes apart.
+    * that keep a memory change it as they go, so the backend copies it before such a pass and
+    * puts it back if the pass comes otherwise. That pays where the memory is only the last
+    * inputs of convolutions (LFM, Inkling 2). Copying the matrices of a recurrence costs more
+    * than the host saves, so models that have them are not given to the device early.
     */
   private def pass[A](parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, top: Option[Int], meanwhile: () => Unit, fixedRows: Int = 0, outputs: LogitRows = LogitRows.last(0), retryable: Boolean = false, decode: Boolean = false, scheduled: Boolean = false, coming: Seq[Array[Input]] = Nil)(read: => A): A =
     require(parts.nonEmpty && parts.length <= MaxLogitRows, s"a pass takes 1 to $MaxLogitRows sequences")
@@ -448,12 +453,11 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     require(parts.forall(_(1).nonEmpty), "every sequence needs at least one input")
     require(parts.map(_(0)).distinct.length == parts.length, "a session can appear only once in a pass")
     val firstRows = parts.scanLeft(0)((row, part) => row + part(1).length)
-    val limit = if parts.size == 1 && !decode then this.walk.residualRows else maxPass
+    val limit = if parts.size == 1 && !decode then this.layerPass.residualRows else maxPass
     require(firstRows.last <= limit, s"a pass holds at most $limit rows, got ${firstRows.last}")
-    if !scheduled || outputs.checking then
-      for i <- parts.indices if !outputs.reserved(i, scheduled) do parts(i)(0).overflow(parts(i)(1).length).foreach(throw _)
+    if !scheduled || outputs.checking then this.layerPass.checkBatch(parts, outputs, scheduled)
     val remembering = outputs.checking && config.memory.isDefined
-    val lent = if remembering then this.walk.checks.lend(outputs.known, firstRows.last - 1 - outputs.known, parts.head._1.contextSize) else Vector.empty
+    val lent = if remembering then this.layerPass.checks.lend(outputs.known, firstRows.last - 1 - outputs.known, parts.head._1.contextSize) else Vector.empty
     val placed = parts.indices.map { i =>
       val (session, inputs) = parts(i)
       Part(session, inputs, firstRows(i), sourcesForLane(i), reserved = outputs.reserved(i, scheduled), lent = lent)
@@ -468,10 +472,10 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
       if outputs.checking then meanwhile()
       coming.foreach(stack.readAhead)
       read
-    val steps  = first == 0 && fixedRows == 0 && !outputs.checking && (config.memory.isEmpty || config.looping.isDefined) && parts.forall((session, inputs) => session.cutAway == 0 && inputs.length == 1)
+    val steps  = first == 0 && fixedRows == 0 && !outputs.checking && config.memory.forall(_.matrices == 0) && parts.forall((session, inputs) => session.cutAway == 0 && inputs.length == 1)
     evaluated(placed, decode, checked = remembering, retryable) {
       top.foreach(k => backend.claimTop(vocabSize, k.min(vocabSize)))
-      if steps then backend.foreseen(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile, parts.flatMap((session, _) => session.memory))(walk())
+      if steps then backend.launchEarly(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile, parts.flatMap((session, _) => session.memory))(walk())
       else if outputs.checking && !remembering && retryable then VerificationShortage.attempt(this)(parts)(walk())
       else
         if !outputs.checking then meanwhile()
@@ -486,29 +490,28 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
   private[model] def evaluated[A](parts: Seq[Part], decode: Boolean = false, checked: Boolean = false, retryable: Boolean = false)(run: => A): A =
     parts.foreach(_.session.checkOpen())
     results.invalidate()
-    scallama.EmbeddingCancellation.check()
+    if residentPair then LayerSplit.preserveShared(parts)(execute(parts, decode, checked, retryable)(run))
+    else
+      scallama.EmbeddingCancellation.check()
+      execute(parts, decode, checked, retryable)(run)
+
+  private def execute[A](parts: Seq[Part], decode: Boolean, checked: Boolean, retryable: Boolean)(run: => A): A =
     try
       parts.foreach { part =>
         if !part.reserved then part.session.reserveAppend(part.inputs.length)
         part.session.recurrentState.passing(part.session.position, part.inputs.length, part.session.history)
       }
       val result = placement match
-        case None if checked => VerificationShortage.check(backend, parts.head.session, parts.head.inputs.length, parts.head.session.recurrentState.lastMark, decode, retryable)(run)
+        case _ if checked => VerificationShortage.check(backend, parts.head.session, parts.head.inputs.length, parts.head.session.recurrentState.lastMark, decode, retryable)(run)
         case None if !decode && !backend.needsExpertPass => run
         case None => backend.expertPass(parts.forall(_.inputs.length == 1))(if decode then backend.stableDecode(run) else run)
-        case Some(split) =>
-          val single = parts.size == 1 && parts.head.inputs.length == 1
-          def compute() = backend.expertPass(parts.forall(_.inputs.length == 1)) {
-            if decode || single then backend.stableDecode(run) else backend.stablePass(StablePass.Prefill)(run)
-          }
-          def placed() = if single then split.singleton(compute()) else compute()
-          split.timing.fold(placed())(_.pass(parts.map(_.inputs.length).sum, parts.head.session.position)(placed()))
+        case Some(split) => layerPass.placed(split, parts, decode)(run)
       parts.foreach(_.commit())
       result
     catch
       case scallama.backend.MemoryFault.Terminal(error) => throw error
       case recovered: VerificationShortage => throw recovered
-      case scala.util.control.NonFatal(error) =>
+      case error if layerPass.repairable(error) =>
         parts.foreach(p => p.session.repair(error)(p.session.failedPass()))
         throw error
 
@@ -529,27 +532,27 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     *               the layers remember where they end is left in the memory of the mark
     */
   private[model] final class Part(val session: Session, val inputs: Array[Input], val row0: Int, val sources: Sources, lead: Int = 0, val reserved: Boolean = false, val lent: Vector[KeptAfter[backend.Memory]] = Vector.empty, marked: Int = 0):
-    val places: IndexedSeq[Place] = if ropeAxes.isEmpty then IndexedSeq.empty
-      else Place.of(inputs, sources, session.places.lastOption.getOrElse(Place.Start), inputWidth)
+    val places: IndexedSeq[InputPosition] = if ropeAxes.isEmpty then IndexedSeq.empty
+      else InputPosition.of(inputs, sources, session.places.lastOption.getOrElse(InputPosition.Start), inputWidth)
 
     /** The ranges of rows that are evaluated in the same way. An image whose rows attend to
       * each other is one range. Everything between such images is one range too.
       */
     private def run(span: Span, places: Option[AxisPositions], tails: Option[ConvTails] = None) =
       def left = if marked > 0 && session.memory.isDefined && span.row0 + span.n == row0 + marked then Vector(KeptAfter(span.n, session.recurrentState.spareState)) else lent
-      walk.Run(session.cache, session.memory, span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places), left)
-    def runs: Seq[walk.Run] =
+      layerPass.Run(session.cache, session.memory, span, places, session.keys.choosing, session.host, tails, session.recurrentState.index, Indexing.firsts(config, span, session.places, this.places), left)
+    def runs: Seq[layerPass.Run] =
       if lead > 0 then
-        Seq(Stretch((), 0, lead), Stretch((), lead, inputs.length)).filter(s => s.until > s.from).map { s =>
+        Seq(Run((), 0, lead), Run((), lead, inputs.length)).filter(s => s.until > s.from).map { s =>
           run(Span(row0 + s.from, s.until - s.from, session.position + s.from, causal = false), None)
         }
-      else inputs.toIndexedSeq.map(_.block).runs.flatMap(_.cutAt(marked)).map { case Stretch(block, from, until) =>
+      else inputs.toIndexedSeq.map(_.block).runs.flatMap(_.cutAt(marked)).map { case Run(block, from, until) =>
         val span = Span(row0 + from, until - from, session.row(session.position + from), causal = block.isEmpty && causal,
           textEnd = Option.when(config.wholeText)(session.position + inputs.length))
         // Rows that are at their position on every axis need no positions of their own. Text
         // is like that until a picture comes before it.
         val here  = places.slice(from, until)
-        val plain = here.indices.forall(t => here(t) == Place.text(span.pos0 + t))
+        val plain = here.indices.forall(t => here(t) == InputPosition.text(span.pos0 + t))
         // Rows of a sequence that was cut lie elsewhere in the cache than their positions say.
         run(span, ropeAxes.filterNot(_ => plain).map(axes => AxisPositions(here.flatMap(_.axes).toArray, axes)).orElse(
           Option.when(session.cutAway > 0)(AxisPositions(Array.tabulate(3 * span.n)(i => session.position + from + i / 3), oneAxis))),
@@ -585,7 +588,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     val placed = Seq(Part(session, inputs, 0, Sources.none))
     evaluated(placed) {
       forward(placed)
-      walk.whole.read(x, n, projected)
+      layerPass.whole.read(x, n, projected)
     }
 
   /** Runs one pass of one sequence through the model and its decision head for questions of
@@ -621,30 +624,30 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     val head = jointHead.getOrElse(throw IllegalStateException("a model without a joint decision head"))
     head.scores({ session.truncate(0): Unit; session.states(Input.tokens(tokens)) }, tokens, questions, options)
 
-  /** The logit lens ([[Lens]]). It evaluates `inputs` from the beginning as `eval` does, and
-    * reads the state at each of `taps`. It returns the logits after the last input. It also
-    * returns, in the order of `taps`, what `read` makes of the logits that each tapped state
-    * gives through the final normalization and the output projection, as if that state were
-    * final.
+  /** A pass of a lens ([[Lens]]). It evaluates `inputs` after the current position as `eval` does,
+    * and reads the state at each of `taps`. `read` is given the logits after the last input, a tap, and
+    * the logits that its state gives through the final normalization and the output projection, as if
+    * that state were final. A Jacobian lens (`matrices`) first multiplies the state by the matrix of
+    * its layer. The result is the logits after the last input, and what `read` made of the taps, in
+    * their order.
     */
-  private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap])(read: Array[Float] => A): (Array[Float], Seq[A]) =
-    require(inputs.nonEmpty && session.position == 0 && inputs.length <= maxPass, s"the lens reads a prompt of at most $maxPass inputs from the beginning")
-    require(config.streams.isEmpty && config.nemo.isEmpty && taps.forall(t => t.layer >= 0 && t.layer < layers && inputs.indices.contains(t.row)), "a lens tap is outside the model or prompt, or the model has several residual streams")
+  private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap], matrices: Option[JacobianLens] = None)(read: (Array[Float], LensTap, Array[Float]) => A): (Array[Float], Seq[A]) =
+    Lens.unfit(this, inputs.length, taps).foreach(reason => throw IllegalArgumentException(reason))
+    session.overflow(inputs.length).foreach(throw _)
     val placed = Seq(Part(session, inputs, 0, Sources.none))
     val states = taps.map(_ => new Array[Float](dim))
-    val own    = new Array[Float](vocabSize)
     evaluated(placed) {
-      forward(placed, tap = Some(l => taps.indices.filter(taps(_).layer == l).foreach(i => backend.read(x, taps(i).row * dim, states(i)))))
+      forward(placed, tap = Some(l => Lens.readLayer(stack, x, l, layers - 1, dim, maxBatch, taps, states)))
       results.project(x, Seq(inputs.length - 1))
-      readLogits(0, own): Unit
+      val own = readLogits(0, new Array[Float](vocabSize))
+      matrices.foreach(_.carry(backend, states, taps, onHost = placement.isDefined || backend.expertCache.exists(_.awayBytes > 0L)))
+      val row = new Array[Float](vocabSize)
+      (own, Lens.groups(taps, layers - 1).flatMap { group =>
+        backend.write(last, if group.length == 1 then states(group.head) else group.toArray.flatMap(states(_)), group.length * dim)
+        results.projectLast(group.length)
+        group.indices.map(i => read(own, taps(group(i)), readLogits(i, row)))
+      }.toVector)
     }
-    // Projects several rows of one layer at a time, as a pass of several sequences does.
-    val row = new Array[Float](vocabSize)
-    (own, taps.map(_.layer).runs.flatMap(layer => (layer.from until layer.until).grouped(MaxLogitRows)).flatMap { group =>
-      backend.write(last, group.toArray.flatMap(states(_)), group.length * dim)
-      results.projectLast(group.length)
-      group.indices.map(i => read(readLogits(i, row)))
-    })
 
   private def readLogits(row: Int, into: Array[Float]): Array[Float] = into.tap(backend.read(logits, row * vocabSize, _))
 
@@ -662,7 +665,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
     // The first row of each input is its embedding, or the row its source provides. Rows from
     // elsewhere arrive as the model takes them, without the scale of the model's own
     // embeddings. The device itself looks up the tokens of a prompt.
-    val prompt = placement.isEmpty && fixedRows == 0 && used > MaxLogitRows && weights.embedded(parts.flatMap(_.inputs), x)
+    val prompt = placement.isEmpty && fixedRows == 0 && used > MaxLogitRows && !backend.splitting && weights.embedded(parts.flatMap(_.inputs), x)
     if !prompt then for part <- parts do
       loop(part.inputs.length) { t =>
         val at = (part.row0 + t) * dim
@@ -686,7 +689,7 @@ final class Transformer private (val backend: Backend, private[model] val gguf: 
         extra
       }
     // A row's n-gram window reaches back into what its sequence read before the pass.
-    walk(x, if prompt then Array.emptyFloatArray else embedHost, n, parts.flatMap(_.runs), fixedRows > 0 || decode, i => if i < used then tokens(i) else None, addition, tap, decode,
+    layerPass(x, if prompt then Array.emptyFloatArray else embedHost, n, parts.flatMap(_.runs), fixedRows > 0 || decode, i => if i < used then tokens(i) else None, addition, tap, decode,
       config.ngrams.fold(Array.emptyIntArray)(_.rowsOfPass(n, parts.map(p => NgramShape.Read(p.row0, p.inputs, p.session.history.earlier, p.session.history.videoSources.contains)))))
 
 object Transformer:

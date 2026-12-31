@@ -127,7 +127,7 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
       arena.pass(operands.foreach(_(4L << 20): Unit))
       val out = new Array[Float](n)
       def step(p: Int): Unit =
-        driver.foreseen("step", Seq(p), () => ()) {
+        driver.withForesight("step", Seq(p), () => ()) {
           arena.pass {
             driver.upload(x, Array.fill(n)(p.toFloat), n)
             val last = operands.foldLeft(x) { (from, operand) =>
@@ -185,7 +185,7 @@ class ExpertLendingCudaSuite extends munit.FunSuite:
         /** Both layers on the same rows; `grow` runs before the second, or while its operands are being taken. */
         def step(p: Int)(grow: => Unit): Seq[Seq[Float]] =
           val found = outs.map(_ => new Array[Float](rows * dim))
-          driver.foreseen("step", Seq(p), () => ()) {
+          driver.withForesight("step", Seq(p), () => ()) {
             arena.pass {
               driver.upload(x.ptr, input, input.length)
               gpu.expertFfn(x, rows, weights, sets(0), used, Activation.Silu, outs(0))

@@ -1,5 +1,5 @@
 // The pages of a pool scored against the queries of a pass (docs/design.md, "Pages that come
-// back"; the rule is `KvOut.shares`, the processor's backend). A page's fingerprint is the
+// back"; the rule is `KvOut.pageScores`, the processor's backend). A page's fingerprint is the
 // mean key of each of its eighths, per key head: for page p, eighth m and key head h, the
 // `headDim` elements at ((p * 8 + m) * kvHeads + h) * headDim. Three steps, each the same sum
 // in the same order every time:

@@ -3,7 +3,7 @@ package scallama
 import scallama.gguf.GgufFile
 import scallama.model.Input
 import scallama.sampling.SamplingParams
-import scallama.tokenizer.{templates, ChatTemplate, HistoryJson, Message, Piece, ResponseReader, Role, SampledText, Tokenizer, ToolCall, Utf8Assembler}
+import scallama.tokenizer.{templates, ChatTemplate, HistoryJson, Message, ResponseEvent, ResponseReader, Role, SampledText, Tokenizer, ToolCall, Utf8Assembler}
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.Fixtures.ok
 
@@ -64,8 +64,8 @@ class TextSuite extends munit.FunSuite:
     assertEquals(ChatTemplate.Qwen3Thinking.render(messages, thinking = true), expected + "<think>\n")
     val reader = ResponseReader(ChatTemplate.Qwen3Thinking, thinking = true, Nil)
     val pieces = reader.feed("Simple.\n</think>\n\nParis.") ++ reader.finish()
-    assertEquals(pieces.collect { case Piece.Reasoning(t) => t }.mkString.trim, "Simple.")
-    assertEquals(pieces.collect { case Piece.Content(t) => t }.mkString, "Paris.")
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(t) => t }.mkString.trim, "Simple.")
+    assertEquals(pieces.collect { case ResponseEvent.Content(t) => t }.mkString, "Paris.")
   }
 
   test("Gemma 4 vocabulary: escaped spaces, whole newline runs, byte fallback") {
@@ -291,7 +291,7 @@ class TextSuite extends munit.FunSuite:
     def read(template: ChatTemplate, thinking: Boolean, tools: Seq[ujson.Value], text: String, chunk: Int): (String, String, Seq[ToolCall]) =
       val reader = ResponseReader(template, thinking, tools)
       val pieces = text.grouped(chunk).flatMap(reader.feed).toSeq ++ reader.finish()
-      (pieces.collect { case Piece.Reasoning(t) => t }.mkString, pieces.collect { case Piece.Content(t) => t }.mkString, pieces.collect { case Piece.Calls(c) => c }.flatten)
+      (pieces.collect { case ResponseEvent.Reasoning(t) => t }.mkString, pieces.collect { case ResponseEvent.Content(t) => t }.mkString, pieces.collect { case ResponseEvent.Calls(c) => c }.flatten)
     val paris = ToolCall("get_weather", ujson.Obj("city" -> "Paris", "days" -> 2))
     // Whatever the chunking, markers that arrive in pieces are recognized.
     for chunk <- Seq(1, 3, 7, 1000) do
@@ -335,7 +335,7 @@ class TextSuite extends munit.FunSuite:
     for (template, afterAny, afterNamed) <- completions; (function, completion) <- Seq(None -> afterAny, Some("get_weather") -> afterNamed); chunk <- Seq(2, 1000) do
       val reader = ResponseReader(template, thinking = false, Seq(weatherTool), SampledText(template.toolSyntax.get.opening(function)))
       val pieces = completion.grouped(chunk).flatMap(reader.feed).toSeq ++ reader.finish()
-      assertEquals(pieces, Seq(Piece.Calls(rome)), s"$template, $function")
+      assertEquals(pieces, Seq(ResponseEvent.Calls(rome)), s"$template, $function")
   }
 
   test("stable history keeps earlier answers as they were generated") {
@@ -458,8 +458,8 @@ class TextSuite extends munit.FunSuite:
     // The model's own words for "Madrid", greedy: what it writes before the close is reasoning.
     val reader = ResponseReader(text, unasked.thinking, Nil)
     val pieces = reader.feed("Madrid</think>Madrid") ++ reader.finish()
-    assertEquals(pieces.collect { case Piece.Reasoning(t) => t }.mkString, "Madrid")
-    assertEquals(pieces.collect { case Piece.Content(t) => t }.mkString, "Madrid")
+    assertEquals(pieces.collect { case ResponseEvent.Reasoning(t) => t }.mkString, "Madrid")
+    assertEquals(pieces.collect { case ResponseEvent.Content(t) => t }.mkString, "Madrid")
     // A request that says wins. A spoken answer (LFM3-Omni) begins without a reasoning block.
     assert(!asked(text, Some(false)).thinking && asked(text, Some(true)).thinking)
     assert(!asked(text, None, spoken = true).thinking)

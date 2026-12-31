@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{Activation, AxisPositions, Backend, ByDistance, CpuBackend, Foreseen, Loudness, RopePairing, Rotation, Span}
+import scallama.backend.{Activation, AxisPositions, Backend, ByDistance, CpuBackend, EarlyLaunches, Loudness, RopePairing, Rotation, Span}
 import scallama.gguf.{GgmlType, TensorInfo}
 import Fixtures.*
 
@@ -88,17 +88,17 @@ class BackendSuite extends munit.FunSuite:
   }
 
   test("G20-014 preparation preserves the work failure when completion throws") {
-    import scallama.backend.Preparing
+    import scallama.backend.StartProgress
     val work = new IllegalStateException("work")
     val finish = new IllegalStateException("finish")
     var finishes = 0
-    val listener = new Preparing:
-      def started(step: Preparing.Step, total: Option[Long]): Unit = ()
-      def advanced(step: Preparing.Step, by: Long): Unit = ()
-      def finished(step: Preparing.Step): Unit =
+    val listener = new StartProgress:
+      def started(step: StartProgress.Step, total: Option[Long]): Unit = ()
+      def advanced(step: StartProgress.Step, by: Long): Unit = ()
+      def finished(step: StartProgress.Step): Unit =
         finishes += 1
         throw finish
-    val caught = intercept[IllegalStateException](listener.during(Preparing.Step.Weights)(throw work))
+    val caught = intercept[IllegalStateException](listener.during(StartProgress.Step.Weights)(throw work))
     assertEquals(finishes, 1)
     assert(caught eq work)
     assertEquals(caught.getSuppressed.toList, List[Throwable](finish))
@@ -767,7 +767,7 @@ class BackendSuite extends munit.FunSuite:
       val cache                 = b.kvCache(32, Seq(dim))
       b.write(source, table, rows * dim)
       row.indices.map { i =>
-        b.foreseen("a row a pass", Seq((cache, at(i))), () => meanwhile.incrementAndGet(): Unit) {
+        b.launchEarly("a row a pass", Seq((cache, at(i))), () => meanwhile.incrementAndGet(): Unit) {
           b.write(work, randomVector(dim, 91 + i), dim)
           b.copy(source, row(i) * dim, aside, 0, dim)
           b.add(work, aside, dim)
@@ -783,12 +783,12 @@ class BackendSuite extends munit.FunSuite:
     val walked   = scallama.cuda.CudaBackend(foresight = false)
     try
       assertEquals(passes(walked), expected)
-      assertEquals(walked.foreseenPasses, Some(Foreseen(0L, 0L)))
+      assertEquals(walked.foreseenPasses, Some(EarlyLaunches(0L, 0L)))
       assertEquals(passes(ahead), expected)
       // Three passes are walked before one is foreseen: five are ahead until the rows break,
       // which is the sixth, missed and walked again. Two more are walked and two are ahead
       // until the sequence stands still; that pass and two more are walked, two are ahead.
-      assertEquals(ahead.foreseenPasses, Some(Foreseen(10L, 1L)))
+      assertEquals(ahead.foreseenPasses, Some(EarlyLaunches(10L, 1L)))
       assertEquals(meanwhile.get, 3 * row.length)
     finally
       ahead.close()
@@ -806,7 +806,7 @@ class BackendSuite extends munit.FunSuite:
       val cache          = b.kvCache(32, Seq(dim))
       b.write(beside, randomVector(dim, 201), dim)
       (0 until 10).map { i =>
-        b.foreseen("with one upload more, once", Seq((cache, i)), () => ()) {
+        b.launchEarly("with one upload more, once", Seq((cache, i)), () => ()) {
           b.write(work, randomVector(dim, 210 + i), dim)
           if i == 6 then b.write(beside, randomVector(dim, 202), dim)
           b.add(work, beside, dim)
@@ -820,7 +820,7 @@ class BackendSuite extends munit.FunSuite:
     try
       assertEquals(passes(ahead), passes(cpu))
       // Three are walked, then four are ahead, of which the seventh, with its second upload, is missed.
-      assertEquals(ahead.foreseenPasses, Some(Foreseen(4L, 1L)))
+      assertEquals(ahead.foreseenPasses, Some(EarlyLaunches(4L, 1L)))
     finally ahead.close()
   }
 
@@ -837,7 +837,7 @@ class BackendSuite extends munit.FunSuite:
       ahead.write(out, new Array[Float](rows * dim), rows * dim)
       // Rows 0, 1 and 2 in step, then row 0 again where row 3 would come next.
       for (target, at) <- Seq(0, 1, 2, 0).zipWithIndex do
-        ahead.foreseen("a row the caller chooses", Seq((cache, at)), () => ()) {
+        ahead.launchEarly("a row the caller chooses", Seq((cache, at)), () => ()) {
           ahead.write(work, input, dim)
           ahead.copy(work, 0, out, target * dim, dim)
           ahead.read(out, target * dim, new Array[Float](dim))
@@ -868,7 +868,7 @@ class BackendSuite extends munit.FunSuite:
       val (q, k, v, out) = (b.alloc(n * heads * headDim), b.alloc(n * width), b.alloc(n * width), b.alloc(n * heads * headDim))
       (0 until steps).map { step =>
         val at = lengths.map(_ + step)
-        val value = b.foreseen("steps of three", caches.zip(at), () => ()) {
+        val value = b.launchEarly("steps of three", caches.zip(at), () => ()) {
           b.write(q, randomVector(n * heads * headDim, 130 + step), n * heads * headDim)
           b.write(k, randomVector(n * width, 150 + step), n * width)
           b.write(v, randomVector(n * width, 170 + step), n * width)

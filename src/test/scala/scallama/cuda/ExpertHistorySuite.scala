@@ -9,18 +9,18 @@ import scallama.cpu.{ExpertArithmetic, ExpertTrial}
 import scallama.gguf.{GgmlType, GgufFile}
 
 class ExpertHistorySuite extends munit.FunSuite:
-  private def fixture(testing: (Path, Kept, Vector[DevExperts]) => Unit): Unit =
+  private def fixture(testing: (Path, FileStore, Vector[DevExperts]) => Unit): Unit =
     val dir = Files.createTempDirectory("expert-history")
     try Using.resource(Arena.ofShared()) { arena =>
       def tensor(i: Int) = ExpertFixture.quantized("matrix", IArray(3, 256, 256), GgmlType.Q4_K, i, arena)
       val sets = Vector.tabulate(2)(l => DevExperts(l, tensor(l), tensor(l + 1), tensor(l + 2), 1))
-      testing(dir, Kept(Some(dir)), sets)
+      testing(dir, FileStore(Some(dir)), sets)
     }
     finally Using.resource(Files.walk(dir))(_.iterator().asScala.toVector.reverse.foreach(Files.delete))
 
   test("restored counts are aged in real units and seed the hottest experts at the new capacity") {
     fixture { (_, kept, sets) =>
-      val counts = ExpertHistory(kept, "model", "cpu").heat(sets)
+      val counts = ExpertHistory(kept, "model", "cpu").useCounts(sets)
       def tier(capacity: Int) = ExpertTier(sets, capacity, DevPtr(512L), Some(counts))
       val first = tier(2)
       assertEquals(first.seed, Vector(0, 3))
@@ -36,8 +36,8 @@ class ExpertHistorySuite extends munit.FunSuite:
       assertEquals(next.heat.candidate.map(_.fresh), Some(2))
       next.completed(1L)
       assertEquals(next.heat.counts(2), 2.5)
-      assertEquals(ExpertHistory(kept, "model", "other cpu").heat(sets).read().get.scores.toSeq, first.heat.counts.toSeq)
-      assertEquals(ExpertHistory(kept, "model", "cpu").heat(sets.reverse).read(), None)
+      assertEquals(ExpertHistory(kept, "model", "other cpu").useCounts(sets).read().get.scores.toSeq, first.heat.counts.toSeq)
+      assertEquals(ExpertHistory(kept, "model", "cpu").useCounts(sets.reverse).read(), None)
     }
   }
 
@@ -80,8 +80,8 @@ class ExpertHistorySuite extends munit.FunSuite:
           assertEquals(history(first, quota = "20000 100000").rate(sets)(q8), q8)
           assertEquals(history(first).rate(sets)(fail("quota replaced original")), float)
           assertEquals(original.rate(sets, Some(q8.kernel))(q8), q8)
-          original.heat(sets).save(Array.fill(6)(1.0), 0)
-          assertEquals(history(second).heat(sets).read(), None)
+          original.useCounts(sets).save(Array.fill(6)(1.0), 0)
+          assertEquals(history(second).useCounts(sets).read(), None)
           assertEquals(history(second).rate(sets)(float), float)
         }
       }

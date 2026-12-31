@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Top
 import scallama.sampling.{Distribution, Sampler}
 import scala.annotation.{tailrec, unroll}
 import scala.collection.mutable
@@ -41,21 +42,16 @@ object SpeculativeGenerator:
       verifyPasses += 1
       try work finally verifyNanos += System.nanoTime() - start
 
-  /** A verification keeps a leading run of proposals. A correction or bonus follows it. */
-  private[scallama] final case class Burst(ids: Seq[Int], accepted: Int):
-    require(accepted >= 0 && accepted <= ids.size)
+  private val plain = DraftRound.CheckResult(Vector.empty, None).consume(Set.empty)
 
-    /** The tokens, with all accepted proposals counted at once, before the first token is taken. */
+  /** A verification keeps a leading run of proposals. A correction or bonus can follow it. */
+  private[scallama] final case class RoundTokens(ids: Vector[Int], decision: DraftRound.Decision = plain):
+    require(decision.accepted <= ids.size)
+
+    /** The public iterator counts all accepted proposals when it opens the round. */
     def counted(stats: Stats): Iterator[Int] =
-      stats.accepted += accepted
+      stats.accepted += decision.accepted
       ids.iterator
-
-    /** The tokens, with an accepted proposal counted only when it is taken. */
-    def delivering(stats: Stats): Iterator[Int] =
-      ids.iterator.zipWithIndex.map { (id, index) =>
-        if index < accepted then stats.accepted += 1
-        id
-      }
 
   /** Lazily generates tokens that continue `prompt`. It stops before any token in `stop`,
     * after `maxTokens`, or when the context is full. The target session's cache is reused for
@@ -86,7 +82,7 @@ object SpeculativeGenerator:
     if includeStop then result else result.takeWhile(id => !stop(id))
 
   private[scallama] def bursts(target: Transformer#Session, draft: Transformer#Session, prompt: Array[Int], sampler: Sampler,
-      maxTokens: Int, stop: Set[Int], draftLength: Int, minConfidence: Double, stats: Stats): Iterator[Burst] =
+      maxTokens: Int, stop: Set[Int], draftLength: Int, minConfidence: Double, stats: Stats): Iterator[RoundTokens] =
     require(target ne draft, "target and draft need distinct sessions")
     require(prompt.nonEmpty, "prompt is empty")
     require(draftLength >= 1, "draft length must be positive")
@@ -101,23 +97,16 @@ object SpeculativeGenerator:
   /** Decides from the prefix whether to propose. Using the sampled token for the decision
     * would change the distribution of proposals that reach the target's p/q check.
     */
-  private[scallama] def proposal(logits: Array[Float], sampler: Sampler, minConfidence: Double): Option[(Int, Distribution)] =
-    val q = sampler.distribution(logits)
-    val confident = minConfidence <= 0 || confidence(logits, q.tokens.head, minConfidence).isDefined
+  private[scallama] def proposal(scores: Array[Float] | Top, sampler: Sampler, minConfidence: Double): Option[(Int, Distribution)] =
+    val (q, confident) = scores match
+      case all: Array[Float] =>
+        val q = sampler.distribution(all)
+        (q, minConfidence <= 0 || confidence(all, q.tokens.head, minConfidence).isDefined)
+      // The likeliest comes first. Its share is taken among the tokens that the proposer chose from.
+      case top: Top => (sampler.distribution(top), minConfidence <= 0 || confidence(top.values, 0, minConfidence).isDefined)
     Option.when(confident)((sampler.draw(q), q))
 
   private final case class Guess(id: Int, distribution: Distribution, confidence: Option[Double])
-
-  /** How the target's check of a round of proposals ended. */
-  private enum Verdict:
-    /** Every proposal was kept. */
-    case Kept
-
-    /** A proposal was replaced by a token of the target's own; what followed it is void. */
-    case Corrected(token: Int, accepted: Int)
-
-    /** A token that ends the answer appeared. */
-    case Ended(token: Int, accepted: Int)
 
   private enum End:
     case NoRoom
@@ -146,6 +135,8 @@ object SpeculativeGenerator:
     // Only a split proposer can omit an unaffordable gap. Its future guesses must continue
     // from the same shortened transcript until the request ends.
     private val conditioning = if gate.isDefined then mutable.ArrayBuffer.from(prompt) else history
+    // The target alone makes the draws of a seeded split request, one per output token.
+    private val matching = gate.nonEmpty && sampler.seeded
     private val few = gate.flatMap(_ => sampler.few)
     private val greedyGate = gate.filter(_ => few.contains(1))
     private val trace = gate.nonEmpty && sys.env.get("SCALLAMA_DENSE_TIMING").contains("1")
@@ -168,25 +159,25 @@ object SpeculativeGenerator:
     private var next: Distribution = promptScores()
 
     /** The tokens, round by round, until the answer ends or `maxTokens` are out. */
-    def bursts: Iterator[Burst] =
+    def bursts: Iterator[RoundTokens] =
       Iterator.unfold(())(_ => Option.when(ending.isEmpty && emitted < maxTokens)((round(), ())))
 
     /** One round: the draft proposes, the target checks. Returns the tokens it added. */
-    private def round(): Burst =
+    private def round(): RoundTokens =
       val before   = history.length
       val capacity = target.contextSize - history.length
       val bound = if gate.isDefined then Transformer.MaxLogitRows else MaxBurst
       val remaining = (maxTokens - emitted).min(capacity)
       val limit = Math.min(draftLength, Math.min(remaining, bound - pendingRows))
-      val accepted =
+      val decision =
         if limit <= 0 then
           ending = Some(End.NoRoom)
-          0
+          plain
         else if history.length >= draft.contextSize || (gate.isDefined && (pending.isEmpty || remaining == 1)) then
           plainStep()
-          0
+          plain
         else draftStep(limit, remaining)
-      Burst(history.view.drop(before).toVector ++ ending.collect { case End.Sampled(id) => id }, accepted)
+      RoundTokens(history.view.drop(before).toVector ++ ending.collect { case End.Sampled(id) => id }, decision)
 
     // The target must be able to undo each proposed row. A split draft leaves one
     // extra output position for the bonus token when all proposals are accepted.
@@ -197,7 +188,7 @@ object SpeculativeGenerator:
         .getOrElse(0)
       target.capacity.proposalRoom(pendingRows, room.min(draft.contextSize - history.length))
 
-    private def draftStep(limit: Int, remaining: Int): Int =
+    private def draftStep(limit: Int, remaining: Int): DraftRound.Decision =
       val before = history.length
       val draftRoom = reserveDraft(limit, remaining)
       val k = gate.fold(draftRoom)(_.start(draftRoom, emitted, greedyGate.nonEmpty))
@@ -210,14 +201,15 @@ object SpeculativeGenerator:
       stats.drafted += guesses.length
       val use = greedyGate.fold(guesses.length)(_.verify(guesses.flatMap(_.confidence), System.nanoTime() - start))
       if use < draftRoom then target.capacity.keepReserved(pendingRows + use)
-      val kept =
+      val decision =
         if use > 0 then verify(guesses.take(use))
         else
           plainStep(guesses.headOption)
-          0
+          plain
+      val kept = decision.accepted
       if k > 0 then gate.foreach(_.completed(before - prompt.length, System.nanoTime() - start, history.length - before, kept))
       if trace then Console.err.println(s"Dense draft position=$before proposed=${guesses.size} verified=$use accepted=$kept")
-      kept
+      decision
 
     /** Reuse the draft's prefix, then skip only the rows the split draft cannot afford. */
     private def draftInputs(limit: Int): Array[Int] =
@@ -235,7 +227,7 @@ object SpeculativeGenerator:
 
     private def guess(ids: Array[Int]): Option[Guess] =
       val start = System.nanoTime()
-      val result = if greedyGate.nonEmpty then
+      val result = if greedyGate.nonEmpty || matching then
         val logits = draft.eval(Input.tokens(ids))
         val q = sampler.distribution(logits)
         val id = q.tokens.head
@@ -251,8 +243,11 @@ object SpeculativeGenerator:
       result
 
     private def propose(limit: Int, start: Long): Vector[Guess] =
+      // Where the draft's cache finds no room to grow, the tokens made so far stay. To drop them would favour the
+      // tokens that end a draft before it needs the room.
+      def next(ids: Array[Int]) = try guess(ids) catch case _: ContextOverflow => None
       @tailrec def ahead(ids: Array[Int], made: Vector[Guess]): Vector[Guess] =
-        guess(ids) match
+        next(ids) match
           case None => made
           case Some(g) =>
             val now = made :+ g
@@ -299,52 +294,32 @@ object SpeculativeGenerator:
           accept(token)
           pending = Some(token)
 
-    private def verify(proposals: Seq[Guess]): Int =
+    private def verify(proposals: Seq[Guess]): DraftRound.Decision =
       // One target pass over the pending token and all proposals.
       val inputs = pending.toArray ++ proposals.map(_.id)
       val rows = distributions(inputs)
-      checkProposals(proposals, rows) match
-        case Verdict.Kept =>
-          pending = None
-          next = rows(inputs.length - 1)
-          if gate.isDefined && emitted < maxTokens && history.length < target.contextSize then plainStep()
-          proposals.length
-        case Verdict.Corrected(token, accepted) =>
-          // The target keeps what it evaluated up to the rejection; the correction is pending.
-          val keep = history.length
+      // Without a pending input the first proposal follows the scores saved
+      // by the previous pass. Only the later proposals need rows of this pass.
+      def targetAt(i: Int): Distribution =
+        if pending.isEmpty && i == 0 then next else rows(i - 1 + pendingRows)
+      def checked(i: Int, accepted: Boolean): Unit =
+        gate.foreach(_.checked(i, accepted, proposals(i).confidence))
+      val check = DraftRound.check(sampler, proposals.length, targetAt, pending = pending.isDefined, note = checked)(
+        i => proposals(i).id, i => Option.unless(matching)(proposals(i).distribution))
+      val decision = check.consume(stop)
+      check.kept.take(decision.retained).foreach(accept)
+      val keep = target.position - inputs.length + decision.retainedRows
+      if decision.ended then
+        ending = Some(End.Sampled(check.correction.getOrElse(check.kept.last)))
+        target.truncate(keep): Unit
+      else check.correction match
+        case Some(token) =>
           accept(token)
           val kept = target.truncate(keep)
           if kept < keep then stats.verifying(target.eval(Input.tokens(history.slice(kept, keep).toArray))): Unit
           pending = Some(history.last)
-          accepted
-        case Verdict.Ended(token, accepted) =>
-          ending = Some(End.Sampled(token))
-          target.truncate(Math.min(target.position, history.length)): Unit
-          accepted
-
-    private def checkProposals(proposals: Seq[Guess], rows: Int => Distribution): Verdict =
-      /** The target's distribution for the position of proposal `i`. */
-      def targetAt(i: Int): Distribution =
-        if pending.isEmpty && i == 0 then next else rows(i - 1 + pendingRows)
-
-      /** Checks the proposals from `i` on. A proposal is kept with probability p/q. The first
-        * proposal that is not kept is redrawn from the excess of the target over the draft.
-        */
-      @scala.annotation.tailrec
-      def check(i: Int): Verdict =
-        if i == proposals.length then Verdict.Kept
-        else
-          val Guess(token, q, confidence) = proposals(i)
-          val p = targetAt(i)
-          val accepted = sampler.uniform() * q.prob(token) < p.prob(token)
-          gate.foreach(_.checked(i, accepted, confidence))
-          if !accepted then
-            val correction = sampler.drawExcess(p, q)
-            if stop(correction) then Verdict.Ended(correction, i)
-            else Verdict.Corrected(correction, i)
-          else if stop(token) then Verdict.Ended(token, i + 1)
-          else
-            accept(token)
-            check(i + 1)
-
-      check(0)
+        case None =>
+          pending = None
+          next = rows(inputs.length - 1)
+          if gate.isDefined && emitted < maxTokens && history.length < target.contextSize then plainStep()
+      decision

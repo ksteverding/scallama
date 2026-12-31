@@ -110,7 +110,7 @@ final case class Message(
     if reasoning.isDefined then PromptText.caller(text) else body(text)
 
 /** A segment of a recording: `seconds` of it, starting `from` seconds after its beginning. */
-final case class Stretch(from: Double, seconds: Double):
+final case class Segment(from: Double, seconds: Double):
   def until: Double = from + seconds
 
 /** Something other than text that a message carries, as the bytes of a file. */
@@ -122,7 +122,7 @@ enum Media:
   case Audio(file: Array[Byte])
 
   /** Any format the program ffmpeg reads; all of it, or the segment `part`. */
-  case Video(file: Array[Byte], part: Option[Stretch] = None)
+  case Video(file: Array[Byte], part: Option[Segment] = None)
 
 object Message:
   /** The five fields shared by chat formats. Harmony also reads the commentary field by name. */

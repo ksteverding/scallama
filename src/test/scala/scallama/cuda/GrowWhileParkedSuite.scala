@@ -18,7 +18,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     Using.resource(Driver()) { driver =>
       val budget = DeviceBudget(slack = 32L << 20)
       val memory = DeviceMemory(budget.on(driver))
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val plain = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         val (old, large, rows) = (KvLayout.dense(512, Seq(1024)), KvLayout.dense(1024, Seq(1024)), 64)
@@ -95,7 +95,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     Using.resource(Driver()) { driver =>
       val budget = DeviceBudget()
       val memory = DeviceMemory(budget.on(driver))
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         def layout(positions: Int) = KvLayout.dense(positions, Seq(1024))
@@ -130,7 +130,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         val operand = memory.scratch()
@@ -171,7 +171,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     Using.resource(Driver()) { driver =>
       val budget = DeviceBudget()
       val memory = DeviceMemory(budget.on(driver))
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         def layout(positions: Int) = KvLayout.dense(positions, Seq(1024))
@@ -203,7 +203,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try body(memory, CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false), memory.scratch())
       finally
         kernels.unload()
@@ -293,7 +293,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
           if failNext.getAndSet(false) then throw CudaError("injected synchronize failure")
       }
       val memory = DeviceMemory(blocks)
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         val cache = storage.allocate(KvLayout.dense(256, Seq(64)))
@@ -313,7 +313,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     Using.resource(Driver()) { driver =>
       val budget = DeviceBudget()
       val memory = DeviceMemory(budget.on(driver))
-      val kernels = Kernels(driver, exact = false, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = false, q8 = false, direct = false)
         val (old, large) = (KvLayout.dense(512, Seq(1024)), KvLayout.dense(1024, Seq(1024)))
@@ -344,7 +344,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
         def upload(dst: DevPtr, src: Array[Long] | Array[Int] | Array[Double]): Unit = driver.upload(dst, src)
 
       val memory = DeviceMemory(blocks)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = true, q8 = false, direct = false,
           whileParked = () => mustPark.set(false))
@@ -381,7 +381,7 @@ class GrowWhileParkedSuite extends CudaKvFixture:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
-      val kernels = Kernels(driver, exact = true, Kept.byDefault, memory)
+      val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val storage = CacheStorage(driver, memory, kernels, exact = true, q8 = false, direct = false, hostRoom = _ => false)
         val full = KvLayout.dense(1024, Seq(64))

@@ -9,11 +9,34 @@ import scala.collection.immutable.VectorMap
   * the input to eight bits of floating point, changes no product and is not read.)
   */
 private[scallama] object Factors:
+  private val Table = "per_layer_token_embd.weight"
+  private val Scale = "per_layer_token_embd.scale"
+
+  /** Whether `tensors` hold the table in a format that has a scale, and not the scale. An NVFP4
+    * matrix may do without one, but then the scale can be in another part of the file.
+    */
+  private[gguf] def missingScale(tensors: VectorMap[String, TensorInfo]): Boolean =
+    tensors.get(Table).exists(t => t.tpe == GgmlType.F8_E4M3 || t.tpe == GgmlType.NVFP4) && !tensors.contains(Scale)
+
+  /** The only signed FP8 weights supported are the rows of a mapped n-gram table.
+    * A single F32 scale multiplies every value after decoding.
+    */
+  private def tableScale(tensor: TensorInfo, tensors: VectorMap[String, TensorInfo]): TensorInfo =
+    if tensor.name != Table || tensor.shape.length != 2 then
+      throw GgufError(s"$tensor: F8_E4M3 is supported only for the two-dimensional $Table")
+    val scale = tensors.getOrElse(Scale, throw GgufError(s"$tensor needs $Scale: give the complete file with the table and its scale"))
+    if scale.tpe != GgmlType.F32 || scale.elems != 1 || !Dequant.all(scale)(0).isFinite then
+      throw GgufError(s"$tensor needs one finite F32 value in $Scale")
+    scale
+
   def joined(tensors: VectorMap[String, TensorInfo]): VectorMap[String, TensorInfo] =
     val factors = for
-      (name, tensor) <- tensors if tensor.tpe == GgmlType.NVFP4
-      scale          <- tensors.get(name.stripSuffix("weight") + "scale")
-    yield name -> checkedFactor(tensor, scale)
+      (name, tensor) <- tensors
+      scale <- tensor.tpe match
+        case GgmlType.NVFP4   => tensors.get(name.stripSuffix("weight") + "scale").map(checkedFactor(tensor, _))
+        case GgmlType.F8_E4M3 => Some(tableScale(tensor, tensors))
+        case _                => None
+    yield name -> scale
     if factors.isEmpty then tensors
     else
       val without = tensors.removedAll(factors.values.map(_.name))
@@ -35,4 +58,4 @@ private[scallama] object Factors:
     for
       factor <- file.tensors.valuesIterator if factor.name.endsWith(".scale") && !read(factor)
       matrix <- file.tensorOpt(factor.name.stripSuffix("scale") + "weight")
-    do throw IllegalArgumentException(s"the file has a factor, ${factor.name}, for $matrix: the engine reads such factors of NVFP4 matrices only")
+    do throw IllegalArgumentException(s"the file has a factor, ${factor.name}, for $matrix: the engine reads such factors for NVFP4 matrices and F8_E4M3 tables")

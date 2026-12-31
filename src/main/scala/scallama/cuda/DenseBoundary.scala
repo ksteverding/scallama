@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scallama.median
 import scallama.backend.HostMemory
-import scallama.backend.TrialReading.Result
+import scallama.backend.TrialConditions.Result
 import scala.collection.mutable
 import scallama.VectorModule
 import scallama.gguf.GgufFile
@@ -25,16 +25,16 @@ private[scallama] object DenseBoundary:
     val times = mutable.Map.empty[(String, Boolean), Result[Double]]
     val predictions = mutable.Map.empty[String, Prices]
   private val active = LoadScope[Visit]()
-  def comparing[A](load: => A): A = active.during(Visit())(DensePartner.comparing(load))
+  def comparing[A](load: => A): A = active.during(Visit())(DraftPlacement.comparing(load))
 
   def apply(file: GgufFile, identity: String, device: String, demand: Boolean = true): Choice =
     // The key names the processor's vector species, a class of the vector module.
-    if demand then VectorModule.demand(VectorModule.Place.ProcessorLayers, "this model")
+    if demand then VectorModule.demand(VectorModule.ComputePlace.ProcessorLayers, "this model")
     val id = file.mappedIdentity
-    val key = Kept.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
-    Choice(if id.isDefined then Kept.byDefault else Kept(None), key)
+    val key = FileStore.key("dense-boundary-v4", id.getOrElse(file.path.toString), identity, device, ExpertHistory.processor(HostMemory.cpuQuota))
+    Choice(if id.isDefined then FileStore.byDefault else FileStore(None), key)
 
-  final class Choice(kept: Kept, key: String):
+  final class Choice(kept: FileStore, key: String):
     private val visit = active.value.getOrElse(Visit())
     private val record = ExpertHistory.Record(kept, "dense-boundary", key, 32)
     private val saved = record.read().flatMap { in =>
@@ -66,7 +66,7 @@ private[scallama] object DenseBoundary:
           if reason.isEmpty then record.write(out => out.putDouble(c.expected.processor).putDouble(c.expected.staged).putDouble(c.actual.processor).putDouble(c.actual.staged): Unit)
           if c.stage != stage then throw Reopen()
 
-    def atWork(ns: Long, reporting: Boolean = false): Unit = if !reporting && reliable then measured.foreach { c =>
+    def whileServing(ns: Long, reporting: Boolean = false): Unit = if !reporting && reliable then measured.foreach { c =>
       val actual = if stage then c.actual.copy(staged = ns.toDouble) else c.actual.copy(processor = ns.toDouble)
       // A reversal of the chosen placement at the user's positions asks for a matched
       // comparison before the next admission. It cannot change the KV ownership in a

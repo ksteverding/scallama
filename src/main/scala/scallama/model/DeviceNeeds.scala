@@ -26,8 +26,10 @@ object DeviceNeeds:
     val layout = SessionCache.layout(config, maxBatch, scratch.maxPass)(Int.MaxValue)
     val cached = layout.layers.map(l => Footprint.Cached(if l.width == 0 then 0L else rowBytes(l.width), l.capacity))
     val live = config.lightning.map { shape =>
-      val layer = shape.blocks.indexOf(LightningBlock.Experts)
-      val stage = Seq("up", "down").map(part => onDevice(gguf.tensor(s"blk.$layer.ffn_${part}_exps.weight"))).sum
+      val stage = shape.blocks.indices.collect {
+        case i if shape.blocks(i) == LightningBlock.Experts =>
+          Seq("up", "down").map(part => expertsOnDevice(gguf)(gguf.tensor(s"blk.$i.ffn_${part}_exps.weight"))).sum
+      }.max
       Footprint.Recurrent(config.statePlanes(context), Transformer.MaxMarks, Footprint.ScratchReserve + stage, SessionCache.Small)
     }
     Footprint(weights, scratch.bytes + imageScratch, cached, context, recurrent = live)
@@ -38,6 +40,7 @@ object DeviceNeeds:
     val output  = gguf.tensorOpt("output.weight").orElse(gguf.tensorOpt("token_embd.weight"))
     val norm    = gguf.tensorOpt("output_norm.weight").orElse(gguf.tensorOpt("token_embd_norm.weight"))
     val head    = config.nemo.map(_ => gguf.tensor("hc_head_read.weight"))
+    val mixer   = config.streams.toSeq.flatMap(_ => Seq("norm", "down", "up").map(part => gguf.tensor(s"output_hc_$part.weight")))
     val towers = encoders.toSeq.flatMap { file =>
       // Pixtral keeps every weight in the format of its file. The row separator stays on the host.
       if ImageInput.kindOf(file).contains(PixtralVision.Kind) || file.tensors.contains(PixtralInside.Merger) then
@@ -49,8 +52,7 @@ object DeviceNeeds:
     val biases = config.looping.toSeq.flatMap { shape =>
       (0 until shape.nLayer).collect { case i if !gguf.tensors.contains(s"blk.$i.exp_probs_b.bias") => 4L * shape.nExpert }
     }
-    (layers.map(inLayerOnDevice(gguf)) ++ (output ++ norm ++ head).map(onDevice)).toSeq ++
-      towers ++ biases
+    (layers ++ output ++ norm ++ head ++ mixer).map(inLayerOnDevice(gguf)).toSeq ++ towers ++ biases
 
   private final case class Scratch(maxPass: Int, activations: Long, logits: Long):
     def bytes: Long = 4 * (activations + logits)
@@ -80,7 +82,9 @@ object DeviceNeeds:
       case (_, Some(shape)) => lightningScratch(config, shape, maxBatch, maxPass)
       case _ => maxBatch.toLong * ((if routed then 3L else 2L) * dim + 2L * qDim + 2L * kvDim + (if dense then 2L * ffnDim else 0L) + mixers + rotation + order + streamed(gguf, config)) + looped
     val logits      = Transformer.MaxLogitRows.toLong * vocabSize
-    Scratch(maxPass, activations, logits)
+    // The rows of the last layer, whose streams are mixed for the output, and four placeholders of one value.
+    val mixed       = streams.fold(0L)(_ => Transformer.MaxLogitRows.toLong * dim + 4L)
+    Scratch(maxPass, activations + mixed, logits)
 
   /** Bytes that a pass of several batches keeps next to the scratch: the residual stream of its
     * other rows and of the current batch. A load that is short of memory gives them back. A model
@@ -91,12 +95,14 @@ object DeviceNeeds:
     if rows > maxBatch && config.streams.isEmpty && config.nemo.isEmpty && config.lightning.isEmpty then 4L * rows * config.dim else 0L
 
   /** LightningPass reuses the two Mamba buffers in the expert blocks and keeps the residual for
-    * the entire pass. The experts' scores and products use the backend's scratch reserve.
+    * the entire pass. Latent models also keep one input and one output buffer at the latent width.
+    * The experts' scores and products use the backend's scratch reserve.
     */
   private def lightningScratch(config: ModelConfig, shape: LightningConfig, batch: Int, pass: Int): Long =
     import config.{dim, qDim, kvDim}
     val shared = shape.mamba.projected.max(config.sharedExpertWidth.get).toLong + shape.mamba.inner.max(dim)
-    val rows = batch.toLong * (dim + 2L * qDim + 2L * kvDim + shared)
+    val latent = shape.latent.fold(0L)(2L * _)
+    val rows = batch.toLong * (dim + 2L * qDim + 2L * kvDim + shared + latent)
     val slice = if pass > batch then batch.toLong * dim else 1L
     rows + pass.toLong * dim + slice + Transformer.MaxLogitRows.toLong * dim + 1L
 
@@ -133,30 +139,40 @@ object DeviceNeeds:
     GgmlType.IQ3_XXS, GgmlType.IQ2_XXS, GgmlType.IQ2_XS, GgmlType.IQ2_S, GgmlType.IQ1_M,
     GgmlType.Q2_K, GgmlType.Q3_K, GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K)
 
-  def onDevice(t: TensorInfo): Long = Recode.storedType(t.tpe, nativeFormats).byteSize(t.elems)
-
-  /** `onDevice` of a tensor of a layer in `gguf`. A router next to a fused gate and up tensor
-    * (Gemma 4) has the factors of its input folded in at load. The card holds it as F32 whatever
-    * format the file stores it in (`Weights`). It does the same for the small tables of NemoChonk
-    * (`NemoWeights`), except those stored as BF16, which stay so. Every other tensor is as `onDevice` says.
+  /** The formats that the card can hold `t` in, where it has products for the formats `products`.
+    * Its kernels read a vector (a gain, a bias, taps) as floats, so a vector is always F32.
     */
-  def inLayerOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
+  def readable(t: TensorInfo, products: GgmlType => Boolean = nativeFormats): GgmlType => Boolean =
+    if t.shape.length == 1 then _ == GgmlType.F32 else products
+
+  def onDevice(t: TensorInfo): Long = Recode.storedType(t.tpe, readable(t)).byteSize(t.elems)
+
+  /** The format in which the card holds `t` of `gguf`, which is no matrix of an expert. A router next
+    * to a fused gate and up tensor (Gemma 4) has the factors of its input folded in at load. The
+    * card holds it as F32 whatever format the file stores it in (`Weights`). `NemoWeights` and
+    * `StreamWeights` also have some matrices loaded as F32. The gate of a shared expert is a vector in
+    * the file, and is multiplied as a matrix of one row.
+    */
+  def layerType(gguf: GgufFile)(t: TensorInfo): GgmlType =
     val router = "ffn_gate_inp.weight"
     val folded = t.name.endsWith("." + router) && gguf.tensors.contains(t.name.stripSuffix(router) + "ffn_gate_up_exps.weight")
-    val small = t.tpe != GgmlType.BF16 && (t.name.endsWith("_mix.weight") || t.name.endsWith(".indexer.proj.weight")) &&
-      gguf.get[String]("general.architecture").contains(Architecture.NemoChonk.id)
-    if folded || small then GgmlType.F32.byteSize(t.elems) else onDevice(t)
+    val nemo = gguf.get[String]("general.architecture").contains(Architecture.NemoChonk.id) && NemoWeights.floats(t)
+    if folded || nemo || StreamWeights.floats(t) then GgmlType.F32
+    else Recode.storedType(t.tpe, readable(if t.name.endsWith(".ffn_gate_inp_shexp.weight") then t.asRow else t))
+
+  def inLayerOnDevice(gguf: GgufFile)(t: TensorInfo): Long = layerType(gguf)(t).byteSize(t.elems)
 
   /** Whether the card writes the down matrices of experts of format `tpe` anew as Q8_0, expert
-    * by expert (`cuda.RewrittenDown`). It does this where its kernels do not read the format, or
+    * by expert (`cuda.DownRewrite`). It does this where its kernels do not read the format, or
     * where each matrix has a factor of what it puts out (`scaled`), which goes into the Q8_0
     * blocks. An expert slot holds the matrix as stored first, so it takes the larger of the two.
     */
   def rewrittenDown(tpe: GgmlType, scaled: Boolean): Boolean = !nativeFormats(tpe) || scaled
 
+  /** Whether `t` in `gguf` holds down matrices of experts that the card writes anew. */
+  def rewrittenDown(gguf: GgufFile)(t: TensorInfo): Boolean =
+    t.name.endsWith("ffn_down_exps.weight") && rewrittenDown(t.tpe, gguf.tensors.contains(t.name.stripSuffix("weight") + "scale"))
+
   /** `onDevice` of a tensor of experts in `gguf`, its down matrices as `rewrittenDown` says. */
   def expertsOnDevice(gguf: GgufFile)(t: TensorInfo): Long =
-    val down = t.name.endsWith("ffn_down_exps.weight")
-    if down && rewrittenDown(t.tpe, gguf.tensors.contains(t.name.stripSuffix("weight") + "scale")) then
-      GgmlType.Q8_0.byteSize(t.elems).max(t.tpe.byteSize(t.elems))
-    else onDevice(t)
+    if rewrittenDown(gguf)(t) then GgmlType.Q8_0.byteSize(t.elems).max(t.tpe.byteSize(t.elems)) else onDevice(t)

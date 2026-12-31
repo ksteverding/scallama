@@ -14,7 +14,7 @@ class RequestParserDepthSuite extends munit.FunSuite:
 
   private def refused(body: String): Unit =
     parser.parse(body.getBytes(UTF_8), chat = true) match
-      case Left(Refusal(400, "invalid_request", message)) => assert(message.contains("depth"), message)
+      case Left(HttpError(400, "invalid_request", message)) => assert(message.contains("depth"), message)
       case other                                          => fail(s"expected a 400 invalid_request, got $other")
 
   test("a tool schema nested thousands deep is refused with a 400, not a broken stack"):

@@ -3,7 +3,7 @@ package scallama
 import scallama.gguf.GgufFile
 import scallama.model.ModelStore
 import scallama.sampling.{SamplingParams, SamplingRange}
-import scallama.server.OpenAiServer
+import scallama.server.{OpenAiServer, RequestParser}
 import scallama.tokenizer.{Media, Message, Role, Tokenizer}
 import scala.io.Source
 import scala.util.{Try, Using}
@@ -67,9 +67,14 @@ object Main:
     case "decide"   => decide(opts)
     case "inspect"  => inspect(opts)
     case "lens"     =>
-      val ask    = LensCommand.ask(opts)
-      val prompt = LensCommand.prompt(opts)
-      Using.resource(loadEngine(opts))(engine => LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json)))
+      writableDestination(opts, CliOption.Html)
+      if opts.flag(CliOption.From) then LensCommand.redraw(document(opts, CliOption.From), opts)
+      else
+        val prompt = LensCommand.prompt(opts)
+        LensCommand.asking(opts) { ask =>
+          Using.resource(loadEngine(opts))(engine =>
+            LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json), opts.get(CliOption.Html).map(Path.of(_))))
+        }
     case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts)))
     case "stats"    => stats(opts)
     case "list"     => ListCommand.run(opts.flag(CliOption.Json))
@@ -116,8 +121,10 @@ object Main:
     val asked   = Option.when(serving)(sys.env.get(Messages.ParkedVariable)).flatten
     val parked  = asked.flatMap(value => Messages.parkedBytes(value).fold(said => { Console.err.println(said); None }, Some(_)))
     val options = EngineArgs(opts, defaultParallel, speculating = speculating).copy(parkedBytes = Option.when(serving)(parked).getOrElse(Some(0L)))
+    if opts.flag(CliOption.Assistant) then Console.err.println(Messages.assistantRenamed)
     val engine  = reported(options)(Engine.load(opts.required(CliOption.Model), _))
-    if telling then Support.notes(engine, chosen = opts.flag(CliOption.Assistant) || opts.flag(CliOption.Draft)).foreach(Console.err.println)
+    if telling then Support.notes(engine, chosen = DraftChoice.of(opts) != DraftChoice.AsFits).foreach(Console.err.println)
+    else Support.unusedPrediction(engine).foreach(Console.err.println)
     if engine.supportsImages || engine.supportsAudio then scallama.video.Ffmpeg.notice.foreach(Console.err.println)
     // Every command that writes text says when a copy lacks its assistant layer, for one request
     // or several (a Gemma 4 assistant drafts for them together). It says this in place of the
@@ -134,7 +141,7 @@ object Main:
     split.foreach(Console.err.println)
     engine.expertsSaid.foreach(Console.err.println)
     engine.assistantLeftOut.foreach { why =>
-      val notice = options.draftModel.fold("The assistant that comes with the model is not used: ")(name => s"Named draft $name is not used because ")
+      val notice = options.draftModel.fold("The drafter that comes with the model is not used: ")(name => s"Named draft $name is not used because ")
       Console.err.println(s"$notice${why.stripSuffix(".")}.")
     }
     if engine.stableBatchingUnmet.nonEmpty then
@@ -146,7 +153,7 @@ object Main:
   /** Whether the engine took the assistant that comes with its model. The engine's first line
     * says so.
     */
-  private def assisted(engine: Engine, opts: Args): Boolean = !opts.flag(CliOption.Assistant) && engine.draftsAsComes
+  private def assisted(engine: Engine, opts: Args): Boolean = DraftChoice.of(opts) == DraftChoice.AsFits && engine.draftsAsComes
 
   private def sampling(opts: Args): SamplingParams =
     val defaults    = SamplingParams()
@@ -231,8 +238,7 @@ object Main:
 
   /** The request is a file as `POST /v1/systemone` takes it: a state and questions. */
   private def decide(opts: Args): Unit =
-    val path = opts.required(CliOption.Request)
-    val request = readDecision(path).fold(msg => throw UsageError(msg), identity)
+    val request = scallama.decision.DecisionRequest.parse(document(opts, CliOption.Request)).fold(msg => throw UsageError(msg), identity)
     Using.resource(loadEngine(opts)) { engine =>
       engine.decide(request) match
         case Right(decided) =>
@@ -241,17 +247,20 @@ object Main:
         case Left(rejection) => throw UsageError(rejection.message)
     }
 
-  private def readDecision(path: String): Either[String, scallama.decision.DecisionRequest] =
-    Try(Files.readAllBytes(Path.of(path))).toEither.left.map {
+  /** The JSON in the file that `option` names. */
+  private def document(opts: Args, option: CliOption): ujson.Value =
+    val path = opts.required(option)
+    val read = Try(Files.readAllBytes(Path.of(path))).toEither.left.map {
       case _: NoSuchFileException   => Messages.missingFile(path)
       // A file that may not be read is reported as that, not as wrong JSON.
       case _: AccessDeniedException => Messages.notPermitted(path)
-      case error                                  => s"--request: $path: ${Messages.text(error)}"
-    }.flatMap(bytes => scallama.server.RequestParser.document(bytes).left.map(e => s"--request: $path: ${e.message}"))
-      .flatMap(scallama.decision.DecisionRequest.parse)
+      case error                    => s"${option.flag}: $path: ${Messages.text(error)}"
+    }
+    read.flatMap(bytes => RequestParser.document(bytes, "the file").left.map(e => s"${option.flag}: $path: ${e.message}"))
+      .fold(msg => throw UsageError(msg), identity)
 
   /** Writes what was spoken to a WAV file and prints how long it is. */
-  private def saved(engine: Engine, said: Spoken, path: String, maxSteps: Int = EngineLimits.MostSpeech): Unit =
+  private def saved(engine: Engine, said: SpeechResult, path: String, maxSteps: Int = EngineLimits.MostSpeech): Unit =
     Files.write(Path.of(path), scallama.audio.Waveform.encode(said.samples, said.rate))
     Console.err.println(f"[${engine.backendName}] prompt ${said.promptTokens} tokens | ${said.seconds}%.1f s of speech in ${said.steps} steps -> $path")
     (if said.finish == FinishReason.Length && maxSteps == EngineLimits.MostSpeech then Some(s"The answer was cut at $maxSteps steps, the most a spoken answer has.")
@@ -407,7 +416,7 @@ object Main:
       val server = use(listening(engine, host, port, address, encoder))
       server.start()
       Console.err.println(
-        s"serving ${engine.modelName} on ${engine.backendName} (context ${engine.slotContext}, up to ${engine.parallel} requests together${if assisted(engine, opts) then ", with the model's assistant drafting ahead: --assistant off does without" else ""}) at ${Messages.httpUrl(host, server.address.getPort, "/v1")}"
+        s"serving ${engine.modelName} on ${engine.backendName} (context ${engine.slotContext}, up to ${engine.parallel} requests together${if assisted(engine, opts) then ", with the model's own drafter drafting ahead: --draft off does without" else ""}) at ${Messages.httpUrl(host, server.address.getPort, "/v1")}"
       )
       if Speculation.idle(engine.modelName, EngineArgs(opts, defaultParallel = EngineOptions.DefaultServerSlots, speculating = true), engine.prefixSharing) then Console.err.println(Messages.assistantIdle(engine.modelName, engine.parallel))
       // Serves until the process is asked to end; then the engine is closed in order.

@@ -1,10 +1,10 @@
 package scallama
 
 import scallama.sampling.SamplingParams
-import scallama.tokenizer.{Media, Message, Role, Stretch}
+import scallama.tokenizer.{Media, Message, Role, Segment}
 
 /** What was noted of a part of a long video. */
-final case class PartNote(part: Stretch, text: String)
+final case class PartNote(part: Segment, text: String)
 
 /** The answer to a question about a long video that was looked at part by part.
   *
@@ -14,7 +14,7 @@ final case class PartNote(part: Stretch, text: String)
   * @param found  what was seen on each second look, in the same order
   * @param finish why the final answer ended
   */
-final case class Watched(answer: String, notes: Seq[PartNote], looked: Seq[Int], found: Seq[String], finish: FinishReason = FinishReason.Stop):
+final case class VideoAnswer(answer: String, notes: Seq[PartNote], looked: Seq[Int], found: Seq[String], finish: FinishReason = FinishReason.Stop):
   require(looked.size == found.size, "each video revisit must have one observation")
 
 /** A long video is looked at part by part. A video that does not fit a model's context can only
@@ -54,7 +54,7 @@ private final class Watching(engine: Engine):
           val prompt = s"This is a part of a longer video, from ${clock(part.from)} to ${clock(part.until)}. Write a note on it for an index of the " +
             s"video, in at most ${each / 2} words, as keywords: the words and numbers written on screen, exactly as written, the main colours, " +
             "and what happens. No sentences, no introduction."
-          Preparation.visiting(parts.length - i + looks)(Preparation.forNote(asked(prompt, Some(Media.Video(video, Some(part))), each))).map { reply =>
+          Preparation.sharingPixels(parts.length - i + looks)(Preparation.forNote(asked(prompt, Some(Media.Video(video, Some(part))), each))).map { reply =>
             val note = PartNote(part, reply.text.linesIterator.map(_.trim).filter(_.nonEmpty).mkString(" "))
             onNote(i + 1, note)
             note
@@ -88,7 +88,7 @@ private final class Watching(engine: Engine):
     times.distinct.flatMap { time =>
       notes.indices.find(i => time >= notes(i).part.from && time < notes(i).part.until).map { i =>
         val from = Math.max(0.0, time - Moment / 2)
-        Look(i, Stretch(from, Moment.min(notes.last.part.until - from)), s"Around ${clock(time)}")
+        Look(i, Segment(from, Moment.min(notes.last.part.until - from)), s"Around ${clock(time)}")
       }
     }.take(MostLooks)
 
@@ -111,7 +111,7 @@ private final class Watching(engine: Engine):
     notes.indices.map(i => i -> rare.count(texts(i).contains)).filter(_(1) > 0).sortBy((i, hits) => (-hits, i)).map(_(0)).take(MostLooks - 1)
 
   /** The answer to `question` about `video`. */
-  def answer(video: Array[Byte], question: String, onNote: (Int, PartNote) => Unit): Either[Rejection, Watched] =
+  def answer(video: Array[Byte], question: String, onNote: (Int, PartNote) => Unit): Either[Rejection, VideoAnswer] =
     for
       all    <- notes(video, onNote)
       // Where the question names a time, or something that few notes have, that says which
@@ -125,7 +125,7 @@ private final class Watching(engine: Engine):
       picked <- if roomForLooks == 0 || told.nonEmpty then Right(told) else chosen(all, all.indices, question)
       looks   = (if moments.nonEmpty then moments else picked.map(i => Look(i, all(i).part, s"Part ${i + 1}")))
                   .take(roomForLooks).sortBy(visit => (visit.index, visit.part.from))
-      seen   <- looks.zipWithIndex.traverse((visit, k) => Preparation.visiting(looks.length - k)(look(video, visit.part, visit.name)))
+      seen   <- looks.zipWithIndex.traverse((visit, k) => Preparation.sharingPixels(looks.length - k)(look(video, visit.part, visit.name)))
       // The notes that fit: first those of the parts looked at and the parts around them,
       // then the others in order. Where the question itself said where to look, the notes on
       // the rest of the video only distract.
@@ -139,13 +139,13 @@ private final class Watching(engine: Engine):
                   s"Question: $question${named.map(t => f" (${clock(t)} is second $t%.0f.)").mkString}\n\nAnswer from the notes" +
                   (if seen.isEmpty then "." else " and from what was seen on looking again; where they differ, what was seen on looking again is right.") + " Be brief."
       said   <- asked(prompt, None, LongestAnswer)
-    yield Watched(said.text.trim, all, looks.map(_.index + 1), seen, said.finish)
+    yield VideoAnswer(said.text.trim, all, looks.map(_.index + 1), seen, said.finish)
 
   /** What a segment of the video shows on a second look, at more length than a note. The
     * model is not told the question: a part cannot know what the other parts show, and a
     * model that is asked the question answers it.
     */
-  private def look(video: Array[Byte], part: Stretch, name: String): Either[Rejection, String] =
+  private def look(video: Array[Byte], part: Segment, name: String): Either[Rejection, String] =
     val (from, until) = (clock(part.from), clock(part.until))
     // The times as the frames write them, in seconds, in addition to minutes and seconds.
     val prompt = f"This is a part of a longer video: what it shows from $from to $until, that is from second ${part.from}%.0f to second ${part.until}%.0f.\n\n" +
@@ -154,7 +154,7 @@ private final class Watching(engine: Engine):
     asked(prompt, Some(Media.Video(video, Some(part))), LongestLook).map(found => s"$name ($from to $until): ${found.text.linesIterator.map(_.trim).filter(_.nonEmpty).mkString(" ")}")
 
 private object Watching:
-  private case class Look(index: Int, part: Stretch, name: String)
+  private case class Look(index: Int, part: Segment, name: String)
 
   def select(candidates: Seq[Int], room: Int, unitsOf: Int => Int)
       (rank: Seq[Int] => Either[Rejection, Seq[Int]]): Either[Rejection, Seq[Int]] =

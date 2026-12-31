@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.Foreseen
+import scallama.backend.EarlyLaunches
 import scallama.model.ModelStore
 
 /** The figures `bench` prints: the line for the passes the device was given ahead, and the
@@ -9,11 +9,11 @@ import scallama.model.ModelStore
 class BenchSuite extends MadeUpStore:
 
   test("the foreseen passes say which number is launched ahead and which is run again") {
-    assertEquals(Bench.foreseenPassesLine(Some(Foreseen(10L, 1L))),
+    assertEquals(Bench.earlyPassesLine(Some(EarlyLaunches(10L, 1L))),
       Some("Passes launched ahead of the host: 10 launched ahead, 1 had to be run again"))
-    assertEquals(Bench.foreseenPassesLine(Some(Foreseen(0L, 0L))),
+    assertEquals(Bench.earlyPassesLine(Some(EarlyLaunches(0L, 0L))),
       Some("Passes launched ahead of the host: 0 launched ahead, 0 had to be run again"))
-    assertEquals(Bench.foreseenPassesLine(None), None)
+    assertEquals(Bench.earlyPassesLine(None), None)
   }
 
   test("the answer is still last of all") {
@@ -75,12 +75,9 @@ class BenchSuite extends MadeUpStore:
           assert(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
           (child.exitValue(), new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
         finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
-      // This check uses a bundled ordinary draft. Only a native assistant can serve four at once.
+      // The bundled decoder is an ordinary draft model. It drafts for four where it is asked for.
       assertEquals(EngineArgs.bench(Args.parse(List("--assistant", "auto"))).parallel, 4)
-      val (status, refusal) = command("--assistant", "auto")
-      assertEquals(status, 2, refusal)
-      assert(refusal.contains("a draft model drafts for one sequence at a time"), refusal)
-      for (args, widths) <- Seq(Nil -> List(2, 4), List("--parallel", "2", "--requests", "2,1,4") -> List(2, 1),
+      for (args, widths) <- Seq(Nil -> List(2, 4), List("--assistant", "auto") -> List(2, 4), List("--parallel", "2", "--requests", "2,1,4") -> List(2, 1),
           List("--requests", "1,2,4", "--runs", "5") -> List(1, 2, 4)) do
         val (status, output) = command((List("--tokens", "8") ++ args)*)
         assertEquals(status, 0, output)

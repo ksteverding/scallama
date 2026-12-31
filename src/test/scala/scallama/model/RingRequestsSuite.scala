@@ -66,7 +66,7 @@ class RingRequestsSuite extends munit.FunSuite:
           def copy(to: Int): Unit =
             val from   = random.nextInt(Slots)
             val prompt = Input.tokens((held(from) ++ Vector.fill(3)(token())).take(Context - 1).toArray)
-            val tokens = if from == to then 0 else Fork.gives(slots(from), prompt, slots(to).history.sourceKeys)
+            val tokens = if from == to then 0 else Fork.sharedPrefix(slots(from), prompt, slots(to).history.sourceKeys)
             if tokens > 0 then
               held(to) = held(from).take(Fork(model)(slots(from), slots(to), prompt, tokens))
               counts(if held(to).nonEmpty then "copied" else "refused") += 1
@@ -100,7 +100,7 @@ class RingRequestsSuite extends munit.FunSuite:
         source.eval(prompt.take(45)): Unit
         source.mark()
         cpu.full = true
-        val forks = PrefixForks[model.type](model)(mutable.Buffer.empty, _ => ())
+        val forks = PrefixForks[model.type](model)(mutable.Buffer.empty)
         assertEquals(forks.borrow(target, prompt, 20, both), 20)
         assertEquals(target.position, 20)
         cpu.full = false
@@ -110,7 +110,7 @@ class RingRequestsSuite extends munit.FunSuite:
           assert(!idle.contains(source), "the source could be given back for its own copy")
           throw scallama.cuda.CudaError("the rows of the source", outOfMemory = true)
         }
-        assertEquals(PrefixForks[model.type](model)(idle, _ => ()).borrow(target, prompt, 20, both), 20)
+        assertEquals(PrefixForks[model.type](model)(idle).borrow(target, prompt, 20, both), 20)
         assertEquals((target.position, idle.toSeq), (20, Seq(source)))
         cpu.asked = None
         assertEquals(forks.borrow(target, prompt, 20, both), 45)

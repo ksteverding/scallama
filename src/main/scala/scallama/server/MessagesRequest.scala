@@ -6,7 +6,7 @@ import scallama.{Prompt, traverse}
 import scallama.tokenizer.{HistoryJson, ResponseReader}
 import scallama.server.AgentHistory.{AssistantPart, Capabilities, ContentPiece, chatEffort, chatMessage}
 import scallama.server.JsonFields.{Result, eachObject, refuse}
-import scallama.server.Refusal.invalid
+import scallama.server.HttpError.invalid
 import scala.util.Try
 
 /** Reads a Messages request from Claude Code and turns it into the fields of a chat
@@ -15,12 +15,12 @@ import scala.util.Try
   */
 private[server] object MessagesRequest:
   /** @param deferred tools the conversation has not loaded, so the prompt does not have them */
-  final case class Reading(parsed: Parsed, display: Option[String], deferred: Seq[ujson.Value]):
+  final case class ParsedRequest(parsed: Parsed, display: Option[String], deferred: Seq[ujson.Value]):
     /** The reader of the answer knows the types of a deferred tool's arguments too. */
     def reader(of: Prompt.Chat => ResponseReader): Prompt.Chat => ResponseReader =
       chat => of(if chat.tools.isEmpty then chat else chat.copy(tools = chat.tools ++ deferred))
 
-  def parse(body: Array[Byte], parser: RequestParser, caps: Capabilities): Result[Reading] =
+  def parse(body: Array[Byte], parser: RequestParser, caps: Capabilities): Result[ParsedRequest] =
     for
       json    <- RequestParser.document(body)
       request <- JsonFields.request(json)
@@ -28,7 +28,7 @@ private[server] object MessagesRequest:
       tools   <- readTools(request).map(_.load(references(request)))
       chat    <- chatFields(request, tools, caps)
       parsed  <- parser.parse(chat, chat = true)
-    yield Reading(parsed, request.inner("thinking").flatMap(_.text("display")), tools.deferred.values.toSeq)
+    yield ParsedRequest(parsed, request.inner("thinking").flatMap(_.text("display")), tools.deferred.values.toSeq)
 
   // Tools
 

@@ -61,10 +61,10 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     def halved(n: Int) = (n + 1) / 2
     val (half, quarter) = (halved(frames), halved(halved(frames)))
     // The rows of each grid that are needed to produce the wanted rows.
-    val ofFrames   = Stretch(Math.max(0, Reduction * from - (Reduction - 1)), Math.min(frames, Reduction * until))
-    val ofHalves   = Stretch(Math.max(0, 4 * from - 3), Math.min(half, 4 * until))
-    val ofFourths  = Stretch(Math.max(0, 2 * from - 1), Math.min(quarter, 2 * until))
-    def offset(made: Int, of: Stretch) = 2 * made - 1 - of.start
+    val ofFrames   = FrameRange(Math.max(0, Reduction * from - (Reduction - 1)), Math.min(frames, Reduction * until))
+    val ofHalves   = FrameRange(Math.max(0, 4 * from - 3), Math.min(half, 4 * until))
+    val ofFourths  = FrameRange(Math.max(0, 2 * from - 1), Math.min(quarter, 2 * until))
+    def offset(made: Int, of: FrameRange) = 2 * made - 1 - of.start
 
     backend.write(heard, Arrays.copyOfRange(spectrogram, ofFrames.start * bands, ofFrames.end * bands), ofFrames.length * bands)
     first(heard, ofFrames.length, bands, offset(ofHalves.start, ofFrames), ofHalves.length, halves)
@@ -86,5 +86,5 @@ private[audio] final class Stem[B <: Backend & Singleton](val backend: B, file: 
     backend.activate(mixed, n * channels, activation)
 
 /** Rows `start until end` of a grid. */
-private final case class Stretch(start: Int, end: Int):
+private final case class FrameRange(start: Int, end: Int):
   def length: Int = end - start
