@@ -4,10 +4,10 @@ import scallama.*
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, Span}
 import scallama.gguf.GgufFile
-import scallama.sampling.{Sampler, SamplingParams}
+import scallama.sampling.{DrawnAs, Sampler, SamplingParams}
 import scallama.tokenizer.Tokenizer
 import scala.collection.mutable
-import scala.util.{Random, Using}
+import scala.util.Using
 
 class DraftRoundSuite extends munit.FunSuite:
   import SlidingWindowFixture.*
@@ -22,7 +22,7 @@ class DraftRoundSuite extends munit.FunSuite:
     val pieces = mutable.ArrayBuffer.empty[String]
     val job = Job(request, Encoded(Input.tokens(inputs), Nil), part => pieces += part.text, Metrics(), Tokenizer.fromGguf(file))
     def draws(n: Int): Unit =
-      val reference = Random(request.sampling.seed.get)
+      val reference = Sampler.random(request.sampling.seed)
       for _ <- 0 until n do reference.nextDouble(): Unit
       assertEquals(job.sampler.uniform(), reference.nextDouble())
     def check(text: String, reason: FinishReason, tokens: Int, drafted: Int, accepted: Int): Unit =
@@ -79,7 +79,7 @@ class DraftRoundSuite extends munit.FunSuite:
         val model = Transformer(cpu, file, maxBatch = context)
         val small = Transformer(other, file, maxBatch = context)
         Using.resources(model.newSession(context), small.newSession(context), model.newSession(context)) { (target, draft, plain) =>
-          val params = SamplingParams(topK = 5, seed = Some(17L))
+          val params = SamplingParams(topK = 5, seed = DrawnAs(17))
           val answer = Answer(file, CompletionRequest(Prompt.Raw("bcd"), params, 4, pastEnd = true))
           draft.eval(answer.job.prompt.inputs)
           draft.history.cacheSalt = "earlier"

@@ -9,11 +9,14 @@ import scallama.backend.{Backend, MemoryFault}
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-final case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault:
+sealed case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault:
   override def memory: String = "GPU memory"
 
 object CudaError:
   private[cuda] val OutOfMemory = 2
+
+  /** Automatic embedding placement and exact lens comparisons have their own advice. */
+  private[scallama] final class NoDevice(val reason: String) extends CudaError(s"$reason. Use --backend cpu to run on the processor.")
 
   private[cuda] def name(getName: MethodHandle, code: Int): String = Using(Arena.ofConfined()) { scope =>
     val out = scope.allocate(ADDRESS)
@@ -42,7 +45,9 @@ object CudaError:
     810, 911,                          // terminated MPS client, asynchronous external-device fault
   )
   private[scallama] def driver(call: String, name: String, code: Int): CudaError =
-    CudaError(s"$call failed: $name ($code)", outOfMemory = code == OutOfMemory, terminal = terminalCodes(code))
+    val detail = s"$call failed: $name ($code)"
+    if code == 100 then NoDevice(s"$detail. The NVIDIA driver sees no GPU")
+    else CudaError(detail, outOfMemory = code == OutOfMemory, terminal = terminalCodes(code))
 
   /** Backends on the same ordinal share one primary context. A terminal driver result
     * survives closing either backend and requires a process restart.

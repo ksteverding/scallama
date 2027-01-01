@@ -149,10 +149,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     def truncate(keep: Int): Int =
       checkOpen()
       val left = memory.fold(history.reachable(keep)) { _ =>
-        if keep >= position then position
-        else
-          recurrentState.keepMarks(keep)
-          recurrentState.windBack().position
+        if keep >= position then position else { recurrentState.keepMarks(keep); recurrentState.windBack().position }
       }
       val winded = keys.windBack(left); if !keys.usable then throw new IllegalStateException("the sequence's cache could not be made anew")
       // A cache that had to begin anew also winds back the memory of linear attention.
@@ -634,13 +631,14 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     * its layer. The result is the logits after the last input, and what `read` made of the taps, in
     * their order.
     */
-  private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap], matrices: Option[JacobianLens] = None)(read: (Array[Float], LensTap, Array[Float]) => A): (Array[Float], Seq[A]) =
+  private[model] def lensPass[A](session: Session, inputs: Array[Input], taps: IndexedSeq[LensTap], matrices: Option[JacobianLens] = None,
+      residuals: Option[LensResiduals.Observe] = None, steering: Option[LensSteering.Prepared] = None)(read: (Array[Float], LensTap, Array[Float]) => A): (Array[Float], Seq[A]) =
     Lens.unfit(this, inputs.length, taps).foreach(reason => throw IllegalArgumentException(reason))
     session.overflow(inputs.length).foreach(throw _)
     val placed = Seq(Part(session, inputs, 0, Sources.none))
     val states = taps.map(_ => new Array[Float](dim))
     evaluated(placed) {
-      forward(placed, tap = Some(l => Lens.readLayer(stack, x, l, layers - 1, dim, maxBatch, taps, states)))
+      forward(placed, tap = Some(l => Lens.readLayer(stack, x, l, config, maxBatch, taps, states, residuals)), steer = steering)
       results.project(x, Seq(inputs.length - 1))
       val own = readLogits(0, new Array[Float](vocabSize))
       matrices.foreach(_.carry(backend, states, taps, onHost = placement.isDefined || backend.expertCache.exists(_.awayBytes > 0L)))
@@ -660,7 +658,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     * layer `l` is in `x`, for all rows of it. The logit lens reads this. By default `tap`
     * does nothing.
     */
-  private def forward(parts: Seq[Part], fixedRows: Int = 0, tap: Option[Int => Unit] = None, decode: Boolean = false): Unit =
+  private def forward(parts: Seq[Part], fixedRows: Int = 0, tap: Option[Int => Unit] = None, decode: Boolean = false, steer: Option[LensSteering.Prepared] = None): Unit =
     val used = parts.map(_.inputs.length).sum
     val n = if fixedRows == 0 then used else fixedRows
     require(used <= n && (fixedRows == 0 || (n <= maxBatch && memory.isEmpty && experts.isEmpty)))
@@ -693,7 +691,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
       }
     // A row's n-gram window reaches back into what its sequence read before the pass.
     layerPass(x, if prompt then Array.emptyFloatArray else embedHost, n, parts.flatMap(_.runs), fixedRows > 0 || decode, i => if i < used then tokens(i) else None, addition, tap, decode,
-      config.ngrams.fold(Array.emptyIntArray)(_.rowsOfPass(n, parts.map(p => NgramShape.Read(p.row0, p.inputs, p.session.history.earlier, p.session.history.videoSources.contains)))))
+      config.ngrams.fold(Array.emptyIntArray)(_.rowsOfPass(n, parts.map(p => NgramShape.Read(p.row0, p.inputs, p.session.history.earlier, p.session.history.videoSources.contains)))), steer)
 
 object Transformer:
   private[model] def passRows(config: ModelConfig, batch: Int, longPasses: Boolean = true): Int =

@@ -3,6 +3,7 @@ package scallama
 import scallama.backend.KvFormatNeeds
 import scallama.model.{LensAsk, SourceId, Transformer}
 import scallama.sampling.SamplingParams
+import scallama.server.LensLive
 
 /** What the command line says of itself: a first screen with what a user needs, and the full text. */
 object Help:
@@ -35,6 +36,21 @@ object Help:
       |  --port P         where serve listens and stats asks (default $DefaultPort)
       |
       |scallama help all has command, option and launcher syntax.
+      |""".stripMargin
+
+  val lens: String =
+    """scallama lens --model qwen3:0.6b --prompt "The capital of France is" --raw --watch Paris
+      |scallama lens --model qwen3:0.6b --prompt "The capital of Germany is" --raw --watch Paris
+      |
+      |Change one word. Where does Paris reach the top ten each time?
+      |Read down for the next piece after "is". No answer has been written.
+      |Add --backend cpu without a card, --html lens.html for the page or --json for every hit.
+      |
+      |scallama lens --model qwen3:0.6b
+      |
+      |Without a prompt it opens a page on this computer. Ask there and follow the prompt and the reply
+      |through the layers.
+      |See scallama help all for layer selection, comparison and experimental steering.
       |""".stripMargin
 
   /** What `scallama help all` prints: every command and option. */
@@ -109,6 +125,7 @@ object Help:
       |  --read-out and --video-parts build their own prompts.
       |
       |  --embedding-model M   serve this text encoder alongside the decoder
+      |  --lens F     serve requests that ask for `"lens"` with the Jacobian lens in GGUF file F
       |  --host H     server address (default 127.0.0.1)
       |  --port P     server port (default $DefaultPort). serve: 0 to ${Main.MaxPort}, where 0 asks the system
       |               for a free port (the startup line names it); stats: 1 to ${Main.MaxPort}
@@ -118,12 +135,21 @@ object Help:
       |  tokenize   print the token ids of --prompt TEXT
       |  inspect    print the metadata and tensors of the model file
       |  lens       the logit lens (or a Jacobian lens with --lens FILE): what the state after each
-      |             layer would have the model say next
+      |             layer predicts next. Try scallama help lens. Without --prompt it takes the
+      |             questions from a page in the browser of this computer (--port P, default ${LensLive.DefaultPort}).
       |             (--top K, default ${LensAsk().top}, at least 1; --layers A-B|every:N|all;
       |             --positions last|last:N|all|N, at or after 0; --mask-punctuation lists only tokens
       |             with a letter, a digit or an emoji; --html FILE writes one self-contained
-      |             page, defaulting to --positions last:${LensPicture.MostPositions} --top ${LensPicture.Listed}; --from FILE draws
-      |             from saved JSON)
+      |             page: the model answers the prompt (--max-tokens N, default ${LensCommand.ReplyTokens}, 0 for no reply), and
+      |             the page shows both, layer by layer, with a search; --from FILE draws
+      |             from saved JSON; --english has the model itself write English beside other
+      |             letters and --gloss FILE takes the meanings from a JSON object;
+      |             --beside TEXT draws a second question next to the first; --watch WORDS tracks
+      |             comma-separated words across tapped cells
+      |             (uncalibrated top-10 reporting cutoff); --steer WORD@LAYERS=STRENGTH|FROM->TO@LAYERS=STRENGTH steers
+      |             with --lens FILE, experimental)
+      |             --compare cpu|exact|MODEL|FILE.json compares two readings of the prompt.
+      |             It reads all positions and ten tokens per cell by default. Use --html for the grid.
       |             In the table a space shows as · and a line break as \n.
       |  bench      report on the model on this device: what was chosen for it, the timings behind
       |             that, and how fast it is. With a separate --draft MODEL or FILE on CUDA,

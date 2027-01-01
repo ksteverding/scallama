@@ -32,6 +32,9 @@ private[scallama] object CudaDevices:
     val _ = api.initialize(count, check)
     check("cuDeviceGetCount", api.count.invokeExact(count): Int)
     Either.cond(count.get(JAVA_INT, 0) > 0, (), "the CUDA driver reports no devices")
-  }.toEither.left.map(_.getMessage).flatten
+  }.toEither.left.map {
+    case error: CudaError.NoDevice => error.reason
+    case error => error.getMessage
+  }.flatten
 
   def present: Boolean = available.isRight

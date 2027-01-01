@@ -55,6 +55,9 @@ greedy runs may differ, and that check then counts as skipped.
 
 ## Comparing layer states
 
+For a prompt, start with [`scallama lens --compare cpu`](usage.md#compare-two-readings).
+It shows the residual after each layer and the words predicted there.
+
 Use fixed token IDs, including any start token, to find the first block where
 two runs differ. From a source checkout, try the two-layer example with
 Python 3 (standard library only) and the processor. Give each output a new path.
@@ -199,12 +202,32 @@ entries. For a residual or the logits, also compare the root mean square
 RMS values as scale. This catches drift across the vector that one large
 activation could otherwise hide. Each stream gets its own check.
 
+The logit lens and `LayerCompare` read each stream in the same order and use
+the same RMS distance. `LayerCompare` also sees the blocks inside a layer.
+For Inkling 2 its last experts record precedes the final mix, which the lens
+includes in the last layer.
+
 The defaults are `1e-5` absolute and `1e-3` relative. The absolute term gives
 near-zero rows some room for cancellation. The relative term allows about
 two half-precision rounding errors at unit scale (half a step there is
 2⁻¹¹). Accumulated error can exceed these diagnostic thresholds.
 A low-precision product or a close choice between experts can cross them
 without a defect. Check the first reported block at higher precision.
+
+For `lens --compare`, let *d* be the relative RMS distance. The lens reports
+*d* for each cell and checks its rise since the preceding layer read at the
+same position and stream, starting from zero. For this check it treats RMS
+errors up to `1e-5` as zero. It marks a rise over the larger of `0.001` and
+eight times the median *d* at the first layer read, across positions and streams.
+The RMS error must also exceed `1e-5 + 0.001 × scale`. A single selected layer has
+only those trace limits. Eight is a heuristic to single out large jumps. Slow
+drift and a difference already widespread at the first layer can go unmarked.
+
+`LensResidualSuite` compares clean processor runs, then removes a query,
+router, recurrent output or one Qwen4 injection row from the decoded weights.
+`LensCompareCudaSuite` compares all pairs of processor, default CUDA and exact
+CUDA readings on four small models. Run both with `sbt -batch "testOnly *LensResidualSuite *LensCompareCudaSuite"`
+and check for skips.
 
 ## Comparing a chat format with the model's template
 

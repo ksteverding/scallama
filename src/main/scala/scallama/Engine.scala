@@ -6,7 +6,7 @@ import scallama.backend.{Backend, CpuBackend, EarlyLaunches, KvCacheType, KvForm
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.decision.{Ask, Decider, DecisionRequest, Decisions, Seen}
 import scallama.gguf.GgufFile
-import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, LensAsk, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
+import scallama.model.{Architecture, DenseRequest, DeviceNeeds, Input, LensAsk, LensPositions, LensReading, ModelConfig, ModelStore, SessionCache, Transformer}
 import scallama.tokenizer.templates.Lfm2MoeTemplate
 import scallama.tokenizer.{ChatFormat, ChatTemplate, SampledText, Segment, Tokenizer}
 import scallama.video.Video
@@ -37,7 +37,9 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
   import EngineLoader.{Described, DraftMode}
 
   require(options.parallel >= 1 && options.parallel <= Transformer.MaxLogitRows, s"parallel must be 1 to ${Transformer.MaxLogitRows}")
-  val config: ModelConfig = ModelConfig.fromGguf(gguf)
+  val config: ModelConfig =
+    val model = ModelConfig.fromGguf(gguf)
+    model.copy(names = modelName +: model.names)
   private val activeWeights = NemoFiles.checked(gguf, config, mediaGguf, options)
   // A looped model's layers read keys and values only in the native format (`nativeOnly` below).
   require(config.looping.isEmpty || options.kvCacheType != KvCacheType.Q8, s"$modelName is a looped model, whose keys and values are kept in the native format only: leave --kv-cache q8 out")
@@ -301,7 +303,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
         catch case interrupted: InterruptedException =>
           job.result.cancel(false): Unit
           throw interrupted
-      read    <- lens.traverse(_(job.answer))
+      read    <- lens.traverse(_(job.answer, result.text))
     yield if read.isEmpty then result else result.copy(lens = read.headOption)
 
   /** A spoken answer to `encoded`, sent as a request among the others. Words go to `onText` and
@@ -377,10 +379,16 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
   /** The logit lens over `prompt`: what the state after each requested layer, at each requested
     * position, would make the model say next, together with what it actually says
-    * ([[scallama.model.Lens]]).
+    * ([[scallama.model.Lens]]). For [[LensPositions.Conversation]] the model first writes the answer.
     */
-  def lens(prompt: Prompt, ask: LensAsk): Either[Rejection, LensReading] =
-    prompts.encode(prompt).flatMap(encoded => LensRequests.plan(this, encoded.inputs, ask)).flatMap(LensRequests.read(this, _))
+  def lens(prompt: Prompt, ask: LensAsk): Either[Rejection, LensReading] = ask.positions match
+    case LensPositions.Conversation(_, reply) if reply > 0 =>
+      complete(CompletionRequest(prompt, SamplingParams.Greedy, maxTokens = reply, lens = Some(ask)))()
+        .map(_.lens.getOrElse(throw IllegalStateException("an answer without the reading it was asked for")))
+    case _ => lensPlan(prompt, ask).flatMap(LensRequests.read(this, _))
+
+  private[scallama] def lensPlan(prompt: Prompt, ask: LensAsk): Either[Rejection, model.LensPlan] =
+    prompts.encode(prompt).flatMap(encoded => LensRequests.plan(this, encoded.inputs, ask))
 
   /** A model that reads a text as a whole has nothing to say about what comes next. */
   private def generating: Either[Rejection, Unit] =

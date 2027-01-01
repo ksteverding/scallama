@@ -3,9 +3,9 @@ package scallama.model
 import scallama.*
 import scallama.Fixtures.ok
 import scallama.backend.CpuBackend
-import scallama.sampling.SamplingParams
+import scallama.sampling.{DrawnAs, Sampler, SamplingParams}
 import scallama.tokenizer.Tokenizer
-import scala.util.{Random, Using}
+import scala.util.Using
 
 class SingleAssistantSuite extends munit.FunSuite:
   import SlidingWindowFixture.*
@@ -15,7 +15,7 @@ class SingleAssistantSuite extends munit.FunSuite:
 
   // Both models give a and b equal probability. With this seed the target starts with b,
   // the assistant proposes a twice, and after both acceptance draws the bonus is b.
-  private val sampling = SamplingParams(temperature = 1f, topK = 2, topP = 1f, seed = Some(3L))
+  private val sampling = SamplingParams(temperature = 1f, topK = 2, topP = 1f, seed = DrawnAs(3))
   private val options = EngineOptions(device = Device.Cpu, contextSize = context, draftLength = 2, assistantMinConfidence = 0)
   private val prompt = Encoded(Input.tokens(Array(1, 2, 3)), Nil)
   private object Assistant extends NativeDraft:
@@ -44,7 +44,7 @@ class SingleAssistantSuite extends munit.FunSuite:
               val kept = prompt.inputs ++ Input.tokens(Array(1, 0, 0).take(retained))
               assertEquals(session.position, kept.length)
               assertEquals(session.commonPrefix(kept), kept.length)
-              val reference = Random(sampling.seed.get)
+              val reference = Sampler.random(sampling.seed)
               assertEquals(job.sampler.uniform(), Iterator.continually(reference.nextDouble()).drop(draws).next())
 
             def result(text: String, finish: FinishReason): Unit =

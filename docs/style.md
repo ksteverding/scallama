@@ -52,7 +52,7 @@ of several faults is reported, when work starts and when memory and files are re
 - **A method may fill a builder, an array or a JSON object that it has just made.** Once it has
   handed the result on, it does not write to it again. What changes between calls belongs to a class
   that says what changes it and when it is cleared; this holds for a mutable collection in a `val` too.
-- **`while` is for the numeric helpers.** Loops over arrays go through `loop`, `sumOf` and
+- **`while` is for the numeric helpers.** Loops over arrays go through `loop`, `sumOf`, `countOf` and
   `argMax` (`Loops.scala`): inline methods that compile to the while loop one would write by
   hand, without a closure or boxing. Everything else is collection code. A queue or a wait for a
   condition may need a loop of its own; its comment says what ends it.

@@ -64,6 +64,12 @@ def unitRms(row: Array[Float], at: Int, n: Int, eps: Float): Unit =
   val scale = (1.0 / Math.sqrt(dot(row, at, row, at, n) / n + eps)).toFloat
   loop(n)(i => row(at + i) *= scale)
 
+/** How many `i` from 0 until `n` pass `test`. */
+inline def countOf(n: Int)(inline test: Int => Boolean): Int =
+  var count = 0
+  loop(n)(i => if test(i) then count += 1)
+  count
+
 /** The index below `n` with the largest `value(i)`, the first among equals; -1 if `n` is 0. */
 inline def argMax(n: Int)(inline value: Int => Float): Int =
   if n <= 0 then -1

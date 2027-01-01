@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{ResponseMemory, traverse}
-import scallama.model.{LensAsk, LensLayers, LensPositions, LensReading, LensToken}
+import scallama.model.{LensAsk, LensLayers, LensPositions, LensReading, LensToken, LensWatch}
 import scallama.tokenizer.Tokenizer
 
 /** The `"lens"` option of `/v1/chat/completions` and `/v1/completions`, parallel to `logprobs` and
@@ -13,7 +13,7 @@ private[server] object LensOption:
   import HttpError.invalid
 
   private inline val MaxTop = 20
-  private val Names = Set("layers", "positions", "top", "mask_punctuation")
+  private val Names = Set("layers", "positions", "top", "mask_punctuation", "watch")
 
   def parse(using fields: Fields): Result[Option[LensAsk]] =
     fields.get("lens") match
@@ -26,7 +26,8 @@ private[server] object LensOption:
           positions <- readPositions(lens.get("positions"))
           top       <- readTop(lens.get("top"))
           mask      <- lens.boolean("mask_punctuation")
-        yield Some(LensAsk(layers, positions, top, mask.getOrElse(false)))
+          watch     <- readWatch(lens.get("watch"))
+        yield Some(LensAsk(layers, positions, top, mask.getOrElse(false), watch = watch))
       case Some(_) => Left(invalid("'lens' must be a JSON object"))
 
   /** An index of a layer or a position. */
@@ -61,11 +62,21 @@ private[server] object LensOption:
     case Some(Index(top)) if top >= 1 && top <= MaxTop => Right(top)
     case Some(_) => Left(invalid(s"'lens.top' must be an integer between 1 and $MaxTop"))
 
+  private def readWatch(value: Option[ujson.Value]): Result[Seq[String]] = value match
+    case None => Right(Nil)
+    case Some(ujson.Arr(items)) =>
+      items.toSeq.traverse {
+        case ujson.Str(word) => Right(word)
+        case _               => Left(invalid("'lens.watch' must be an array of non-empty strings"))
+      }.flatMap(words => LensWatch.validateWords(words).left.map(reason => invalid(s"'lens.watch': $reason")))
+    case Some(_) => Left(invalid("'lens.watch' must be an array of non-empty strings"))
+
   /** What the lens has read, in the shape of `logprobs`. An entry has a position, the token there and
     * the likeliest tokens of each layer. For the prompt these are the ones that would come after the
-    * token. For an answer (`generated`) they are the ones that would stand in its place.
+    * token. For an answer (`generated`) they are the ones that would stand in its place, and `rank` is the
+    * place of the token itself among all of them.
     */
-  def content(tokenizer: Tokenizer, reading: LensReading): ujson.Obj =
+  def content(tokenizer: Tokenizer, reading: LensReading, lensName: Option[String] = None, reply: Option[String] = None): ujson.Obj =
     val byRow = reading.cells.groupBy(_.position)
     val rows  = byRow.keys.toSeq.sorted
     // A token of the answer was chosen one position before its own.
@@ -78,7 +89,20 @@ private[server] object LensOption:
       ResponseMemory.current.foreach(_.charge(ResponseMemory.tokenBytes(text, raw) - ResponseMemory.TokenEntry))
       Seq("token" -> text, "bytes" -> LogProbsJson.bytes(raw))
     def likely(token: LensToken) = ujson.Obj.from(named(token.id) :+ ("logprob" -> ujson.Num(LogProbsJson.finite(token.logProb))))
-    ujson.Obj("generated" -> reading.answer.isDefined, "content" -> ujson.Arr.from(shown.map { (row, position, id) =>
-      val layers = byRow(row).sortBy(_.layer).map(cell => ujson.Obj("layer" -> cell.layer, "top_logprobs" -> cell.top.map(likely)))
+    val result = ujson.Obj("generated" -> reading.answer.isDefined, "content" -> ujson.Arr.from(shown.map { (row, position, id) =>
+      val layers = byRow(row).sortBy(_.layer).map { cell =>
+        val entry = ujson.Obj("layer" -> cell.layer, "top_logprobs" -> cell.top.map(likely))
+        if reading.answer.isDefined then cell.outputRank.foreach(rank => entry("rank") = rank)
+        entry
+      }
       ujson.Obj.from(("position" -> ujson.Num(position)) +: named(id) :+ ("layers" -> ujson.Arr.from(layers)))
     }))
+    if reading.masked then result("mask_punctuation") = true
+    lensName.foreach(name => result("lens") = name)
+    reading.watch.foreach { report =>
+      val hits = report.findings.iterator.map(_.hits.length.toLong).sum
+      ResponseMemory.current.foreach(_.charge((report.findings.length + hits) * ResponseMemory.TokenEntry))
+      val delivered = reply.fold(report)(LensWatch.withReply(report, _))
+      result("watch") = LensWatch.json(tokenizer.bytes, delivered)
+    }
+    result

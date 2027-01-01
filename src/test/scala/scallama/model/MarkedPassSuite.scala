@@ -9,18 +9,9 @@ import scallama.backend.{Backend, CpuBackend, KvCacheType, StablePass}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 
-/** A question and the text before it, read in one pass that marks the place between them (`MarkedPrompt`). */
-class MarkedPassSuite extends CardSuite with TinyRecurrentFiles:
-  // The first test on a card may have to compile the kernels.
-  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
-  private val backends = Seq[(String, Boolean, () => Backend)](
-    ("the processor", false, () => CpuBackend()),
-    ("a card in 16 bits", true, () => CudaBackend()),
-    ("a card in 8 bits", true, () => CudaBackend(kvCacheType = KvCacheType.Q8)),
-  )
-
+object MarkedPassSuite:
   /** The same model with the matrices it multiplies in 8 bits, as decision models have them. */
-  private def packed(file: GgufFile)(run: GgufFile => Unit): Unit =
+  private[scallama] def packed(file: GgufFile)(run: GgufFile => Unit): Unit =
     def eights(t: TensorInfo): Seq[Byte] =
       val out = ByteBuffer.allocate(GgmlType.Q8_0.byteSize(t.elems).toInt).order(ByteOrder.LITTLE_ENDIAN)
       for block <- t.data.toArray(ValueLayout.JAVA_FLOAT_UNALIGNED).grouped(32) do
@@ -33,6 +24,17 @@ class MarkedPassSuite extends CardSuite with TinyRecurrentFiles:
       else MadeUpGguf.Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq)
     }
     MadeUpGguf.withFile(file.metadata.toSeq.map((key, value) => key -> MadeUpGguf.meta(value)), tensors.toSeq)(run)
+
+/** A question and the text before it, read in one pass that marks the place between them (`MarkedPrompt`). */
+class MarkedPassSuite extends CardSuite with TinyRecurrentFiles:
+  import MarkedPassSuite.packed
+  // The first test on a card may have to compile the kernels.
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
+  private val backends = Seq[(String, Boolean, () => Backend)](
+    ("the processor", false, () => CpuBackend()),
+    ("a card in 16 bits", true, () => CudaBackend()),
+    ("a card in 8 bits", true, () => CudaBackend(kvCacheType = KvCacheType.Q8)),
+  )
 
   private def sessionOf(model: Transformer) = model.newSession(512, paged = false, first = 16, cuts = false, pages = false)
 

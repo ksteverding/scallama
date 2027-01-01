@@ -1,10 +1,30 @@
 package scallama.cuda
 
+import java.lang.foreign.Arena
+import scala.util.Using
+
 /** Which failures of a driver call count as "not there" and which are a cause to see. */
 class CudaErrorSuite extends munit.FunSuite:
   private val lost = CudaError.driver("cuMemGetInfo", "CUDA_ERROR_CONTEXT_IS_DESTROYED", 709)
   private val short = CudaError.driver("cuMemAllocHost", "CUDA_ERROR_OUT_OF_MEMORY", 2)
   private val other = CudaError.driver("cuMemAllocHost", "CUDA_ERROR_INVALID_VALUE", 1)
+
+  test("a driver that sees no card names the processor and keeps the driver diagnostic") {
+    val error = CudaError.driver("cuInit", "CUDA_ERROR_NO_DEVICE", 100)
+    assert(error.getMessage.contains("cuInit failed: CUDA_ERROR_NO_DEVICE (100)"), error.getMessage)
+    assert(error.getMessage.contains("--backend cpu"), error.getMessage)
+    assert(!error.outOfMemory && !error.terminal)
+    assert(!CudaError.driver("cuInit", "CUDA_ERROR_UNKNOWN", 999).getMessage.contains("--backend cpu"))
+  }
+
+  test("a missing driver gives the same processor option, a different missing library does not") {
+    Using.resource(Arena.ofConfined()) { arena =>
+      def missing(name: String) = intercept[CudaError](Libraries.load(arena, name)).getMessage
+      val driver = missing("libcuda.so.not-installed")
+      assert(driver.contains("libcuda.so.not-installed") && driver.contains("--backend cpu"), driver)
+      assert(!missing("libnvidia-ml.so.not-installed").contains("--backend cpu"))
+    }
+  }
 
   test("an optional capability is none where the driver refuses it, and a lost card still ends the operation") {
     assertEquals(CudaError.optional(7), Some(7))

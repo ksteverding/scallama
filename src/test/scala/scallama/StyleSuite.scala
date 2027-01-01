@@ -248,6 +248,12 @@ class StyleSuite extends munit.FunSuite:
     assert(byHand.findFirstIn("ids.sortBy(i => (-logits(i), i))").isDefined)
   }
 
+  test("the seed of an answer goes through Sampler.random: Random begins alike for neighbouring seeds") {
+    val seeded = """\bnew Random\((?!\))|\bRandom\((?!\))""".r
+    assume(Files.isDirectory(root), "the sources are not where the tests run")
+    assertEquals(sources.filter(s => seeded.findFirstIn(s.code).isDefined).map(_.name).sorted, Seq("Bench.scala", "sampling/Sampler.scala"))
+  }
+
   test("no casts and no type tests") {
     limit("asInstanceOf")
     limit("isInstanceOf")
@@ -367,7 +373,7 @@ class StyleSuite extends munit.FunSuite:
       "cpu/ExpertRows.scala"              -> 7, // SIMD and scalar dot accumulators
       "cpu/ExpertKernel.scala"            -> 6, // current layer, input, activation, route sizes and slot cursor
       "cpu/ExpertTeam.scala"              -> 5, // worker mailbox, lifetime, failures and interrupt restoration
-      "Loops.scala"                      -> 14, // counters and accumulators of the helpers
+      "Loops.scala"                      -> 15, // counters and accumulators of the helpers
       "Lru.scala"                        -> 1, // the total cost kept
       "Metrics.scala"                    -> 4, // histogram position, occupancy, time of the last device memory sample and lookup counter selection
       "IdleMemory.scala"                 -> 1, // the time that copies of idle sequences may take now

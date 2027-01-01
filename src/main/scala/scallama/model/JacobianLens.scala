@@ -5,6 +5,7 @@ import scallama.{dot, loop, runs}
 import scallama.backend.{Backend, MemoryFault}
 import scallama.gguf.{Dequant, GgmlType, GgufError, GgufFile, TensorInfo}
 import java.nio.file.{AccessDeniedException, Files, NoSuchFileException, Path}
+import java.util.Locale
 import scala.util.Try
 
 /** Per-layer Jacobian matrices `J_l` stored in a GGUF file (`tools/jacobian/convert.py`). Each matrix maps
@@ -25,10 +26,31 @@ final class JacobianLens private (
   def close(): Unit = file.close()
   def matrix(layer: Int): Option[TensorInfo] = matrices.get(layer)
 
+  private def mismatch(config: ModelConfig): Option[String] =
+    for
+      name <- config.names.headOption
+      source <- madeFor
+      if !config.names.exists(JacobianLens.matches(source, _))
+    yield s"the lens file names '$source' (${targetLayer.toLong + 1} layers) and the loaded model is '$name' (${config.layers} layers)"
+
+  /** Once per command, including server startup. A name alone cannot establish a mismatch. */
+  private[scallama] def warning(config: ModelConfig): Option[String] =
+    val doubt = if madeFor.isEmpty then Some("the lens file does not name the model it was made for") else mismatch(config)
+    doubt.map(_ + ". If it was made for another model, its words mean nothing")
+
   /** Whether the matrices are for a model like `config` and lead on from the state after each of `layers`.
     * The state after the target layer needs no matrix.
     */
   def reads(config: ModelConfig, layers: Seq[Int]): Either[String, Unit] =
+    for
+      _ <- mismatch(config).filter(_ => targetLayer != config.layers - 1).toLeft(())
+      _ <- covers(config, layers)
+    yield ()
+
+  /** The engine has checked the names, including the one it was asked for. At the pass itself
+    * the transformer has only the file and checks the dimensions and layers again.
+    */
+  private[model] def covers(config: ModelConfig, layers: Seq[Int]): Either[String, Unit] =
     val last         = config.layers - 1
     // Looked for only once the target is a layer of the model: until then `layers` can be as long as the file claims.
     lazy val missing = layers.distinct.filterNot(layer => matrices.contains(layer) || layer == targetLayer)
@@ -74,6 +96,20 @@ final class JacobianLens private (
     else layers.mkString(", ")
 
 object JacobianLens:
+  private val Base = """general\.base_model\.\d+\.(?:name|url|repo_url)""".r
+
+  private[model] def names(file: GgufFile): Seq[String] =
+    val base = file.get[String]("general.basename").map(_ + file.get[String]("general.size_label").getOrElse(""))
+    val others = file.metadata.keysIterator.filter(Base.matches).flatMap(file.get[String](_))
+    (file.get[String]("general.name").toSeq ++ base ++ others).filter(s => !s.isBlank).distinct
+
+  private def matches(source: String, name: String): Boolean =
+    def key(value: String) =
+      val path = value.takeWhile(c => c != '?' && c != '#').stripSuffix("/")
+      path.substring(path.lastIndexOf('/') + 1).stripSuffix(".gguf").filter(_.isLetterOrDigit).toLowerCase(Locale.ROOT)
+    val model = key(source)
+    model.nonEmpty && model == key(name)
+
   /** Matrix storage formats accepted in a Jacobian lens GGUF file. */
   val SupportedTypes: Set[GgmlType] = Set(GgmlType.F16, GgmlType.F32, GgmlType.BF16, GgmlType.Q8_0)
 
@@ -106,7 +142,7 @@ object JacobianLens:
       target <- file.get[Int]("jlens.target_layer").filter(_ >= 0)
         .toRight(s"${file.path}: missing non-negative jlens.target_layer")
       matrices <- collectMatrices(file, width, target)
-    yield new JacobianLens(file, target, width, file.get[String]("jlens.source_model"), matrices)
+    yield new JacobianLens(file, target, width, file.get[String]("jlens.source_model").filter(s => !s.isBlank), matrices)
 
   private def collectMatrices(file: GgufFile, width: Int, target: Int): Either[String, Map[Int, TensorInfo]] =
     val entries = file.tensors.values.toVector

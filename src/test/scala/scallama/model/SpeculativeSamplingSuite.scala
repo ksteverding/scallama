@@ -5,7 +5,7 @@ import scallama.{CancelReason, Command, Scheduler, WorkScope}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, GrownKv, KvLayout, Span}
 import scallama.gguf.GgufFile
-import scallama.sampling.{Sampler, SamplingParams}
+import scallama.sampling.{DrawnAs, Sampler, SamplingParams}
 import scallama.tokenizer.Tokenizer
 import scala.collection.mutable
 import scala.util.Using
@@ -292,7 +292,7 @@ class SpeculativeSamplingSuite extends munit.FunSuite:
       val prompt = Tokenizer.fromGguf(file).encode("January, February, March,")
       val target = model.newSession(prompt.length + 8)
       val logits = target.eval(Input.tokens(prompt))
-      val params = SamplingParams(temperature = 0.961845f, topK = 2, topP = 1f, seed = Some(2048))
+      val params = SamplingParams(temperature = 0.961845f, topK = 2, topP = 1f, seed = DrawnAs(2048))
       val plain  = Sampler(params)
       val q      = plain.distribution(logits)
       val runner = q.tokens(1)

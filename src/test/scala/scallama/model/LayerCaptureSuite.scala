@@ -6,19 +6,21 @@ import scallama.{Inkling2Fixtures, MadeUpGguf}
 import scallama.backend.CpuBackend
 import scallama.gguf.{GgufFile, TensorInfo}
 
-class LayerCaptureSuite extends munit.FunSuite:
-  import LayerTrace.Point
-
-  private val tokens = Array(1, 4, 2)
-
+object LayerCaptureSuite:
   /** Only this processor's decoded copy loses the weight. Both runs read the same file. */
-  private final class Missing(nameOfWeight: String, lastRow: Boolean) extends CpuBackend():
+  private[model] final class Missing(nameOfWeight: String, lastRow: Boolean) extends CpuBackend():
     override def weight(t: TensorInfo): Weight =
       val w = super.weight(t)
       if t.name == nameOfWeight then
         val from = if lastRow then w.data.length - w.cols else 0
         java.util.Arrays.fill(w.data, from, w.data.length, 0f)
       w
+
+class LayerCaptureSuite extends munit.FunSuite:
+  import LayerCaptureSuite.Missing
+  import LayerTrace.Point
+
+  private val tokens = Array(1, 4, 2)
 
   private def capture(file: GgufFile, path: Path, processor: CpuBackend): Unit =
     Using.resource(processor) { cpu =>

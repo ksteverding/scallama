@@ -4,13 +4,6 @@ import scallama.backend.{AttentionTemperature, DeltaShape, ExpertGating, ExpertR
 import scallama.gguf.{GgmlType, GgufFile, MetaReader}
 import scala.annotation.unroll
 
-/** Describes the mixture-of-experts feed-forward blocks of a model. Every layer has `count`
-  * experts, each with `hidden` inner units. A row uses the `used` experts its router scores
-  * highest.
-  */
-final case class ExpertShape(count: Int, used: Int, hidden: Int):
-  require(used >= 1 && used <= count, s"expert_used_count is $used for $count experts")
-
 /** The hyper-parameters of a decoder, read from GGUF metadata.
   *
   * @param attentionSoftCap the bound that attention scores approach smoothly before the softmax,
@@ -51,6 +44,8 @@ final case class ExpertShape(count: Int, used: Int, hidden: Int):
   *                  original context
   * @param lightning the Mamba dimensions and one operation for each physical block of Nemotron-H
   * @param nemo      the widths of the dense and routed feed-forward blocks of NemoChonk
+  * @param names     what the model is called, by whoever asked for it and by its file. A lens file
+  *                  is checked against them
   */
 final case class ModelConfig(
     architecture: Architecture,
@@ -95,6 +90,7 @@ final case class ModelConfig(
     attentionTemperature: Option[AttentionTemperature] = None,
     @unroll nemo: Option[NemoConfig] = None,
     @unroll lightning: Option[LightningConfig] = None,
+    @unroll names: Seq[String] = Nil,
 ):
   /** With YaRN, every component of a head rotates. Multiplying both Q and K by its
     * concentration multiplies their dot product by the square of that concentration.
@@ -586,6 +582,7 @@ object ModelConfig:
 
     def config: ModelConfig = ModelConfig(
       architecture = arch,
+      names = JacobianLens.names(g),
       dim = dim,
       ffnDim = lfm2.fold(feedForward)(_.denseWidth),
       heads = heads,

@@ -54,7 +54,8 @@ private[server] object ChatEvents:
   /** The chat-completions SSE writer. `lens` puts what a lens has read into the shape of the answer, which
     * takes the model's tokenizer. The last chunk carries it.
     */
-  private[server] final class Writer(reply: Reply, lens: LensReading => Option[ujson.Obj] = _ => None) extends AnswerStream.LiveWriter:
+  private[server] final class Writer(reply: Reply, lens: LensReading => Option[ujson.Obj] = _ => None,
+      content: Option[StringBuilder] = None) extends AnswerStream.LiveWriter:
     override def commentaryApart: Boolean = true
     private val sink = DeltaSink()
     private var started = false
@@ -72,7 +73,10 @@ private[server] object ChatEvents:
       events(reply.chunk(ujson.Obj(), "", ujson.Null).render())
 
     def piece(piece: ResponseEvent, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
-      sink.write(piece, (delta, text) => events(chunk(delta, text, ujson.Null, logProbs)))
+      sink.write(piece, (delta, text) => {
+        content.foreach(_.append(text))
+        events(chunk(delta, text, ujson.Null, logProbs))
+      })
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
         logProbs: => Seq[TokenLogProb] = Nil): Unit =

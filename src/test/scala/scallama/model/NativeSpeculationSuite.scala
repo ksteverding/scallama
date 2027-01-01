@@ -151,7 +151,7 @@ class NativeSpeculationSuite extends munit.FunSuite:
         val verdicts = mutable.Set.empty[Boolean]
         for trial <- 0 until 32 do
           val seed = seeds.nextLong()
-          val rng = Random(seed)
+          val rng = Sampler.random(Some(seed))
           def sample(p: Distribution): Int = draw(rng, p.tokens, p.probs)
           val first = sample(law.distribution(scores()))
           val logits = scores(first)

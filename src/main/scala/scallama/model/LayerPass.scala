@@ -336,7 +336,8 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     * layers left (`enter`).
     */
   def apply(x: Buf, embedded: Array[Float], n: Int, built: => Seq[Run], fixed: Boolean, token: Int => Option[Int],
-      addition: Int => Option[Array[Float]], tap: Option[Int => Unit], decode: Boolean = false, ngramRows: => Array[Int] = Array.emptyIntArray): Unit =
+      addition: Int => Option[Array[Float]], tap: Option[Int => Unit], decode: Boolean = false, ngramRows: => Array[Int] = Array.emptyIntArray,
+      steer: Option[LensSteering.Prepared] = None): Unit =
     // This write lets the device begin a pass that was launched early. The host builds the runs while it works.
     if placement.isEmpty && embedded.nonEmpty then backend.write(x, embedded, n * dim)
     val runs = built
@@ -354,6 +355,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     def processor(host: HostLayers, l: Int): Unit =
       for (start, count) <- chunks do DenseTiming(timing, "host-other")(host.run(l, embedded, n, start, count, inside(start, count), fixed))
       addition(l).foreach(extra => scallama.loop(n * dim)(i => embedded(i) += extra(i)))
+      steer.foreach(_.onHost(l, embedded, n))
       tap.foreach { visit => backend.write(x, embedded, n * dim); visit(l) }
 
     // In a pass longer than `maxPass`, a batch multiplies as in a pass of only its `maxPass`
@@ -384,6 +386,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
           backend.write(stack.h, if start == 0 then values else values.slice(start * dim, (start + count) * dim), count * dim)
           backend.add(to, stack.h, count * dim)
         }
+        steer.foreach(_.onDevice(l, backend, to, stack.h, count))
         if n != count && inPlace.isEmpty then backend.copy(to, 0, x, start * dim, count * dim)
       tap.foreach(_(l))
       activeReader.foreach(LayerReader.reading(_)(_.after(l, n)))

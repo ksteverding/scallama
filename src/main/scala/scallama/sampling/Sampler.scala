@@ -3,6 +3,7 @@ package scallama.sampling
 import scallama.{argMax, loop, sumOf, topIndices, Top}
 import scala.annotation.tailrec
 import scala.util.{Random, Sorting}
+import scala.util.hashing.byteswap64
 import scala.collection.mutable
 
 /** Sampling parameters. A temperature of zero selects the most likely token. */
@@ -36,7 +37,7 @@ final class Sampler(params: SamplingParams):
     throw IllegalArgumentException(s"${range.field} must be ${range.requirement}")
   }
   private[scallama] def seeded: Boolean = params.seed.isDefined
-  private val rng = params.seed.fold(new Random)(new Random(_))
+  private val rng = Sampler.random(params.seed)
 
   private val single = params.temperature == 0f || params.topK == 1
 
@@ -134,6 +135,11 @@ final class Sampler(params: SamplingParams):
     if total <= 0 then draw(p) else p.tokens(Sampler.pick(excess, rng.nextDouble() * total))
 
 object Sampler:
+  /** The random numbers of an answer. `Random` makes nearly the same first number from neighbouring seeds,
+    * and from small ones none below a half. So the bits of a seed are mixed first.
+    */
+  private[scallama] def random(seed: Option[Long]): Random = seed.fold(new Random)(seed => new Random(byteswap64(seed)))
+
   /** The last positive interval takes any remainder from rounding. A tiny excess multiplied by
     * a draw in [0, 1) can round up to the whole excess.
     */
@@ -169,6 +175,9 @@ object Sampler:
     val tail = massOf(logits, 0, best, max) + massOf(logits, best + 1, logits.length - best - 1, max)
     val logMass = Math.log1p(tail)
     i => (score(logits(i)) - max) - logMass
+
+  /** Plain full-vocabulary log-probability lookup for a single `logits` array. */
+  private[scallama] def logProbOf(logits: Array[Float]): Int => Double = logSoftmax(logits)
 
   /** Probability of `token` under the plain softmax of `logits`. */
   def probability(logits: Array[Float], token: Int): Double = Math.exp(logSoftmax(logits)(token))

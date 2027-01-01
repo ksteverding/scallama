@@ -164,6 +164,11 @@ class LensServerSuite extends munit.FunSuite:
           assertEquals(sMasked, 200, bMasked.render())
           val maskedTop = bMasked("choices")(0)("lens")("content")(0)("layers")(0)("top_logprobs").arr
           assertEquals(maskedTop.length, 5)
+          val askWords = scallama.model.LensAsk(maskPunctuation = true, watch = Seq(".", ",", "!"))
+          val masked = engine.lens(scallama.Prompt.Raw("abc"), askWords).fold(r => fail(r.message), identity)
+          assertEquals(masked.cells.last.outputRank, Some(1))
+          assert(masked.watch.get.findings.forall(f => f.best.isEmpty && f.hits.isEmpty))
+          assert(bMasked("choices")(0)("lens")("mask_punctuation").bool)
           for entry <- maskedTop do
             val tok = entry("token").str
             assert(tok.exists(_.isLetterOrDigit) && !tok.startsWith("<"), tok)

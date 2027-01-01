@@ -25,27 +25,88 @@ h1 { margin: 0; font-size: 17px; }
 h2 { margin: 0; font-size: 13px; font-weight: 600; }
 p { margin: 4px 0 10px; color: var(--quiet); max-width: 75em; }
 bdi { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: pre; }
-section { background: var(--panel); border-radius: 6px; padding: 8px 12px; margin-bottom: 10px; }
+section { background: var(--panel); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
 svg { display: block; width: 100%; height: 120px; }
 svg text { fill: var(--quiet); font-size: 11px; }
 svg .rule { stroke: var(--line); }
 svg .here { stroke: var(--quiet); }
-svg polyline { fill: none; stroke: var(--rank); stroke-width: 2; stroke-linejoin: round; }
+svg path { fill: none; stroke: var(--rank); stroke-width: 2; stroke-linejoin: round; }
+svg path.skipped { stroke-dasharray: 2 5; }
 svg circle { fill: var(--rank); stroke: var(--panel); stroke-width: 2; }
 svg circle.unlisted { fill: var(--panel); stroke: var(--rank); }
 svg rect { fill: transparent; cursor: pointer; }
-.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; min-height: 26px; }
-button { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+.head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; min-height: 22px; }
+button, input { font: inherit; color: inherit; }
+button { background: var(--page); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
 button:hover { border-color: var(--quiet); }
 :focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+
+#said { margin: 10px 0; padding: 10px 12px; font-size: 17px; line-height: 1.5; }
+#said:empty { display: none; }
+#said h2 { margin: 0; color: var(--quiet); font-size: 12px; }
+#said p { margin: 0 0 8px; color: var(--text); max-height: 9em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#said p.meaning { color: var(--quiet); font-size: 15px; }
+#ask { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin: 8px 0; }
+[hidden] { display: none !important; }
+#ask textarea { flex: 1 1 340px; min-height: 2.9em; padding: 6px 8px; font: inherit; color: inherit; background: var(--page); border: 1px solid var(--line); border-radius: 4px; resize: vertical; }
+#ask label { color: var(--quiet); font-size: 12px; white-space: nowrap; }
+#ask input { display: block; width: 6em; padding: 4px 8px; background: var(--page); border: 1px solid var(--line); border-radius: 4px; }
+#ask button { padding: 6px 16px; }
+#problem { flex: 1 1 100%; color: var(--mark); }
+#problem:empty { display: none; }
+
+/* The two controls stay in sight while the page is scrolled. */
+#controls { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; margin: 8px 0 10px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+#controls label, #search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#controls label { flex: 1 1 280px; min-width: 0; }
+#layer { flex: 1; min-width: 120px; accent-color: var(--rank); }
+#layer-name { min-width: 7.5em; font-variant-numeric: tabular-nums; }
+#search { flex: 1 1 280px; min-width: 0; }
+#find { flex: 1; min-width: 120px; padding: 4px 8px; background: var(--page); border: 1px solid var(--line); border-radius: 4px; }
+#controls button { padding: 4px 10px; }
+#found { flex: 1 1 100%; }
+#found:empty { display: none; }
+#found .pieces { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+#found .pieces button { padding: 1px 7px; font-size: 12px; }
+
+.turn { margin: 8px 0 12px; }
+.turn h2 { color: var(--quiet); margin-bottom: 4px; }
+.turn h2 small { font-weight: 400; margin-left: 6px; }
+#reply-words { border-left: 3px solid var(--rank); padding-left: 9px; }
+.words { display: flex; flex-wrap: wrap; gap: 4px 2px; }
+.words:empty::after { content: "The model ended at once and wrote nothing."; color: var(--quiet); }
+.words .line { flex-basis: 100%; height: 0; }
+/* A place is as wide as its word and never narrower than this, so nothing moves when the layer changes. */
+.text-token { display: inline-flex; flex-direction: column; min-width: 58px; max-width: 220px; padding: 2px 5px 3px; border-color: transparent; background: transparent; text-align: left; white-space: pre; }
+.text-token > span { overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.text-token > :last-child { margin-top: auto; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; padding: 0 3px; border-radius: 3px; font-size: 11px; min-height: 1.45em; background: color-mix(in oklab, var(--full) calc(100% * var(--p, 0)), var(--page)); }
+.text-token.same > :last-child { font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.text-token.quiet > span { color: var(--quiet); font-size: 11px; line-height: 20px; }
+.text-token.here-col { border-color: var(--text); background: var(--page); }
+.text-token.hit > :last-child { background: var(--page); color: var(--mark); box-shadow: inset 0 0 0 1px var(--mark); font-weight: 700; }
+.text-token.elsewhere > span { text-decoration: underline dotted var(--mark) 2px; text-underline-offset: 3px; }
+.gloss { font-size: 10px; color: var(--quiet); margin-left: 2px; }
+.text-token > .gloss { margin: 0; }
+.glossed .text-token { min-width: 84px; }
+
+#story { margin: 4px 0 10px; max-width: 75em; }
+#leads { display: flex; gap: 2px; margin-top: 4px; }
+#leads button { flex: 1 1 0; min-width: 0; padding: 2px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; text-align: center; background: color-mix(in oklab, var(--full) calc(100% * var(--p, 0)), var(--page)); }
+#leads .here { border-color: var(--text); }
+#leads .hit { color: var(--mark); background: var(--page); border-color: var(--mark); font-weight: 700; }
+#word .head { margin-top: 12px; }
 #tokens { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 5px; margin: 4px 0 0; padding: 0; list-style: none; min-height: 76px; align-content: start; }
 #tokens button { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; width: 100%; padding: 3px 7px 5px; text-align: left; }
+#leads .gloss { display: block; margin: 0; color: inherit; overflow: hidden; text-overflow: ellipsis; }
 #tokens bdi { overflow: hidden; text-overflow: ellipsis; }
 #tokens i { grid-column: 1 / 3; height: 4px; border-radius: 2px; width: calc(100% * var(--p)); min-width: 1px; background: var(--rank); }
 #tokens .marked { border-color: var(--mark); box-shadow: inset 0 0 0 1px var(--mark); }
-.scale { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+#tokens .gloss { grid-column: 1 / 3; }
+.scale { margin-bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .scale span { width: 140px; height: 10px; border: 1px solid var(--line); background: linear-gradient(to right in oklab, var(--page), var(--full)); }
-#box { overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: 6px; }
+#summary, #details { overflow-wrap: anywhere; }
+#details bdi { white-space: pre-wrap; }
+#box { position: relative; overflow: auto; max-height: 72vh; border: 1px solid var(--line); border-radius: 6px; }
 table { border-collapse: separate; border-spacing: 0; }
 th, td { height: 24px; min-width: 4.8em; max-width: 8em; padding: 2px 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; border: solid var(--line); border-width: 0 1px 1px 0; }
 th { position: sticky; background: var(--panel); font-weight: 600; }
@@ -53,38 +114,93 @@ thead th { top: 0; z-index: 1; vertical-align: bottom; }
 thead th:first-child, tbody th { left: 0; min-width: 4em; text-align: right; }
 thead th:first-child { z-index: 2; }
 th small { display: block; color: var(--quiet); font-weight: 400; }
+th .gloss { display: block; font-weight: 400; }
 td { background: color-mix(in oklab, var(--full) calc(100% * var(--p, 0)), var(--page)); cursor: pointer; }
-td:focus { outline: 2px solid var(--text); outline-offset: -2px; }
+td[tabindex="0"] { outline: 2px solid var(--text); outline-offset: -2px; }
+td.changed { border-left: 3px solid var(--text); }
+td.unusual { border-bottom: 3px dashed var(--text); }
+th.edge, td.edge { border-left: 3px solid var(--rank); }
+th.here-col { outline: 2px solid var(--text); outline-offset: -2px; }
 .first { box-shadow: inset 0 0 0 2px var(--mark), inset 0 0 0 3px var(--page); font-weight: 700; }
 .among { box-shadow: inset 0 -3px 0 var(--mark), inset 0 -4px 0 var(--page); }
 tr.here th { color: var(--page); background: var(--quiet); }
+#delivered bdi, #steering bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
+#steering { margin: 6px 0 12px; }
+#steering > div { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 0; }
+#steering section { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--page); }
+#watch { margin-bottom: 8px; font-size: 12px; }
+#watch-words { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+#watch-words button { padding: 3px 8px; }
+#watch-words span, #watch-notes { color: var(--quiet); }
+#how, #caution, #gloss-note { margin: 6px 0 0; font-size: 12px; }
 </style>
 </head>
 <body>
 <h1 id="model"></h1>
-<p id="about"></p>
-<section>
+<form id="ask" method="post" hidden>
+  <textarea name="prompt" required aria-label="Your question" placeholder="Ask the model something"></textarea>
+  <label title="A word can take several pieces.">Longest reply, in pieces <input type="number" name="tokens" min="0" step="1" required></label>
+  <button type="submit">Ask</button>
+  <a id="second" href="/beside" hidden>Ask a second question beside it</a>
+  <div id="problem" role="alert"></div>
+</form>
+<section id="said" aria-label="The question and the reply"></section>
+<section id="summary" hidden></section>
+<div id="controls">
+  <label>Layer <input type="range" id="layer" min="0" step="1"> <span id="layer-name"></span><button type="button" id="play">Play</button></label>
+  <form id="search" role="search"><input type="search" id="find" placeholder="Find a word in the layers" aria-label="Find a word in the layers" autocomplete="off"><button type="submit">Next</button></form>
+  <div id="found" aria-live="polite"></div>
+</div>
+<section id="text-view">
+  <div id="about"></div>
+  <div id="steering" hidden></div>
+  <div id="delivered"></div>
+  TEXT_VIEW
+  <div id="watch" hidden>
+    <span id="watch-note"></span>
+    <div id="watch-words"></div>
+    <div id="watch-notes"></div>
+  </div>
+  <p id="how"></p>
+  <p id="caution">A word that comes up in a layer is not proof of an opinion or an intention.</p>
+  <p id="gloss-note" hidden></p>
+</section>
+<section id="word">
+  <h2 id="word-title"></h2>
+  <div id="story"></div>
+  <div class="head"><span>What led, layer by layer</span></div>
+  <div id="leads"></div>
   <div class="head"><h2 id="rank-title"></h2><span id="rank-here"></span></div>
   <svg id="ranks" role="img"></svg>
-</section>
-<section>
-  <div class="head"><h2 id="cell-title"></h2><span id="marked" hidden><span id="mark-title"></span> <button type="button" id="unmark">Unmark (Esc)</button></span></div>
+  <div class="head"><h2 id="cell-title"></h2></div>
+  <div id="details"></div>
   <ol id="tokens"></ol>
 </section>
-<p class="scale">Probability of the token shown: 0% <span></span> 100%. Arrow keys move, Enter marks a token in the whole grid.</p>
+<p id="legend" hidden>The grid, ranks and token list show the first reading. <strong>≠</strong> Different top tokens. <strong>↑</strong> Unusual jump in residual distance.</p>
+<p class="scale">All layers of this reading, the last one on top. Probability of the word shown: 0% <span></span> 100%</p>
+<p>Click a cell or use the arrow keys. Enter searches for its word.</p>
 <div id="box"><table id="grid" role="grid" aria-label="The likeliest token of each layer at each position"></table></div>
 <script id="reading" type="application/json">READING</script>
 <script>
 "use strict";
-// tokens: [text, bytes in hex]. columns: {position, token, followed}. cells[layer][column]: {top, rank} or null, with
-// the likeliest tokens as [token, probability], and the place of the followed token in the vocabulary, where it is known.
-const { model, lens, answer, leftOut, tokens, layers, columns, cells } = JSON.parse(document.getElementById("reading").textContent);
+// tokens: [text, bytes in hex]. columns: {position, token, followed}. cells[layer][column]: {top, more, rank} or null, with
+// the likeliest tokens as [token, probability], the next ones as tokens, and the place of the followed token, where it is known.
+// From the column `replyAt` on, a column is about the token that stands there, and before it about what comes next.
+const { model, lens, leftOut, tokens, layers, columns, cells, replyAt = columns.length, special, summary, selected, watch, gloss, english, reply, sampled, masked, steering, live, sentences } =
+  JSON.parse(document.getElementById("reading").textContent);
 const $ = id => document.getElementById(id);
+const Near = 10, Pieces = 8, Beat = 350;
 
 // A text of the reading comes into the page only as text (`append`, `textContent`), never as markup.
 function make(tag, ...children) {
   const made = document.createElement(tag);
   made.append(...children);
+  return made;
+}
+function press(act, ...children) {
+  const made = make("button", ...children);
+  made.type = "button";
+  made.addEventListener("click", act);
   return made;
 }
 function draw(tag, attributes, ...children) {
@@ -94,30 +210,266 @@ function draw(tag, attributes, ...children) {
   return made;
 }
 const text = t => make("bdi", tokens[t][0]);
-const percent = p => (100 * p).toFixed(1) + "%";
-/** What the column is about: a layer shows what comes after a token of the prompt, or what it would put in place of one of the answer. */
-const place = c => [answer ? "in place of " : "after ", text(columns[c].token)];
+const bare = t => tokens[t][0].replace(/^·+|·+$/g, "") || tokens[t][0];
+const glossTag = t => {
+  if (!(t in gloss)) return null;
+  const tag = make("small", gloss[t]);
+  tag.className = "gloss";
+  return tag;
+};
+const withGloss = t => {
+  const tag = glossTag(t);
+  return tag ? [text(t), tag] : [text(t)];
+};
+/** A word in a sentence of the page, without the spaces around it. */
+const said = word => make("bdi", "“" + word + "”");
+const spoken = t => t in gloss ? [said(bare(t)), glossTag(t)] : [said(bare(t))];
+const percent = p => (summary ? Number((100 * p).toPrecision(4)) : (100 * p).toFixed(1)) + "%";
+const count = (n, one, many = one + "s") => n + " " + (n === 1 ? one : many);
+const replies = c => c >= replyAt;
+const place = c => [replies(c) ? "in place of " : "after ", ...spoken(columns[c].token)];
 
-let layer = layers.length - 1;
-let column = answer ? 0 : columns.length - 1;
-let marked = null;
+// A watched word can stand further down than a short list reaches. Its hits are exact, so they join the lists.
+const beyond = new Map();
+for (const word of watch?.words ?? []) for (const [c, l, , r, , piece] of word.hits) {
+  if (l < 0) continue;
+  const at = l + " " + c;
+  beyond.set(at, (beyond.get(at) ?? new Map()).set(piece, r));
+}
+const lists = cells.map(row => row.map(cell => cell && [...cell.top.map(([t]) => t), ...(cell.more ?? [])]));
+const depth = Math.max(0, ...lists.flat().map(list => list?.length ?? 0));
 
-/** The rank of token `t` in a cell, or null if it is not among the likeliest ones that the cell lists. */
+/** An absent cell has no rank. A token outside a cell's list has rank null. */
 function rank(l, c, t) {
   const cell = cells[l][c];
-  if (cell?.rank && t === columns[c].followed) return cell.rank;
-  const at = cell ? cell.top.findIndex(([other]) => other === t) : -1;
-  return at < 0 ? null : at + 1;
+  if (!cell) return undefined;
+  if (cell.rank && t === columns[c].followed) return cell.rank;
+  const at = lists[l][c].indexOf(t);
+  return at >= 0 ? at + 1 : beyond.get(l + " " + c)?.get(t) ?? null;
 }
-const listed = Math.max(...cells.flat().map(cell => cell?.top.length ?? 0));
-const ranked = r => r ?? "not among the first " + listed;
 
-/** Draws the rank of the marked token, or else of the one the column follows, from layer to layer. */
-function showRanks() {
-  const followed = marked ?? columns[column].followed;
-  const ranks = layers.map((_, l) => rank(l, column, followed));
+// The search. `wanted` has the pieces that it found, or is null.
+let wanted = null, asked = "", finds = null, best, exact = false;
+/** How far down a place counts as found. Only a word that was looked up has a place everywhere. */
+const reach = () => exact ? Infinity : Math.max(depth, Near);
+/** The state behind the prompt chose the first word of the reply. It stands under both, and counts once. */
+const again = replyAt > 0 && columns[replyAt]?.position === columns[replyAt - 1]?.position + 1 ? replyAt - 1 : -1;
+/** The first of the wanted pieces in a cell: [token, rank], or null. */
+const foundIn = (l, c) => finds?.[l][c] ?? null;
+function highest(l, c) {
+  if (!cells[l][c]) return null;
+  const at = lists[l][c].findIndex(t => wanted.has(t));
+  if (at >= 0) return [lists[l][c][at], at + 1];
+  const far = [...(beyond.get(l + " " + c) ?? [])].filter(([t, r]) => wanted.has(t) && r <= reach()).sort((a, b) => a[1] - b[1]);
+  return far[0] ?? null;
+}
+const unspaced = /[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff]/;
+/** The pieces for one word: those that are the word, or begin with it, or have it as their meaning. A word that the
+  * was not read as one piece has none. Then these are the pieces that could begin it. */
+function piecesFor(word) {
+  const own = [], starts = [];
+  tokens.forEach((_, t) => {
+    const piece = bare(t).toLowerCase(), wide = unspaced.test(word);
+    if (piece === word || (gloss[t] ?? "").toLowerCase() === word || (word.length > 2 || wide) && piece.startsWith(word) || wide && piece.includes(word) ||
+        (gloss[t] ?? "").toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(word)) own.push(t);
+    else if (word.startsWith(piece) && (piece.length > 2 || unspaced.test(piece))) starts.push(t);
+  });
+  return own.length ? { own } : { starts };
+}
+/** Shows where `query` comes up, or only where the tokens `only` do. */
+function search(query, only) {
+  asked = query.trim();
+  exact = lookedUp.has(asked) && only === undefined;
+  const whole = asked.toLowerCase(), phrase = only ?? (exact ? lookedUp.get(asked) : whole && piecesFor(whole).own);
+  const words = phrase ? [{ word: whole, own: phrase }] : whole.split(/\s+/).filter(Boolean).map(word => ({ word, ...piecesFor(word) }));
+  wanted = words.length ? new Set(words.flatMap(({ own, starts }) => own ?? starts)) : null;
+  finds = wanted && cells.map((row, l) => row.map((_, c) => highest(l, c)));
+  const tally = new Map();
+  let spots = 0, leads = 0, near = 0, read = 0, far = false, first;
+  best = undefined;
+  cells.forEach((row, l) => row.forEach((cell, c) => {
+    if (cell && c !== again) read += 1;
+    const hit = foundIn(l, c);
+    grid[l][c].classList.toggle("first", hit?.[1] === 1);
+    grid[l][c].classList.toggle("among", hit?.[1] > 1 && hit[1] <= Math.max(depth, Near));
+    if (!hit || c === again) return;
+    spots += 1;
+    if (hit[1] > lists[l][c].length) far = true;
+    if (hit[1] === 1) leads += 1;
+    if (hit[1] <= Near) near += 1;
+    if (!exact || hit[1] <= Near) first ??= [l, c];
+    if (!best || hit[1] <= best[2]) best = [l, c, hit[1]];
+    for (const t of wanted) if (rank(l, c, t) && rank(l, c, t) <= reach()) tally.set(t, (tally.get(t) ?? 0) + 1);
+  }));
+  const box = $("found");
+  box.replaceChildren();
+  if (wanted) {
+    const list = (depth === 1 ? "the likeliest word" : `the ${depth} likeliest words`) + (far && !exact && watch ? ` or the watch's first ${watch.threshold}` : "");
+    const whole = words.some(({ own }) => own);
+    if (exact) box.append(`Looked up in the model: the place of `, said(asked), ` in each of ${count(read, "spot")}. It leads in ${leads || "none"} and is among the first ${Near} in ${near || "none"}.`);
+    else if (!spots) box.append(`Not among ${list} of any spot read. That tells you nothing about why.`);
+    else box.append(...(whole ? ["Found"] : [said(asked), " itself was not found. Pieces that could begin it, and other words too, are"]),
+      ` among ${list} in ${spots} of ${count(read, "spot")}, and ${whole ? "it leads" : "they lead"} in ${leads || "none"}.`);
+    if (spots) {
+      const ways = make("div", ...(first ? [press(() => goTo(...first), (exact ? `First among ${Near}: layer ` : "First: layer ") + layers[first[0]] + ", ", ...place(first[1]))] : []),
+        press(() => goTo(best[0], best[1]), "Highest: place " + best[2] + " in layer " + layers[best[0]] + ", ", ...place(best[1])));
+      ways.className = "pieces";
+      box.append(ways);
+    }
+    if (spots && words.length > 1) {
+      box.append(make("div", "This looks for each word by itself, not for the phrase."));
+      const absent = words.filter(({ own }) => !own);
+      if (whole && absent.length) box.append(make("div", "Not found as a piece: ", ...absent.flatMap(({ word }, i) => [i ? ", " : "", said(word)])));
+    }
+    if (live && !exact && only === undefined) {
+      const look = press(() => lookUp(asked, look), "Look up its exact place everywhere");
+      const more = make("div", look);
+      more.className = "pieces";
+      box.append(more);
+    }
+    const ordered = [...tally].sort((a, b) => b[1] - a[1]);
+    if (ordered.length > 1) {
+      const pieces = make("div", ...ordered.slice(0, Pieces).map(([t, n]) => press(() => look(t), ...withGloss(t), " " + n + "×")));
+      pieces.className = "pieces";
+      if (ordered.length > Pieces) pieces.append("and " + count(ordered.length - Pieces, "more piece"));
+      box.append(pieces);
+    }
+  }
+  show();
+  tell({ search: asked, pieces: only?.map(t => tokens[t][0]) });
+}
+/** What the model said about words that were looked up: the tokens that are spellings of each. */
+const lookedUp = new Map();
+async function lookUp(word, button) {
+  button.disabled = true;
+  button.textContent = "Reading every layer again…";
+  const failed = why => { button.textContent = why; };
+  try {
+    const answer = await fetch(`places?side=${live.side}&reading=${live.reading}&word=${encodeURIComponent(word)}`);
+    if (!answer.ok) return failed(await answer.text());
+    const { found, cut, problem } = await answer.json();
+    if (problem) return failed(problem);
+    if (cut) return failed("This model cuts “" + word + "” into " + cut.join(" | ") + ". So it has no place of its own. Look for a piece of it.");
+    lookedUp.set(word, found.map(({ token, places }) => {
+      let t = tokens.findIndex(([shown]) => shown === token);
+      if (t < 0) t = tokens.push([token, ""]) - 1;
+      for (const [name, position, r] of places) {
+        const l = layers.indexOf(name), c = columns.findIndex(column => column.position === position);
+        if (l < 0 || c < 0) continue;
+        const at = l + " " + c;
+        beyond.set(at, (beyond.get(at) ?? new Map()).set(t, r));
+      }
+      return t;
+    }));
+    if (asked === word) search(word);
+  } catch { failed("The program behind this page does not answer. Is it still running?"); }
+}
+/** Searches for exactly this token. Searching for it again ends the search. */
+function look(t) {
+  const same = wanted?.size === 1 && wanted.has(t);
+  $("find").value = same ? "" : bare(t);
+  search($("find").value, same ? undefined : [t]);
+}
+/** Goes to the next place of the text where a wanted word comes up, in the layer where it stands highest. */
+function next() {
+  for (let step = 1; step <= columns.length; step++) {
+    const c = (column + step) % columns.length;
+    const top = layers.map((_, l) => [foundIn(l, c)?.[1], l]).filter(([r]) => r).sort((a, b) => a[0] - b[0] || b[1] - a[1])[0];
+    if (top) return goTo(top[1], c);
+  }
+}
+
+// Beside another page, both go through the layers together and look for the same word, or for the same piece of one.
+let heard = false;
+const tell = what => { if (window !== parent && !heard) parent.postMessage({ lens: what }, "*"); };
+addEventListener("message", ({ data, source }) => {
+  if (source !== parent || !data?.lens || !selected.length) return;
+  heard = true;
+  const { layer: name, search: word, pieces } = data.lens;
+  if (name !== undefined) select(layers.reduce((near, other, l) => Math.abs(other - name) < Math.abs(layers[near] - name) ? l : near, 0), column);
+  if (word !== undefined) { $("find").value = word; search(word, pieces && tokens.flatMap(([piece], t) => pieces.includes(piece) ? [t] : [])); }
+  heard = false;
+});
+
+let [layer, column] = selected;
+const words = [], unread = [];
+/** The token that really stands where a column looks: in the reply its own, in the prompt the one behind it. */
+const truth = columns.map(({ position, token }, c) => replies(c) ? token : columns[c + 1]?.position === position + 1 ? columns[c + 1].token : undefined);
+
+/** Writes under each word what the layer leans towards there, or where the wanted word stands. */
+function showText() {
+  leaning.hidden = !!wanted;
+  finding.hidden = !wanted;
+  words.forEach((button, c) => {
+    if (!button) return;
+    const cell = cells[layer][c], [t, p] = cell?.top[0] ?? [], hit = foundIn(layer, c), under = button.lastChild;
+    button.classList.toggle("here-col", c === column);
+    if (c === column && button.hidden) uncover(true);
+    button.tabIndex = c === column ? 0 : -1;
+    button.classList.toggle("hit", !!hit && hit[1] <= Math.max(depth, Near));
+    button.classList.toggle("elsewhere", !!wanted && !hit && layers.some((_, l) => foundIn(l, c)));
+    button.classList.toggle("same", !wanted && t !== undefined && t === truth[c]);
+    under.style.setProperty("--p", wanted ? 0 : p ?? 0);
+    under.textContent = wanted ? (hit ? "#" + hit[1] : "") : t === undefined ? "" : bare(t) + (t in gloss ? " " + gloss[t] : "");
+    under.title = hit ? tokens[hit[0]][0] + ", place " + hit[1] : t === undefined ? "" : tokens[t][0] + " " + percent(p);
+  });
+  $("layer").value = layer;
+  $("layer-name").textContent = layers[layer] + " of " + layers[layers.length - 1];
+}
+
+/** What the graph follows in a column: the wanted word, or else the token of the column. */
+const traced = (l, c) => wanted ? (cells[l][c] ? foundIn(l, c)?.[1] ?? null : undefined) : rank(l, c, columns[c].followed);
+/** The name of what the graph follows. A search is about the pieces that it found here, not about what was typed. */
+function tracedName(the = "the") {
+  if (!wanted) return spoken(columns[column].followed);
+  const found = new Map(layers.map((_, l) => foundIn(l, column)?.[0]).filter(t => t !== undefined).map(t => [bare(t), t]));
+  if (!found.size) return [said(asked)];
+  const names = [...found.values()].slice(0, 3).flatMap((t, i) => [i ? ", " : "", ...spoken(t)]);
+  return found.size === 1 ? names : [the + " best of ", ...names, ...(found.size > 3 ? [` and ${found.size - 3} more`] : [])];
+}
+/** The layers that were read, where they are not all from the first one on. */
+function onlyRead() {
+  const runs = [];
+  for (const name of layers.map(Number)) {
+    const run = runs[runs.length - 1];
+    if (run && name === run[1] + 1) run[1] = name; else runs.push([name, name]);
+  }
+  if (runs.length === 1 && runs[0][0] === 0) return "";
+  const named = runs.flatMap(([from, until]) => until > from + 1 ? [from + " to " + until] : until > from ? [from, until] : [from]);
+  if (named.length > 8) return " Not every layer was read.";
+  return " Only " + (layers.length > 1 ? "layers " : "layer ") + (named.length > 1 ? named.slice(0, -1).join(", ") + " and " : "") + named[named.length - 1] + (layers.length > 1 ? " were read." : " was read.");
+}
+const gaps = layers.some((name, l) => l && Number(name) - Number(layers[l - 1]) > 1);
+
+/** Says in a sentence how the followed word came up in the layers. */
+function story(ranks) {
+  const read = ranks.map((r, l) => [r, l]).filter(([r]) => r !== undefined), last = read[read.length - 1];
+  if (!last) return ["No reading for this word."];
+  if (masked && !wanted && replies(column) && !read.some(([r]) => r)) return [...spoken(columns[column].followed), " is left out of this reading, which lists no punctuation and no special tokens."];
+  const name = tracedName("The"), near = read.find(([r]) => r && r <= Near), led = read.filter(([r]) => r === 1);
+  const at = l => "layer " + layers[l];
+  if (!read.some(([r]) => r)) return [...name, ` is not among the ${depth} likeliest words in any layer here.`];
+  if (!near) return [...name, ` never comes among the first ${Near} here.`];
+  if (last[0] === 1) {
+    let from = read.length - 1;
+    while (from > 0 && read[from - 1][0] === 1) from -= 1;
+    const since = read[from][1], early = led[0][1];
+    const came = near[1] === early ? [] : [` first comes among the first ${Near} in ${at(near[1])}. It`];
+    return [...name, ...came, early === since ? ` leads ${gaps ? `in every layer read from ${at(since)} on` : `from ${at(since)} to the end`}.` : ` first leads in ${at(early)}, loses the lead again, and has it for good from ${at(since)}.`];
+  }
+  const end = last[0] ? `In the last layer read it stands at place ${last[0]}.` : `In the last layer read it is not among the ${depth} likeliest.`;
+  return led.length ? [...name, ` leads in ${count(led.length, "layer")}, for the last time in ${at(led[led.length - 1][1])}, and then loses the lead. ${end}`]
+    : [...name, ` first comes among the first ${Near} in ${at(near[1])} and never leads. ${end}`];
+}
+
+/** Draws the rank of the followed word from layer to layer, and above it which word led where. */
+function showWord() {
+  const ranks = layers.map((_, l) => traced(l, column));
+  $("word-title").replaceChildren(...(wanted ? [...tracedName("The"), " ", ...place(column)]
+    : replies(column) ? ["How ", ...spoken(columns[column].token), " came about"] : ["What the model expects after ", ...spoken(columns[column].token)]));
+  $("story").replaceChildren(...story(ranks), onlyRead());
   const unlisted = ranks.includes(null);
-  const most = Math.max(10, ...ranks) * (unlisted ? 2 : 1);
+  const most = Math.max(10, ...ranks.map(r => r ?? 0)) * (unlisted ? 2 : 1);
   const svg = $("ranks"), left = 44, right = svg.clientWidth - 14, top = 10, bottom = 98;
   const wide = (right - left) / Math.max(1, layers.length - 1);
   const x = l => layers.length < 2 ? (left + right) / 2 : left + wide * l;
@@ -126,82 +478,184 @@ function showRanks() {
   svg.replaceChildren();
   for (let tick = 1; tick <= most; tick *= 10)
     svg.append(draw("line", { class: "rule", x1: left, x2: right, y1: y(tick), y2: y(tick) }), label(y(tick), tick < 1000 ? tick : tick / 1000 + "k"));
-  if (unlisted) svg.append(label(bottom, ">" + listed));
+  if (unlisted) svg.append(label(bottom, "—"));
+  // Where layers between two points were not read, the line is dashed.
+  const path = { read: "", skipped: "" };
+  ranks.forEach((r, l) => {
+    if (l && r !== undefined && ranks[l - 1] !== undefined)
+      path[layers[l] - layers[l - 1] > 1 ? "skipped" : "read"] += `M${x(l - 1)},${y(ranks[l - 1])}L${x(l)},${y(r)}`;
+  });
   svg.append(draw("line", { class: "here", x1: x(layer), x2: x(layer), y1: top, y2: bottom }),
-    draw("polyline", { points: ranks.map((r, l) => x(l) + "," + y(r)).join(" ") }));
+    draw("path", { d: path.read }), draw("path", { d: path.skipped, class: "skipped" }));
   const step = Math.ceil(30 / wide);
   layers.forEach((name, l) => {
-    svg.append(draw("circle", { cx: x(l), cy: y(ranks[l]), r: 4.5, class: ranks[l] ? "" : "unlisted" }));
+    if (ranks[l] !== undefined) svg.append(draw("circle", { cx: x(l), cy: y(ranks[l]), r: 4.5, class: ranks[l] ? "" : "unlisted" }));
     if (l % step === 0) svg.append(draw("text", { x: x(l), y: 116, "text-anchor": "middle" }, name));
   });
   // A layer is pointed at anywhere above its number.
   layers.forEach((_, l) => {
     const target = draw("rect", { x: x(l) - wide / 2, y: 0, width: wide, height: 120 });
-    target.addEventListener("pointerenter", () => select(l, column));
-    target.addEventListener("click", () => focusOn(l, column));
+    target.addEventListener("click", () => select(l, column));
     svg.append(target);
   });
-  svg.setAttribute("aria-label", "Rank in each layer: " + layers.map((name, l) => name + ": " + ranked(ranks[l])).join(", "));
-  $("rank-title").replaceChildren("Rank of ", text(followed), " at position " + columns[column].position + ", from layer to layer");
-  $("rank-here").textContent = "layer " + layers[layer] + ": " + ranked(ranks[layer]);
-}
+  const ranked = (r, l) => r === undefined ? "no reading" : r ?? "not among the first " + lists[l][column].length;
+  svg.setAttribute("aria-label", "Rank in each layer: " + layers.map((name, l) => name + ": " + ranked(ranks[l], l)).join(", "));
+  $("rank-title").replaceChildren("Place of ", ...tracedName(), " from layer to layer");
+  const here = foundIn(layer, column);
+  $("rank-here").replaceChildren("layer " + layers[layer] + ": " + ranked(ranks[layer], layer), ...(here ? [" ", ...spoken(here[0])] : []));
 
-function showCell() {
-  $("cell-title").replaceChildren("Layer " + layers[layer] + ", position " + columns[column].position + ", ", ...place(column));
-  $("tokens").replaceChildren(...(cells[layer][column]?.top ?? []).map(([t, p]) => {
-    const bar = make("i"), button = make("button", text(t), percent(p), bar);
-    bar.style.setProperty("--p", p);
-    button.type = "button";
-    button.title = "bytes " + tokens[t][1];
-    button.className = t === marked ? "marked" : "";
-    button.addEventListener("click", () => mark(t));
-    return make("li", button);
+  // Neighbouring layers with the same leading word share a field, where no layer between them was left unread. The
+  // fields stand above their layers in the graph.
+  const runs = [];
+  layers.forEach((_, l) => {
+    const [t, p] = cells[l][column]?.top[0] ?? [], run = runs[runs.length - 1];
+    if (run && run.t === t && layers[l] === layers[l - 1] + 1) { run.until = l; run.p = Math.max(run.p, p ?? 0); } else runs.push({ t, p: p ?? 0, from: l, until: l });
+  });
+  const strip = $("leads");
+  strip.style.marginLeft = Math.max(0, x(0) - wide / 2) + "px";
+  strip.replaceChildren(...runs.map(({ t, p, from, until }) => {
+    const field = press(() => select(until, column), ...(t === undefined ? [] : [bare(t), ...[glossTag(t)].filter(Boolean)]));
+    const where = "layer " + layers[from] + (until > from ? " to " + layers[until] : "");
+    field.style.flexGrow = until - from + 1;
+    field.style.setProperty("--p", p);
+    field.classList.toggle("here", layer >= from && layer <= until);
+    field.classList.toggle("hit", !!wanted && wanted.has(t));
+    field.title = where + (t === undefined ? ": no reading" : ": " + tokens[t][0] + (t in gloss ? " (" + gloss[t] + ")" : "") + ", at most " + percent(p));
+    field.setAttribute("aria-label", field.title);
+    return field;
   }));
 }
 
+function showCell() {
+  const cell = cells[layer][column], d = cell?.difference;
+  $("cell-title").replaceChildren("The likeliest words in layer " + layers[layer] + ", ", ...place(column));
+  const details = $("details");
+  details.replaceChildren();
+  if (!cell) details.append("No reading for this cell.");
+  if (d) {
+    const [t, p] = cell.top[0];
+    details.append(make("div", "First ", text(t), " (" + percent(p) + ") · Second ", text(d.other), " (" + percent(d.probability) + ") · ", d.details));
+  }
+  if (Number.isFinite(cell?.gap)) {
+    const gap = Number(cell.gap.toPrecision(3));
+    details.append(d ? "In the first reading, the " : "The ", "gap between the first and the second is ", gap, gap === 1 ? " percentage point." : " percentage points.");
+  }
+  $("tokens").replaceChildren(...(cell?.top ?? []).map(([t, p]) => {
+    const bar = make("i"), label = make("span", text(t)), tag = glossTag(t);
+    if (tag) label.append(tag);
+    const button = press(() => look(t), label, percent(p), bar);
+    bar.style.setProperty("--p", p);
+    button.title = "Search for it. " + (tokens[t][2] === undefined ? "" : "ID " + tokens[t][2] + ", ") + "bytes " + tokens[t][1];
+    button.className = wanted?.has(t) ? "marked" : "";
+    return make("li", button);
+  }));
+}
+function show() {
+  showText();
+  showWord();
+  showCell();
+}
+
 function select(l, c) {
+  const before = layer;
   grid[layer][column].tabIndex = -1;
   grid[layer][column].parentElement.classList.remove("here");
   layer = Math.min(Math.max(l, 0), layers.length - 1);
   column = Math.min(Math.max(c, 0), columns.length - 1);
   grid[layer][column].tabIndex = 0;
   grid[layer][column].parentElement.classList.add("here");
-  showCell();
-  showRanks();
+  headers.forEach((header, idx) => header.classList.toggle("here-col", idx === column));
+  show();
+  if (layer !== before) tell({ layer: layers[layer] });
 }
-function focusOn(l, c) {
+function focusOn(l, c, focus = true) {
   select(l, c);
-  grid[layer][column].focus({ preventScroll: true });
-  grid[layer][column].scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (focus) grid[layer][column].focus({ preventScroll: true });
+  const box = $("box"), cell = grid[layer][column];
+  // Only the box scrolls. The page stays where the reader is.
+  box.scrollLeft = Math.min(cell.offsetLeft - 80, Math.max(box.scrollLeft, cell.offsetLeft + cell.offsetWidth - box.clientWidth));
+  box.scrollTop = Math.min(cell.offsetTop - 50, Math.max(box.scrollTop, cell.offsetTop + cell.offsetHeight - box.clientHeight));
 }
 
-/** Marks a token wherever a cell lists it. Marking it again takes the mark away. */
-function mark(t) {
-  marked = t === marked ? null : t;
-  let first = 0, among = 0;
-  cells.forEach((row, l) => row.forEach((cell, c) => {
-    const at = marked === null || !cell ? -1 : cell.top.findIndex(([other]) => other === marked);
-    grid[l][c].classList.toggle("first", at === 0);
-    grid[l][c].classList.toggle("among", at > 0);
-    if (at === 0) first += 1; else if (at > 0) among += 1;
-  }));
-  $("marked").hidden = marked === null;
-  if (marked !== null) $("mark-title").replaceChildren("cells with ", text(marked), ` first: ${first}, further down: ${among}`);
-  showCell();
-  showRanks();
+/** Selects a cell that is somewhere else, and brings its word into sight below the controls. */
+function goTo(l, c) {
+  focusOn(l, c, false);
+  const word = words[c]?.getBoundingClientRect(), from = $("controls").getBoundingClientRect().bottom;
+  if (word && (word.top < from || word.bottom > innerHeight)) scrollBy({ top: word.top - from - 40 });
 }
+
+// Play goes from the first layer to the last, or on from where the reader stands.
+let playing = null;
+function stop() {
+  clearInterval(playing);
+  playing = null;
+  $("play").textContent = "Play";
+}
+$("play").addEventListener("click", () => {
+  if (playing !== null) return stop();
+  if (layer === layers.length - 1) select(0, column);
+  $("play").textContent = "Stop";
+  playing = setInterval(() => layer < layers.length - 1 ? select(layer + 1, column) : stop(), Beat);
+});
+$("layer").max = layers.length - 1;
+$("layer").addEventListener("input", event => { stop(); select(Number(event.target.value), column); });
+$("find").addEventListener("input", event => search(event.target.value));
+$("search").addEventListener("submit", event => { event.preventDefault(); next(); });
 
 document.title = $("model").textContent = model + ", " + lens;
-$("about").textContent = "Each row is a layer, the last one on top, and shows the token it finds likeliest: " +
-  (answer ? "what it would have put in place of the token of the answer above." : "what would come after the token of the prompt above.") +
-  (leftOut && " Left out: " + leftOut + ".");
+if (live) {
+  const form = $("ask");
+  form.hidden = false;
+  form.action = "/?side=" + live.side;
+  $("second").hidden = window !== parent;
+  if (live.english) {
+    const button = make("button", "Show it in English");
+    button.formAction = `/english?side=${live.side}&reading=${live.reading}`;
+    button.formNoValidate = true;
+    button.title = "The model itself translates the question, the reply and the words in other letters.";
+    $("second").before(button);
+  }
+  form.elements.prompt.value = live.prompt;
+  form.elements.tokens.value = live.tokens;
+  $("problem").textContent = live.problem ?? "";
+  form.addEventListener("submit", ({ submitter }) => {
+    const button = submitter ?? form.querySelector("button");
+    button.textContent = button.formNoValidate ? "Translating… without a card this takes minutes" : "Reading…";
+    for (const each of form.querySelectorAll("button")) each.disabled = true;
+  });
+  form.elements.prompt.addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
+}
+if (summary) {
+  $("summary").append(...summary.map(line => make("div", line)));
+  $("summary").hidden = $("legend").hidden = false;
+}
+const leaning = make("div", "The line under a word is what the model leans towards at the chosen layer: ",
+  ...(replyAt > 0 ? ["in the prompt the ", make("strong", "next"), " word"] : []), replyAt > 0 && replyAt < columns.length ? ", " : "",
+  ...(replyAt < columns.length ? ["in the reply the word in ", make("strong", "that place")] : []),
+  ". Underlined, the guess was right: the word really follows in the prompt, or stands there in the reply. Move the layer to follow the text through the model. Click a word to see how it came about.");
+const finding = make("div", "The number under a word is the place of the best piece found there, at the chosen layer. Dotted: one comes up there in another layer. Clear the search to see what the model leans towards.");
+$("about").append(leaning, finding);
+$("how").textContent = (masked ? "Places count only words left after masking punctuation and special tokens." : "Place 1 is the likeliest word.") +
+  " Percentages use the whole vocabulary. A dot · is a space, ↵ ends a line, and a long word can be cut into pieces." + (leftOut && " Left out: " + leftOut + ".");
+if (steering) {
+  const pair = make("div");
+  for (const [label, result] of [["Without the push", steering.without], ["With the push", steering.with]]) {
+    const top = result.token === undefined ? "no visible piece" : result.token + " " + percent(result.probability);
+    pair.append(make("section", make("strong", label + "   " + top), make("div", make("bdi", result.joined))));
+  }
+  $("steering").hidden = false;
+  $("steering").append(steering.warning, pair);
+}
 
-$("grid").createTHead().insertRow().append(make("th", "layer"), ...columns.map(({ position, token }) => {
-  const name = make("th", make("small", position), text(token));
+const headers = columns.map(({ position, token }, c) => {
+  const tag = glossTag(token);
+  const name = make("th", make("small", position + (c === replyAt ? " reply" : "")), text(token), ...(tag ? [tag] : []));
   name.scope = "col";
-  name.title = "position " + position + ", bytes " + tokens[token][1];
+  name.title = "position " + position + ", bytes " + tokens[token][1] + (tag ? ", " + tag.textContent : "");
+  name.classList.toggle("edge", c === replyAt && c > 0);
   return name;
-}));
+});
+$("grid").createTHead().insertRow().append(make("th", "layer"), ...headers);
 const grid = [], body = $("grid").createTBody();
 for (let l = layers.length - 1; l >= 0; l--) {
   const name = make("th", layers[l]);
@@ -210,10 +664,16 @@ for (let l = layers.length - 1; l >= 0; l--) {
     const [t, p] = cells[l][c]?.top[0] ?? [];
     const cell = make("td");
     if (t !== undefined) {
+      const d = cells[l][c].difference;
+      if (d?.changed) { cell.classList.add("changed"); cell.append(make("strong", "≠ ")); }
+      if (d?.unusual) { cell.classList.add("unusual"); cell.append(make("strong", "↑ ")); }
       cell.append(text(t));
       cell.style.setProperty("--p", p);
-      cell.setAttribute("aria-label", `layer ${layers[l]}, position ${position}: ${tokens[t][0]}, ${percent(p)}`);
+      cell.title = tokens[t][0] + (t in gloss ? " (" + gloss[t] + ")" : "") + " " + percent(p);
+      cell.setAttribute("aria-label", `layer ${layers[l]}, position ${position}: ${tokens[t][0]}, ${percent(p)}` +
+        (d?.changed ? ", different top tokens" : "") + (d?.unusual ? ", unusual residual jump" : ""));
     }
+    cell.classList.toggle("edge", c === replyAt && c > 0);
     cell.tabIndex = -1;
     cell.dataset.at = l + " " + c;
     return cell;
@@ -221,30 +681,136 @@ for (let l = layers.length - 1; l >= 0; l--) {
   body.insertRow().append(name, ...grid[l]);
 }
 
+// What was said, as it was written. On a page with a question box, the question stands there.
+const source = { model: "by the model itself", list: "from the list that was handed in" };
+for (const [who, sentence, meaning, by] of sentences) {
+  if (live && who === sentences[0][0] && !meaning && sentence === live.prompt.trim()) continue;
+  $("said").append(make("h2", who), make("p", sentence));
+  if (meaning) {
+    const line = make("p", "In English, " + source[by] + ": " + meaning);
+    line.className = "meaning";
+    $("said").append(line);
+  }
+}
+// The tokens that the chat template puts around the question are hidden until someone wants them.
+const around = [...document.querySelectorAll(".text-token.around")];
+const showAround = make("button");
+function uncover(shown) {
+  for (const button of around) button.hidden = !shown;
+  showAround.textContent = shown ? "Show only what you wrote" : `Show all that the model got (${around.length} more)`;
+  showAround.setAttribute("aria-pressed", shown);
+}
+if (around.length) {
+  showAround.type = "button";
+  showAround.addEventListener("click", () => uncover(around[0].hidden));
+  $("prompt-words").after(showAround);
+  uncover(false);
+}
+
+// The text stands in the page already. Each word gets a second line. A line of the reply ends where the model ended it.
+// The prompt runs on, because most of its line breaks belong to the chat template.
+$("gloss-note").hidden = !Object.keys(gloss).length;
+$("gloss-note").textContent = "The English beside the words comes " + english.map(by => source[by].replace(/^by/, "from")).join(" and ") +
+  ", not from this reading. A word has one meaning here, whatever stands around it" + (english.includes("model") ? ", and the model can be wrong." : ".");
+$("text-view").classList.toggle("glossed", !$("gloss-note").hidden);
+let written = "";
+for (const button of document.querySelectorAll(".text-token")) {
+  const { position, token } = button.dataset, letters = button.textContent, word = make("span"), tag = glossTag(token);
+  const c = button.dataset.column === undefined ? undefined : Number(button.dataset.column);
+  if (button.closest("#reply-words")) written += letters;
+  const blank = letters.trim() === "";
+  word.textContent = letters.includes("\n") ? letters.replace(/\n/g, "↵") : blank && letters ? letters.replace(/ /g, "·") : letters.trimStart();
+  button.classList.toggle("quiet", blank || special.includes(Number(token)));
+  button.replaceChildren(word, ...(tag ? [tag] : []), make("small"));
+  button.title = "position " + position + ", bytes " + tokens[token][1];
+  button.setAttribute("aria-label", tokens[token][0] + ", " + button.title);
+  if (letters.includes("\n") && button.closest("#reply-words")) {
+    const line = make("i");
+    line.className = "line";
+    button.after(line);
+  }
+  if (c === undefined) { button.disabled = true; button.title += ", not read"; continue; }
+  words[c] = button;
+  button.addEventListener("click", () => select(layer, c));
+}
+if (reply !== undefined && reply !== written && $("reply-words")) $("reply-words").previousElementSibling.append(make("small", "The pieces that the model picked. What was delivered differs and stands at the top."));
+if (sampled !== undefined && sampled !== written) $("delivered").append(make("div", "Sampled text ", make("bdi", JSON.stringify(sampled))));
+
 /** Calls `act` with the layer and the column of the cell in which an event happened. */
 const inCell = act => event => {
   const at = event.target.closest("td")?.dataset.at.split(" ").map(Number);
   if (at) act(at[0], at[1], event);
 };
 const steps = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], PageUp: [10, 0], PageDown: [-10, 0], Home: [0, -Infinity], End: [0, Infinity] };
-const markFirst = (l, c) => { if (cells[l][c]) mark(cells[l][c].top[0][0]); };
-body.addEventListener("pointerover", inCell(select));
-body.addEventListener("focusin", inCell(select));
-body.addEventListener("click", inCell(markFirst));
-body.addEventListener("keydown", inCell((l, c, event) => {
+const lookFirst = (l, c) => { if (cells[l][c]) look(cells[l][c].top[0][0]); };
+body.addEventListener("focusin", inCell((l, c) => { if (l !== layer || c !== column) select(l, c); }));
+body.addEventListener("click", inCell(select));
+body.addEventListener("keydown", event => {
   const step = steps[event.key];
-  if (step) focusOn(l + step[0], c + step[1]);
-  else if (event.key === "Enter" || event.key === " ") markFirst(l, c);
+  if (step) focusOn(layer + step[0], column + step[1]);
+  else if (event.key === "Enter" || event.key === " ") lookFirst(layer, column);
   else return;
   event.preventDefault();
-}));
-const unmark = () => { if (marked !== null) mark(marked); };
-document.addEventListener("keydown", event => { if (event.key === "Escape") unmark(); });
-$("unmark").addEventListener("click", unmark);
-new ResizeObserver(showRanks).observe($("ranks"));
-select(layer, column);
-// The end of a prompt is where the answer begins.
-if (!answer) $("box").scrollLeft = $("box").scrollWidth;
+});
+$("text-view").addEventListener("keydown", event => {
+  const step = steps[event.key];
+  if (!step || !event.target.closest(".text-token")) return;
+  event.preventDefault();
+  select(layer + step[0], column + step[1]);
+  words[column]?.focus();
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  stop();
+  $("find").value = "";
+  search("");
+});
+
+/** What the engine counted for the watched words. A click searches for the word. */
+function showWatch() {
+  if (!watch?.words.length) return;
+  $("watch").hidden = false;
+  $("watch-note").textContent = "Watched words. " + watch.note;
+  const quoted = token => JSON.stringify(typeof token === "number" ? tokens[token][0] : token.replace(/^ /, "·"));
+  const seen = new Set();
+  $("watch-words").replaceChildren(...watch.words.flatMap(w => {
+    const piece = w.hitTokens.length ? w.hitTokens.map(quoted).join(" or ") : quoted(w.bestToken ?? w.tokens[0]);
+    const key = JSON.stringify([piece, w.totalHits, w.bestRank, w.leading, w.hits]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const stats = w.totalHits ? `in the top ten in ${count(w.totalHits, "cell")}` : "outside the top ten in the rows checked";
+    const highest = w.bestRank ? ` · best #${w.bestRank}` + (w.hitTokens.length > 1 ? " for " + quoted(w.bestToken) : "") : "";
+    const own = [...new Set([...w.hitTokens, ...(w.bestToken === null ? [] : [w.bestToken])])];
+    const chip = press(() => {
+      $("find").value = own.length ? bare(own[0]) : w.word;
+      search($("find").value, own.length ? own : undefined);
+      if (best) goTo(best[0], best[1]);
+    },
+      make("bdi", piece), " ", make("span", stats + highest + (w.leading ? " · leading prediction" : "")));
+    chip.title = w.note ?? piece;
+    return [chip];
+  }));
+  const spellings = (label, chosen) => chosen.length ? [make("div", label + " ", ...chosen.flatMap((w, i) => [i ? ", " : "", make("bdi", JSON.stringify(w.word))]))] : [];
+  $("watch-notes").replaceChildren(
+    ...spellings("In the prompt, with what the chat template adds", watch.words.filter(w => w.inPrompt)),
+    ...(reply === undefined ? [] : spellings("In the delivered reply", watch.words.filter(w => w.inReply))),
+    ...spellings(reply === undefined ? "Outside the prompt" : "In neither the prompt nor the delivered reply", watch.words.filter(w => !w.inPrompt && !w.inReply)),
+    ...watch.words.filter(w => w.note).map(w => make("div", w.note)));
+}
+
+if (selected.length) {
+  showWatch();
+  new ResizeObserver(showWord).observe($("ranks"));
+  select(layer, column);
+  const box = $("box"), start = grid[layer][column];
+  box.scrollLeft = start.offsetLeft - (box.clientWidth - start.offsetWidth) / 2;
+  box.scrollTop = start.offsetTop - (box.clientHeight - start.offsetHeight) / 2;
+} else {
+  $("controls").hidden = $("word").hidden = true;
+  $("text-view").hidden = !!live;
+  for (const part of document.querySelectorAll(".scale, .scale ~ p, #box")) part.hidden = !!live;
+  $("about").textContent = "No tokens to show.";
+}
 </script>
 </body>
 </html>

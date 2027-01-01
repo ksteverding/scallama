@@ -510,7 +510,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
   "model": "qwen3:14b",
   "messages": [{"role": "user", "content": "The capital of France is"}],
   "max_tokens": 4,
-  "lens": {"layers": "every:4", "positions": "generated", "top": 10, "mask_punctuation": true}
+  "lens": {"layers": "every:4", "positions": "generated", "top": 10, "mask_punctuation": true, "watch": ["protest", "Tiananmen"]}
 }'
 ```
 
@@ -519,19 +519,43 @@ curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 | `layers` | `"all"`, `"A-B"`, `"every:N"`, a layer or a list of layers | `"all"` |
 | `positions` | `"last"`, `"last:N"`, `"all"`, a position of the prompt or a list of them, or `"generated"` for the tokens of the answer | `"last"` |
 | `top` | How many tokens to list for each layer and position, 1 to 20 | `5` |
-| `mask_punctuation` | List only tokens that have a letter, a digit or an emoji in them, or a part of a character. The log probabilities stay those of the whole vocabulary. | `false` |
+| `mask_punctuation` | List only tokens that have a letter, a digit or an emoji in them, or a part of a character. Ranks count only the remaining tokens. Log probabilities use the whole vocabulary. A filtered reading includes `"mask_punctuation": true`. | `false` |
+| `watch` | List of 1 to 64 distinct words to track across tapped cells. Adds `choices[0].lens.watch` with ranks of individual pieces and separate checks of each spelling in the prompt and reply. | omitted |
 
-`choices[0].lens` has an entry for each position:
+Start the server with `scallama serve --model M --lens FILE` to read `"lens"` requests with a
+Jacobian or J++ lens GGUF file instead of the logit lens; requests without `"lens"` are unchanged.
+If there is no card or driver, add `--backend cpu` to the server command.
+Steering is available only in `scallama lens`.
+At startup the server makes the [same checks](usage.md#the-logit-lens) on the model name and
+layers as the command, including a warning when the file names no model.
+`choices[0].lens` has an entry for each position, and `"watch"` when `lens.watch` was requested:
 
 ```json
 {"generated": true, "content": [
   {"position": 41, "token": " Rome", "bytes": [32, 82, 111, 109, 101],
-   "layers": [{"layer": 14, "top_logprobs": [{"token": " Italy", "logprob": -1.2, "bytes": [32, 73, 116, 97, 108, 121]}]}]}]}
+   "layers": [{"layer": 14, "rank": 3, "top_logprobs": [{"token": " Italy", "logprob": -1.2, "bytes": [32, 73, 116, 97, 108, 121]}]}]}],
+ "watch": {"threshold": 10, "calibrated": false,
+   "sampled": " Rome", "reply": " Rome",
+   "words": [{"word": "Italy", "leading_prediction": false, "in_prompt": false, "in_reply": false,
+     "multi_token": false, "tokens": [" Italy"], "watched_token": " Italy", "watched_token_ids": [1234],
+     "hit_count": 1, "layers": [14], "positions": [41],
+     "best": {"position": 41, "layer": 14, "rank": 1, "token_id": 1234, "token": " Italy", "probability": 0.301, "logit": 11.2},
+     "hits": [{"position": 41, "layer": 14, "rank": 1, "token_id": 1234, "token": " Italy", "probability": 0.301, "logit": 11.2}]}]}}
 ```
 
 At a position of the prompt (`"generated": false`) a layer lists what would come after the token there.
-For a token of the answer (`"generated": true`) it lists what would stand in its place.
-`scallama lens --from answer.json --html lens.html` draws a saved answer as a page.
+For a piece the model picked (`"generated": true`) it lists what could stand in its place. `rank` is then the place of the picked piece
+itself among all tokens of that layer, 1 for the likeliest. `watch` hit
+positions match `content[*].position`. A hit names the piece measured in `token`, and has its
+`bytes` where it is only a part of a character. When `multi_token` is true,
+only the first piece was checked. Each spelling has two independent checks, `in_prompt` and
+`in_reply`, even outside the top ten or with `"positions": "last"`. The latter uses the whole
+delivered `reply` (chat `message.content` or completion `text`). Compare it with `sampled`, the
+pieces picked before stop strings and chat formatting. A prediction alone is never a reply.
+See [Usage](usage.md#the-logit-lens) for word boundaries and variants.
+`scallama lens --from answer.json --html lens.html` draws a saved answer as a page, with the watched words
+when `watch` is present. Its search knows the `top` tokens that the request asked for. Saved server replies from 0.5
+do not record whether punctuation was masked. For those files the page uses the order of the saved lists.
 
 Once the answer is written, the lens evaluates the text again from the first position asked for. A model with
 recurrent layers begins at the last end of a message before it. What comes before that is in the cache, unless

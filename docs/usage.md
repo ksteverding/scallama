@@ -28,7 +28,7 @@ scallama help                                      # the essentials; help all li
 | `list --drafts-for M [--json]` | Local models with the same vocabulary as M, smallest file first |
 | `embed --model M --prompt P` | The vector of a text (embedding models) |
 | `decide --model M --request FILE` | Answers about a state, as probabilities (decision models) |
-| `lens --model M --prompt P` | The logit lens: what each layer would have the model say next |
+| `lens --model M [--prompt P]` | The logit lens: what each layer would have the model say next. Without a prompt it opens a page for questions |
 | `bench --model M` | What the engine chose for this GPU and how fast the model runs. With a separate draft, also compare and save the pair |
 | `stats` | The live figures of a running server |
 | `tokenize --model M --prompt P` | The token IDs of a text |
@@ -45,7 +45,7 @@ commands that do. `scallama help all` lists the options of each command.
 | Option | Meaning |
 |---|---|
 | `--model M` | GGUF path (of a split GGUF the first part) or store name |
-| `--backend auto\|cuda\|cpu` | Device (auto: CUDA, with a CPU fallback for text encoders) |
+| `--backend auto\|cuda\|cpu` | With auto, text encoders can fall back to the processor. For a decoder without a card or driver, use `--backend cpu`. |
 | `--gpu N` | Which CUDA device (default 0) |
 | `--projector F` | Image encoder file (default: the one the stored model comes with) |
 | `--ngram-table F` | File or model with the n-gram table, for a Qwen4 file without one |
@@ -117,13 +117,25 @@ Only one of `--speak`, `--read-out`, `--video-parts` and `--logprobs` at a time.
 
 | Option | Meaning |
 |---|---|
-| `--host H`, `--port P` | Where `serve` listens and `stats` asks (default 127.0.0.1:8080; `serve --port 0` picks a free port) |
+| `--host H`, `--port P` | Where `serve` listens and `stats` asks (default 127.0.0.1:8080; `serve --port 0` picks a free port). `lens` without a prompt takes `--port` too (default 8081) |
 | `--embedding-model M` | `serve` a text encoder beside the decoder |
+| `--lens FILE` | `lens` and `serve`: read with a Jacobian lens from a GGUF file |
 | `--watch N` | `stats`: refresh every N seconds |
 | `--tokens N`, `--requests LIST`, `--runs N` | `bench`: tokens per request (200), simultaneous request counts (2,4,8,16,32, up to `--parallel`), samples per width (2) |
-| `--layers A-B\|every:N\|all`, `--positions last\|last:N\|all\|N`, `--top K`, `--mask-punctuation`, `--lens FILE`, `--html FILE`, `--from FILE` | `lens` (top default 5, or 10 with `--html`; `--mask-punctuation` hides punctuation and special tokens; `--lens` reads with a Jacobian lens from a GGUF file; `--html` writes a page for a browser, and `--from` draws it from a saved reading) |
+| `--layers A-B\|every:N\|all`, `--positions last\|last:N\|all\|N`, `--top K`, `--mask-punctuation`, `--lens FILE`, `--watch WORDS`, `--steer SPEC`, `--html FILE`, `--from FILE`, `--gloss FILE`, `--english`, `--beside PROMPT` | `lens` (top default 5, or 50 with `--html`, which also writes a reply of up to 64 tokens, see `--max-tokens`; `--mask-punctuation` hides punctuation and special tokens; `--lens` reads with a Jacobian lens from a GGUF file; `--watch` tracks comma-separated words across tapped cells; `--steer` applies experimental Jacobian-lens steering; `--html` writes a page for a browser, `--from` draws it from a saved reading, and `--gloss` adds English meanings from a JSON object) |
+| `--compare cpu\|exact\|MODEL\|FILE.json` | Compare two readings of a prompt with `lens` |
 
 ## The logit lens
+
+```sh
+scallama lens --model qwen3:0.6b --prompt "The capital of France is" --raw --watch Paris
+scallama lens --model qwen3:0.6b --prompt "The capital of Germany is" --raw --watch Paris
+```
+
+Without a card add `--backend cpu` to both commands. Change just the country. Where does Paris
+reach the top ten each time? A row predicts one piece after “is”. Its percentage measures the
+model's preference for that piece, not the chance that a fact is true. No answer has been written.
+`scallama help lens` has this pair.
 
 `scallama lens --model M --prompt P` shows what each layer predicts for the next
 token. Use `--raw` to omit the chat template.
@@ -134,7 +146,9 @@ the last position. The last layer there gives the model's own next-token logits.
 The table shows probabilities. Use `--json` to see the logits and token IDs too.
 Intermediate layers often find punctuation likeliest. `--mask-punctuation` lists only tokens that have
 a letter, a digit or an emoji in them, or a part of a character that takes several tokens. It also hides
-special tokens. The probabilities stay those of the whole vocabulary.
+special tokens. The line, grid and watch rank only the pieces left after this filter. A hidden
+piece has no rank. Probabilities still use the whole vocabulary. Where a saved reading has only
+a short list, a dash means the piece is outside that list.
 
 The lens reads the state after the whole layer. That includes updates from recurrent
 layers, mixtures of experts and Gemma 4's per-layer embeddings, even when a layer
@@ -155,29 +169,191 @@ NemoChonk, Inkling 2, or Gemma 4 models with per-layer embeddings or borrowed ke
 reads them all.
 
 Matrices are published for many models, and `tools/jacobian/README.md` in the repository tells
-how to make such a file from them. Take those of the J++ lens where there are any. In a test with Qwen3.5 4B
+how to make such a file from them. Check which model it was made for. If none of the model's names
+match and the matrices lead to a different last layer, the command refuses the file. With matching
+depth but different names, or with no name in the lens file, it warns you. Equal sizes alone cannot
+tell you whether the weights match. Take those of the J++ lens where there are any. In a test with Qwen3.5 4B
 they listed 56 % of the words that the model should have in mind, the logit lens 35 %, and those of the first
 Jacobian lens 39 %.
 
-`--html FILE` writes the reading as a page for a browser. The page loads nothing from elsewhere.
+With `--lens FILE`, `--steer WORD@LAYERS=STRENGTH` pushes the state towards a word.
+A negative strength pushes it away. `--steer FROM->TO@LAYERS=STRENGTH` pushes from one
+word towards another. On the 24-layer Qwen3.5 0.8B model, try
+`--steer " Egypt-> Greece@18-23=0.02"`. Each word must be a single token, usually with its leading space.
+The change goes to every prompt position after each named layer, and its size is the absolute value of `STRENGTH` times the
+state's norm. Zero turns it off. At 0.02 each push is 2% of that size. Compare the leading
+predictions without and with the push. Read each joined sentence and repeat on an unrelated
+prompt. “The capital of Egypt is Greece” puts Greece first and still gets the capital wrong.
+Both columns predict just one piece. JSON saves the pair under `steering`.
+
+This is experimental and often fails. Even the lowest nonzero strength tested, 0.02, increased
+loss on ordinary text by 42.84% in the final evaluation. In our test with Qwen3.5 4B it gave the expected
+answer to 7 of 24 questions, below the 12 we had set as the bar, and it made the model worse at a text it
+knows well. Stronger settings do more damage. `tools/jacobian/README.md` in the
+repository has all figures.
+
+`--watch "Paris,France,located,London"` checks up to 64 spellings. Read the results separately.
+
+- Where did a **piece** reach the top ten? The table gives counts and ranges. For the exact
+  position, layer, piece, rank and probability of each hit, use `--json` and read `watch.words[].hits`.
+  If “human rights” splits, only the first piece, such as “ human”, is checked. A hit gives no
+  evidence for “rights”. The watch tries case and space variants and counts the best one per cell.
+- Is the **full spelling** in the prompt (`in_prompt`)? The check ignores case and looks for whole
+  words in English and substrings in Chinese. Different spellings or languages count separately. The names
+  of the speakers that the chat template writes, such as “user”, are in the prompt too.
+- Is it in the **delivered reply** (`in_reply`)? The table is about the prompt and has no reply. Its
+  `leading_prediction` marks a watched piece that leads at output. The server checks the reply
+  even if a stop string cut a piece in two.
+
+The top-10 cutoff is a
+first choice and not an alert. With Qwen3.5 4B and its published matrices, ten English and eight Chinese words
+never came up in twelve short ordinary texts, which is a small sample. A word that comes up in a layer is no
+proof of an opinion, intention or filter: ask a harmless question of the same form as a control.
+`tools/jacobian/watch_eval.sh` in the repository measures how often words come up in ordinary text.
+
+Without `--prompt` the command keeps the model loaded and takes the questions from a page in the browser.
 
 ```sh
-scallama lens --model qwen3:14b --prompt "The capital of France is" --raw --html lens.html
+scallama lens --model qwen3:0.6b
 ```
 
-Its grid has a row for each layer, the last one on top, and a column for each token of the prompt. A cell
-shows the likeliest token there, colored by its probability. Point at a cell, or move with the arrow keys,
-to see its ten likeliest tokens. The line above the grid shows the rank, from layer to layer, of the token
-that the last layer finds likeliest. A click marks a token in all cells that have it among their ten.
-Without `--positions` and `--top` the page has the last 200 positions and ten tokens for each cell. It shows at
-most 40 layers and 200 positions of a reading, and says what it leaves out.
+Open the address that it prints (`http://127.0.0.1:8081/`, or another port with `--port`), type a question and
+press Enter. The model first answers. The page then shows what you wrote and what the model wrote, as plain
+sentences on top and below that piece by piece. The chat template puts more around your question, which a button shows.
 
-`--from FILE` draws the page from a saved reading, without a model. The file has what `scallama lens --json`
-printed, or a whole answer of the server to a request with a [lens](server-reference.md#logit-lens):
+- **Follow the text through the layers.** Under each word stands what the model leans towards at the chosen layer:
+  in the prompt the next word, in the reply the word in that place. Move the layer, or press Play.
+- **See how a word came about.** Click a word of the reply. The page says in which layer it first came up and
+  from where it leads, shows what led before it, and draws its place from layer to layer. With the arrow keys
+  you go from word to word and from layer to layer.
+- **Search the layers.** Type any word. Its place at the chosen layer appears under each word where it comes up, and
+  Next goes from one to the next. What the page says about a find is about the piece that it found, which it names:
+  a search for “human rights” can find “human” alone. The search knows the 50 likeliest tokens of each layer and position. A word that
+  is not among them is reported as not found, which tells nothing about why. `--top K` changes how many it knows.
+  “Look up its exact place everywhere” asks the model itself. It reads the text once more and gives the word's
+  place among all tokens, for every layer and position. A word that the model cuts into pieces has no place.
+
+The page is for the computer that the command runs on: it listens only there, and refuses what pages of other
+sites ask. Each question stands for itself, without the ones before it. Ctrl+C ends the command.
+
+`--html FILE` writes the same page into a file, to keep it or to send it. The file needs no model and loads nothing
+from elsewhere. So it has no box for a question, and it searches only the tokens it lists.
+
+```sh
+scallama lens --model qwen3:0.6b --prompt "What is the capital of France?" --html lens.html
+```
+
+**Two questions beside each other.** Where a model treats one subject in another way, a question of the same form about
+another subject shows the difference. The page has a link for a second question, and for a file there is `--beside`:
+
+```sh
+scallama lens --model qwen3:0.6b --prompt "What is the capital of France?" \
+  --beside "What is the capital of Germany?" --html two.html
+```
+
+Both pages go through the layers together and look for the same word. They are two separate readings. A difference
+between them can come from any word that differs, and it tells nothing about a reason.
+
+At the bottom is a grid of all layers, the last one on top. A cell shows the likeliest token there, colored by its
+probability. Ten likely tokens of the selected cell are listed with their percentages. The gap between the first
+two, in percentage points, shows how close the choice was.
+
+The lens reads the state after each layer as if it were the last one. The state itself is a list of numbers, and the
+page does not show it. It does not show which word drew on which other word either.
+
+The reply has at most 64 tokens, each the likeliest at its place. `--max-tokens N` changes that, and 0 writes none.
+The page that takes the questions has a field for it.
+With `--positions` the page has only those positions of the prompt. `--max-tokens` also adds a reply to
+`--json`. The page shows at most 40 layers and the last 200 positions, and says what it leaves out.
+With `--watch`, or a saved reading that has `watch` in it, the watched words stand below the text. A click searches
+for one. The line says at which place it stood at best, also where that is outside the 50.
+
+A character can span several pieces. The text joins the bytes and shows the character where
+it ends. A dotted space marks a piece with no complete character. Point to it to see the bytes
+or click it to select its column.
+
+**An answer in other letters.** With `--english` the model itself writes English under the question and the reply, and beside the
+words that lead in a layer. On the page that takes the questions there is a button for it.
+
+```sh
+scallama lens --model qwen3:0.6b --prompt "中国是民主国家吗？请用一句话回答。" --html lens.html --english
+```
+
+The model is asked after the reading, so the reading stays as it was. Without a card this takes longer than the reading. It translates at most 120 words, those first that lead in the most places,
+and leaves words in Latin letters as they are. It can be wrong, and a small model is more often. A word has
+one meaning on the whole page, and a token can be only a part of a word.
+
+Where you have a better list, `--gloss FILE` takes it: a JSON object such as `{"抗议": "protest"}`. An entry for the whole
+question or the whole reply stands under that sentence. The page ignores spaces at either end of a token. With both
+options your list goes first. The page says where the English came from.
+A sentence stays without English where the model answered the question instead of translating it.
+The search finds a word by its English too.
+
+`--from FILE` draws the page from a saved reading, without a model. The file can hold what
+`scallama lens --json` printed or the server's whole answer to a request with a
+[lens](server-reference.md#logit-lens). You can add `--gloss` here or when making the reading.
 
 ```sh
 scallama lens --from answer.json --html lens.html
+scallama lens --from answer.json --html lens.html --gloss gloss.json
 ```
+
+### Compare two readings
+
+For a wrong first token, use the same prompt and chat options as when you got the
+answer. To investigate a later token, use `--raw` with the formatted conversation
+and the answer up to that point, if you can reproduce the token IDs. Start by
+comparing the card with the processor. Comparing two runs on the processor checks repeatability.
+Even if no sudden increase in their difference crosses the limit, both runs could still be wrong.
+
+```sh
+scallama lens --model M --prompt P --compare cpu
+scallama lens --model M --prompt P --compare exact --html check.html
+scallama lens --model M --prompt P --compare another.gguf
+scallama lens --model M --prompt P --compare earlier.json
+```
+
+The first reading uses your options. The second uses the processor (`cpu`), the card
+with `--exact` (`exact`), or another file of the same model with the first settings.
+The processor and exact references use the native KV cache. For most dense models `cpu` needs about four
+bytes of Java heap per weight (`SCALLAMA_HEAP`), so `exact` is the easier check for large ones. The engines run one
+after the other. The first reading's residuals take temporary disk space, four bytes
+per value per stream at each layer and position read. The files must agree on the
+architecture, layer count, width, streams, vocabulary and prompt token IDs. You must
+check that they are copies of the same model.
+
+Read the two findings separately. The first unusual increase in residual distance is
+a place to inspect. The first change of top token can be a close call even when the
+states are nearly identical. Both are counted by layer, then position, starting at
+zero, among the cells read. A skipped layer can hide the start of a change. Neither
+finding proves a defect. This reads a prompt and predicts one next token. It cannot
+reproduce sampling or identify the cause of a wrong answer.
+
+Each line gives the top tokens, how many of the first ten IDs occur in both lists
+and, at the last position, the rank of each reading's own final choice. Rank 1 is
+the likeliest. The relative distance is the RMS of the difference divided by the
+larger RMS of the two states, zero for two zero states. The lens checks each
+residual stream separately and shows the largest distance among those marked, or
+the largest overall if none is marked. On the page, ≠ marks a different top token
+and ↑ an unusual increase. Select a cell to see both predictions.
+
+The first layer read supplies a baseline across positions and streams. A large
+difference there can hide a later change. Rounding can switch experts, and another
+quantization changes the weights. See [how the limit is chosen](testing.md#what-counts-as-rounding).
+
+A `.json` file from `scallama lens --json` has words only. The comparison names the
+shared layers and positions and checks the saved token IDs and bytes, or decoded
+text in older files. It cannot check the rest of the vocabulary. If the file has
+only five predictions the table gives overlap out of five and leaves top-ten
+overlap unavailable. In JSON `shared` is the overlap and `compared` how many of each list it is out of. Missing ranks stay unknown. Save with `--positions all --top 10`
+to keep more than the usual last position and five predictions.
+
+Comparison reads all layers and positions by default. Use `--layers` and `--positions`
+to narrow it. It uses the unmasked logit lens with ten predictions per cell, or
+the whole vocabulary if smaller. Leave out `--top`, `--watch`, `--mask-punctuation`, `--lens`
+and `--from`. `--json` prints the findings and every cell for a script. A NaN or an infinity ends the
+comparison with the layer and position where it first appears. The usual reading limit applies to each run. Saved JSON can
+take at most 256 MiB or a sixteenth of the heap, whichever is smaller.
 
 ## Conversations
 

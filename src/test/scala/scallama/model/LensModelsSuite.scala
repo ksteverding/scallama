@@ -427,7 +427,10 @@ class LensModelsSuite extends CardSuite:
         assertEquals(whole.cells.last.outputRank, Some(1))
         val hidden = read(Some(_ != whole.output.head.id))
         assertEquals(hidden.output.head, whole.output(1))
-        assertEquals(hidden.cells.last.outputRank, Some(2))
+        // Counted among the tokens that are listed, so the rank is the place in the list.
+        for cell <- hidden.cells; place = cell.top.indexWhere(_.id == hidden.output.head.id) if place >= 0 do
+          assertEquals(cell.outputRank, Some(place + 1))
+        assertEquals(hidden.cells.last.outputRank, Some(1))
       }
     }
   }
@@ -459,7 +462,7 @@ class LensModelsSuite extends CardSuite:
         assertEquals(whole.cells.last.outputRank, Some(1))
         val hidden = read(Some(_ != whole.output.head.id))
         assertEquals(hidden.output.head.id, 1)
-        assertEquals(hidden.cells.last.outputRank, Some(2))
+        assertEquals(hidden.cells.last.outputRank, Some(1))
       }
     }
   }

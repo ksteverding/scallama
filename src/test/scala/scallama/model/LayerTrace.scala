@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.file.{Files, Path, StandardOpenOption}
 import scala.annotation.tailrec
 import scala.util.Using
-import scallama.{loop, sumOf}
+import scallama.loop
 
 /** One vector at a time, in execution order. See docs/testing.md for the interchange format. */
 object LayerTrace:
@@ -14,7 +14,7 @@ object LayerTrace:
     override def toString: String = s"position $position token $token layer $layer visit $visit $block $state stream $stream"
 
   final case class Record(at: Point, values: Array[Float])
-  final case class Limits(absolute: Double = 1e-5, relative: Double = 1e-3):
+  final case class Limits(absolute: Double = LensResiduals.Absolute, relative: Double = LensResiduals.Relative):
     require(Seq(absolute, relative).forall(x => x.isFinite && x >= 0), "limits must be finite and nonnegative")
     def bound(scale: Double): Double = absolute + relative * scale
 
@@ -76,7 +76,6 @@ object LayerTrace:
   private def difference(at: Point, a: Array[Float], b: Array[Float], limits: Limits): Option[String] =
     def error(i: Int) = Math.abs(a(i).toDouble - b(i))
     def scale(i: Int) = Math.max(Math.abs(a(i).toDouble), Math.abs(b(i).toDouble))
-    def rms(term: Int => Double) = Math.sqrt(sumOf(a.length) { i => val x = term(i); x * x } / a.length)
     a.indices.find(i => !a(i).isFinite || !b(i).isFinite) match
       case Some(i) => Some(s"$at nonfinite at index $i (${a(i)} vs ${b(i)})")
       case None =>
@@ -90,8 +89,8 @@ object LayerTrace:
         val peak = error(worst)
         val bound = limits.bound(largest)
         val average = Option.when(at.state == "residual" || at.state == "logits") {
-          val threshold = limits.bound(rms(i => a(i)).max(rms(i => b(i))))
-          (rms(error), threshold)
+          val distance = Residual.distance(a, b)
+          (distance.rms, limits.bound(distance.scale))
         }
         Option.when(peak > bound || average.exists((distance, limit) => distance > limit)) {
           val extra = average.fold("")((distance, limit) => f", RMS $distance%.6g (limit $limit%.6g)")

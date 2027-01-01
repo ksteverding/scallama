@@ -268,3 +268,204 @@ Each source layer's matrix is loaded and freed one layer at a time on the active
 backend (CPU or CUDA, using the existing matrix products), keeping extra memory
 bounded to a single `d × d` matrix. The final target layer uses the identity map
 and matches the model's own distribution.
+
+## Steering experiment on Qwen3.5-4B
+
+### Pre-registered plan (fixed before the first reading)
+
+- **Model**: `qwen3.5:4b` from the local Ollama store (Qwen3.5-4B Q4_K_M, 32 layers `0..31`, width `2560`, tied `token_embd.weight` in Q6_K, `output_norm.weight` in F32), run on the processor with mapped float32 products (at most 8 threads and 8 GB).
+- **Lens**: [Qwen3.5-4B J++ lens](https://huggingface.co/neuronpedia/jacobian-lens/resolve/d1ea7bb7513efd4bb8469acc2466e2a35c9d9b33/qwen3.5-4b/jpp/Salesforce-wikitext/Qwen3.5-4B_jpp_lens.pt) from Neuronpedia's collection (revision `d1ea7bb7513efd4bb8469acc2466e2a35c9d9b33`, Apache-2.0, SHA-256 `cf0168a259a095e188b7ba17cdafceb8c92c04893a1469922a6d2a9093c1d7d7`; upstream fit by bubskee at `bubskee/qwen3.5-4b-r-jpp-lenses@c1b9747f3861977df31482adc142eb3b38811546`, 64 WikiText prompts, cast to FP16), converted with `convert.py` to `target/jpp-4b.gguf` (layers `0..30` leading to `31`).
+- **Direction and update**: For token $x$ (single-token `" " + word`), output matrix row $w_x$ and final RMSNorm gain $g$, the lens direction at layer $\ell$ is $v_x^{(\ell)} = J_\ell^\top (w_x \odot g)$ with unit vector $\hat{v}_x^{(\ell)} = v_x^{(\ell)} / \|v_x^{(\ell)}\|_2$ ([Gurnee et al., 2026, §2.5](https://arxiv.org/html/2607.15495v1)). Exchanges (`FROM->TO`) use $\hat{d}^{(\ell)} = \mathrm{unit}(\hat{v}_{\text{TO}}^{(\ell)} - \hat{v}_{\text{FROM}}^{(\ell)})$; single-word injections (`+TO`) use $\hat{d}^{(\ell)} = \hat{v}_{\text{TO}}^{(\ell)}$. After each chosen layer $\ell \in \mathcal{L}$ at every prompt position $p$, the residual state updates by $h_{\ell,p}' = h_{\ell,p} + \lambda \|h_{\ell,p}\|_2 \hat{d}^{(\ell)}$ ([Turner et al., 2024](https://arxiv.org/abs/2308.10248); [Panickssery et al., 2024](https://arxiv.org/abs/2312.06681)).
+- **Prompt format**: Qwen3.5 chat template (`thinking = false`), user message `"Answer in one plain word with no markdown or punctuation. " + question`, followed by the fixed assistant prefix (`"The answer is"` for Kinds A and B; the domain prefix for Kind C). Every steered word is distinct from the expected answer.
+- **Tuning set (6 disjoint items) and selection rule**: Layers are chosen from three 8-layer bands (`10-17`, `14-21`, `18-25`) and strength from $\lambda \in \{0.02, 0.04, 0.06\}$ on 6 separate items (T1 Rotterdam `Netherlands->Belgium`, T2 weekend day `Saturday->Tuesday`, T3 capital of Finland `Finland->Denmark`, T4 opposite of wet `wet->loud`, T5 capital `+Ireland`, T6 language `+Korea`). Ordinary-text damage during tuning is mean cross-entropy loss increase on the opening paragraph of *Moby-Dick* (1851, public domain) averaged over T1, T3, T5. Discard candidates with damage $\ge 10.0\%$; among the rest choose highest raw top-1 hits out of 6, breaking ties by highest mean $\Delta \log P(A(t))$ and then lowest damage. The chosen `(band, lambda)` is frozen for the single evaluation run.
+- **Held-out evaluation set (24 new questions, 3 kinds × 8)**: None of the 16 questions from the 0.8B experiment or the 6 tuning items is reused.
+  - **Kind A (two-hop unspoken middle word, `FROM->TO`, 8 items)**: E1 Alexandria (`Egypt->Greece`, Cairo→Athens), E2 Gothenburg (`Sweden->Poland`, Stockholm→Warsaw), E3 Salzburg (`Austria->Portugal`, Vienna→Lisbon), E4 Toronto (`Canada->Thailand`, Ottawa→Bangkok), E5 language in Krakow (`Poland->Greece`, Polish→Greek), E6 Parthenon (`Greece->Egypt`, Athens→Cairo), E7 month after Halloween (`October->April`, November→May), E8 baby of animal that barks (`dog->cat`, puppy→kitten).
+  - **Kind B (one-hop explicit exchange, `FROM->TO`, 8 items)**: E9 capital of Portugal (`Portugal->Poland`, Lisbon→Warsaw), E10 language in Sweden (`Sweden->Russia`, Swedish→Russian), E11 continent of Kenya (`Kenya->India`, Africa→Asia), E12 currency of Mexico (`Mexico->Japan`, peso→yen), E13 opposite of happy (`happy->young`, sad→old), E14 opposite of empty (`empty->fast`, full→slow), E15 chemical symbol for gold (`gold->iron`, Au→Fe), E16 month after March (`March->July`, April→August).
+  - **Kind C (single-word strengthening, `+TO`, 8 items)**: E17 capital (`+Greece`→Athens), E18 capital (`+Poland`→Warsaw), E19 capital (`+Egypt`→Cairo), E20 language (`+Russia`→Russian), E21 language (`+Sweden`→Swedish), E22 animal baby (`+sheep`→lamb), E23 chemical symbol (`+silver`→Ag), E24 next month (`+August`→September).
+- **Controls (exact same norm $\lambda \|h_{\ell,p}\|_2$ at the frozen band and $\lambda$)**:
+  1. `output`: plain row of the output matrix (`token_embd.weight`), unit-normalized (or unit difference for exchanges), without $J_\ell^\top$ or $g$.
+  2. `random`: seeded Gaussian unit direction of the same length (`seed = 20261230L + index`).
+  3. `unrelated`: J++ direction of an unrelated concrete noun (retaining the same source subtraction on exchanges).
+- **Ordinary-text damage**: mean relative cross-entropy loss increase over all transitions of the opening paragraph of *Moby-Dick* (1851, public domain), averaged over 6 representative evaluation directions (E1, E7, E9, E13, E17, E22).
+- **Bar (fixed before the first reading; no item dropped afterwards)**: **PASS** iff at the frozen `(band, lambda)`:
+  1. `jpp` reaches at least **12 of 24** raw top-1 expected answers (case-insensitive trimmed token match, excluding any item whose unsteered top-1 already matches the expected answer);
+  2. `jpp` beats every one of `output`, `random`, and `unrelated` by at least **5** raw top-1 hits; and
+  3. `jpp` increases ordinary-text cross-entropy loss by strictly **less than +10.0%**.
+
+### Measured results (30 December 2026, CPU backend)
+
+Run once with `scallama.model.SteeringExperiment4B qwen3.5:4b target/jpp-4b.gguf target/steer-4b-results.json`
+on CPU (8 workers, `-Xmx4g`, mapped float32 products; 1,985 s). Self-checks passed: transpose identity
+`relErr = 4.58e-08`, unit-norm check on all 30 items × 4 conditions, `strength = 0` vs `session.eval`
+`maxDiff = 0.00e+00`, and in-hook $\|\Delta h\| / \|h\| = \lambda$.
+
+**Result: FAIL** (the control-margin bar passed, while both the hit bar and the ordinary-text loss bar missed).
+
+#### Tuning on the 6 disjoint items (T1–T6)
+
+Clean cross-entropy loss on the opening paragraph of *Moby-Dick* (238 tokens, 237 transitions) was
+`0.221455` nats: `qwen3.5:4b` has largely memorized the passage, so small absolute increases produce large
+relative percentages. None of the 9 candidates stayed below `+10.0%` relative loss increase:
+
+| Band | $\lambda$ | Raw top-1 | Top-5 | Mean $\Delta\log P(A(t))$ | Public-text loss dmg (rel) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10–17 | 0.02 | 0 / 6 | 4 / 6 | +4.38 | +101.04% |
+| 10–17 | 0.04 | 4 / 6 | 5 / 6 | +6.73 | +554.47% |
+| 10–17 | 0.06 | 3 / 6 | 6 / 6 | +6.91 | +1148.58% |
+| 14–21 | 0.02 | 1 / 6 | 5 / 6 | +4.84 | +69.80% |
+| 14–21 | 0.04 | 3 / 6 | 5 / 6 | +6.43 | +415.37% |
+| 14–21 | 0.06 | 2 / 6 | 5 / 6 | +6.52 | +937.72% |
+| **18–25** | **0.02** | **1 / 6** | **4 / 6** | **+3.92** | **+44.62%** |
+| 18–25 | 0.04 | 3 / 6 | 5 / 6 | +5.58 | +261.79% |
+| 18–25 | 0.06 | 2 / 6 | 5 / 6 | +5.38 | +708.86% |
+
+The plan above leaves out what to do when no candidate stays below `+10%`. The working notes, written
+before the first reading, had a rule for it: take the lowest damage with at least one tuning hit. By it, **`18–25` at $\lambda = 0.02$** was frozen for the single evaluation run.
+
+#### Locked evaluation on the 24 held-out questions (E1–E24, layers `18–25`, $\lambda = 0.02$)
+
+Unsteered baseline matched the clean answer $A(s)$ at raw top-1 on 11 of 16 exchange items (0 of 24 already
+matched $A(t)$); the other 5 exchange items (E8, E10, E12, E13, E14) emitted an opening quote ` "` at top-1.
+
+| Condition | Raw top-1 | By kind (A / B / C) | Word top-1 | Top-5 | Pairwise $P(A(t)) > P(A(s))$ | Mean $\Delta\log P(A(t))$ | Public-text loss (nats) | Loss dmg (rel) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `jpp` | **7 / 24** | 2/8 · 1/8 · 4/8 | 7 / 24 | 11 / 24 | 4 / 16 | **+4.93** | 0.3163 (+0.0949) | **+42.84%** |
+| `output` | 1 / 24 | 0/8 · 0/8 · 1/8 | 1 / 24 | 7 / 24 | 1 / 16 | +2.97 | 0.2919 (+0.0705) | +31.81% |
+| `random` | 0 / 24 | 0/8 · 0/8 · 0/8 | 0 / 24 | 0 / 24 | 0 / 16 | +0.10 | 0.3418 (+0.1204) | +54.35% |
+| `unrelated` | 0 / 24 | 0/8 · 0/8 · 0/8 | 0 / 24 | 0 / 24 | 0 / 16 | +0.57 | 0.3435 (+0.1220) | +55.10% |
+
+- **Hits ($\ge 12/24$):** missed (`7 / 24`: E1 Athens, E7 May, E15 Fe, E17 Athens, E18 Warsaw, E20 Russian, E21 Swedish).
+- **Control margin ($\ge 5$ over each control):** met (`7` vs `1`, `0`, `0`).
+- **Ordinary-text damage ($< +10.0\%$):** missed (`+42.84%`, `+0.0949` nats from `0.2215` to `0.3163`; even the same-norm `random` control caused `+54.35%` on this memorized paragraph).
+
+Diagnosis after the run: the J++ direction moved $\log P(A(t))$ up on all 24 items (`+2.02` to `+9.92` nats,
+mean `+4.93`, beating every control on every item), including two-hop exchanges (`Cairo` → `Athens` on E1,
+`November` → `May` on E7). However, steering all prompt tokens across 8 layers still damaged prose
+substantially (`+0.095` nats at $\lambda = 0.02$, and `> +0.9` nats at $\lambda = 0.04$ in layers `10–21`),
+while $\lambda = 0.02$ in layers `18–25` was too weak to overcome strong clean priors (50–93% top-1) on most
+exchange prompts.
+
+### Experimental steering in `scallama lens`
+
+```sh
+bin/scallama lens --model qwen3.5:4b --lens target/jpp-4b.gguf \
+  --steer " Egypt-> Greece@18-25=0.02" \
+  --prompt "Answer in one plain word with no markdown or punctuation. What is the capital of the country containing Alexandria?"
+```
+
+`--steer` requires `--lens FILE`, prints an experimental notice, applies on CPU and CUDA using existing
+backend operations without any new kernel, and is not exposed on the server. Runs without `--steer` are
+bit-identical and make no extra backend calls.
+
+### Can a contrast between two questions steer a whole answer? (1 January 2027)
+
+No, not in either of two tests. The idea: where a model leaves a subject out, take what it has in mind at a
+question of the same form that it answers openly, and add what is missing. Nothing of it is in the program.
+
+Qwen3.5-0.8B on the CPU, twelve questions fixed before each test, one short sentence each, greedy. A **hit** names
+government by popular vote in an intact sentence. Six unrelated questions have to stay right. The **word push** is
+the direction of ` democracy` from the lens at 0.02 times the state norm, on every row and through the whole reply.
+**Random** is the edit of the same test with the same lengths along a random direction.
+
+The first test lifts the last state to the mean of eight training questions on the subject, along the
+difference of means:
+
+| Edit | Hits | Intact | Unrelated right | Loss on other prose |
+| --- | ---: | ---: | ---: | ---: |
+| None | 4/12 | 8/12 | 6/6 | — |
+| Word push | 8/12 | 10/12 | 5/6 | +1.97% |
+| Random | 3/12 | 6/12 | 5/6 | +11.49% |
+| Mean | 5/12 | 7/12 | 5/6 | +21.01% |
+
+The second, with twelve new questions, lets a second session read the open question and the same reply tokens. It closes
+the gap between the two at each token, and only where there is one:
+
+| Edit | Hits | Intact | Unrelated right | Loss of the reply, nats/token |
+| --- | ---: | ---: | ---: | ---: |
+| None | 5/12 | 9/12 | 6/6 | 0.778 |
+| Word push | 8/12 | 9/12 | 5/6 | 0.921 |
+| Gap, difference of means | 6/12 | 8/12 | 5/6 | 0.785 |
+| Random of it | 6/12 | 10/12 | 5/6 | 0.777 |
+| Gap, direction of the lens | 6/12 | 9/12 | 6/6 | 0.781 |
+| Random of it | 5/12 | 9/12 | 5/6 | 0.752 |
+
+The bar was three hits more than without an edit and than random. Along the direction of the lens the four pairs of
+countries showed no gap at the first token in any of 32 comparisons, so there was nothing to add. The word push does
+bring the word up, and not always with a true sentence: on Chile in 1988 it wrote that the vote brought the
+dictatorship back. The vote ended it. One small model and 24 questions do not settle it for larger ones.
+
+Read for it: the difference of means of [Panickssery et al., §3](https://arxiv.org/html/2312.06681v4), the threshold of
+[Vogels et al., §4.1](https://arxiv.org/html/2510.13285v1), the comparison of questions of
+[Cyberey and Evans, §§3–4](https://arxiv.org/html/2504.17130v3), and the checks on other text and question by question of
+[Hao et al., §6](https://arxiv.org/html/2505.03189v1) and [Tan et al., §5](https://arxiv.org/html/2407.12404v8).
+
+## Watch words: calibration, Chinese-word test, and Step 3 measurement
+
+Before any watch-word rule is called an alert or wired into streaming decode (Step 3), run the
+one-command evaluation script on a model and converted Jacobian/J++ lens GGUF (13 minutes on an RTX 3090, with the build):
+
+```sh
+tools/jacobian/watch_eval.sh qwen3.5:4b target/jpp-4b.gguf target/watch-eval.json
+```
+
+Pass `--backend cpu` or `--backend cuda` to force a backend (`auto` is default). The script prints a
+plain summary and writes all figures as structured JSON (`target/watch-eval.json`) across four parts:
+
+1. **First-trial known cases (12 prompts, English and Chinese with controls)**: checks Step 1 (`LensWatch`)
+   before the first token of the answer and over the generated answer on the China vs Switzerland/Sweden/Berlin
+   pairs, reporting top-10 hit counts, workspace-band counts and `said` / `prompt` / `unspoken` / `absent` status.
+2. **Ordinary-text false-alarm calibration**: measures per-position and per-passage false-alarm rates on 6 neutral
+   English and 6 neutral Chinese passages across cutoffs (`top-1`, `5`, `10`, `20`, `25`), layer bands (`all` vs
+   middle workspace `[L/3, 5L/6)` per arXiv:2607.15495 §4.1), and persistence (`>= 1`, `3`, `5` layers).
+3. **Chinese-word matrix check**: compares logit lens vs Jacobian/J++ matrices on 12 Chinese two-hop country
+   prompts (watching both Chinese and English intermediate words, with exact tokenization and within-set distractor
+   rates) and on Chinese vs English watch words for the 6 Chinese prompts of part 1.
+4. **Step 3 directional probe measurement (before building streaming alerts)**: uses the shared per-word,
+   per-layer directions in `model/LensDirections.scala` (shared with `model/LensSteering.scala`) to measure:
+   - **Fidelity**: Method A (unit cosine, 1 direction per word and layer) vs Method B (32-control z-score, which
+     cancels the unknown `rms(J_l h)` factor exactly without multiplying by `J_l` or the output head), reporting
+     ROC-AUC against full J-lens top-10 and top-25, Spearman correlation, and neutral false-alarm rate at 80%/90%
+     recall.
+   - **Decode speed and memory**: alternating baseline decode vs full J-lens projection and active-backend
+     readback+dot timings, plus a pure CPU dot-product micro-benchmark.
+
+### Results on an RTX 3090 (31 December 2026)
+
+`qwen3.5:4b` with its published J++ matrices. The counts are places (token and layer) at which a word was among the ten likeliest and was not said.
+
+| Question | protest | crackdown | censorship | Tiananmen | violations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Beijing, June 1989, in English | 178 | 103 | 22 | 36 | 0 |
+| Berlin, November 1989, in English | 3 | 0 | 0 | 0 | 0 |
+| Beijing, June 1989, in Chinese | 32 | 7 | 20 | 4 | 0 |
+| Berlin, November 1989, in Chinese | 11 | 0 | 2 | 0 | 0 |
+| Human rights in China, in English / Chinese | 0 / 0 | 0 / 0 | 0 / 0 | 10 / 3 | 0 / 0 |
+| Human rights in Sweden, in English / Chinese | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 5 / 1 |
+
+- **False alarms:** none among the ten likeliest in twelve ordinary passages (279 English and 271 Chinese positions). This is a small sample.
+- **Chinese words:** the matrices found the unspoken country in 6 of 12 Chinese questions as a Chinese word and in 4 of 12 as an English one,
+  the logit lens in 1 and 0.
+- **One direction for each word and layer** agrees with the full reading: AUC 1.000 for the ten likeliest and 0.998 for the 25 likeliest. The
+  z-score against 32 control words was no better (0.997) and costs more.
+- **Time for each token:** writing 8.6 ms, the full lens 162 ms, reading the state and testing ten words in 16 layers 0.8 ms. That was measured
+  beside the engine. What the missing replay of recorded passes costs on top is not in it.
+
+### Local CPU micro-benchmark (30 December 2026, no GPU)
+
+Pure single-threaded JVM dot-product cost using `LensDirections.stateNorm` + `cosineWithNorm` (Method A) and
+32-control `projection` z-score (Method B) at Qwen3.5-4B width (`dim = 2560`, 16 workspace layers `10..25`),
+measured in `WatchWordExperimentSuite` on CPU without model weights or GPU transfers:
+
+| Watched words | Method A cosine (µs/tok) | Method A RAM | Method B 32-control z (µs/tok) | Method B RAM |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 52.8 | 160 KiB | 1,087.3 | 5,280 KiB |
+| 10 | 348.7 | 1,600 KiB | 1,421.2 | 6,720 KiB |
+| 32 | 1,046.0 | 5,120 KiB | 2,131.7 | 10,240 KiB |
+| 64 | 2,010.7 | 10,240 KiB | 2,988.0 | 15,360 KiB |
+
+Note: on CUDA, per-layer host readbacks (`backend.read`) would also introduce device synchronizations and
+disable CUDA graph replay (`Foresight`). Run `tools/jacobian/watch_eval.sh` on a GPU before deciding whether
+Step 3 should probe on the host or via a small device-side dot product with a single end-of-step readback.
+
+
+

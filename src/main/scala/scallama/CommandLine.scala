@@ -1,5 +1,7 @@
 package scallama
 
+import scallama.model.LensSteering
+
 private[scallama] enum CliValue:
   case Value, Flag, Switch
 
@@ -18,7 +20,7 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Tokens extends CliOption("tokens", Value, Set("bench"))
   case Runs extends CliOption("runs", Value, Set("bench"))
   case Requests extends CliOption("requests", Value, Set("bench"))
-  case MaxTokens extends CliOption("max-tokens", Value, Set("chat", "generate"))
+  case MaxTokens extends CliOption("max-tokens", Value, Set("chat", "generate", "lens"))
   case ReasoningEffort extends CliOption("reasoning-effort", Value, Set("chat", "generate", "lens"))
   case Think extends CliOption("think", Flag, Set("chat", "generate", "lens"))
   case Temp extends CliOption("temp", Value, Set("chat", "generate"))
@@ -35,8 +37,8 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Voice extends CliOption("voice", Value, Set("generate"))
   case Language extends CliOption("language", Value, Set("generate"))
   case Host extends CliOption("host", Value, Set("serve", "stats"))
-  case Port extends CliOption("port", Value, Set("serve", "stats"))
-  case Watch extends CliOption("watch", Value, Set("stats"))
+  case Port extends CliOption("port", Value, Set("serve", "stats", "lens"))
+  case Watch extends CliOption("watch", Value, Set("stats", "lens"))
   case Json extends CliOption("json", Flag, Set("generate", "lens", "list", "stats"))
   case Backend extends CliOption("backend", Value, EngineCommands)
   case Gpu extends CliOption("gpu", Value, EngineCommands)
@@ -59,9 +61,14 @@ enum CliOption(val name: String, private[scallama] val value: CliValue, val comm
   case Layers extends CliOption("layers", Value, Set("lens"))
   case Positions extends CliOption("positions", Value, Set("lens"))
   case MaskPunctuation extends CliOption("mask-punctuation", Flag, Set("lens"))
-  case Lens extends CliOption("lens", Value, Set("lens"))
+  case Lens extends CliOption("lens", Value, Set("lens", "serve"))
   case Html extends CliOption("html", Value, Set("lens"))
   case From extends CliOption("from", Value, Set("lens"))
+  case Gloss extends CliOption("gloss", Value, Set("lens"))
+  case Beside extends CliOption("beside", Value, Set("lens"))
+  case English extends CliOption("english", Flag, Set("lens"))
+  case Compare extends CliOption("compare", Value, Set("lens"))
+  case Steer extends CliOption("steer", Value, Set("lens"))
   case DraftsFor extends CliOption("drafts-for", Value, Set("list"))
 
   def flag: String = s"--$name"
@@ -137,9 +144,24 @@ private[scallama] object CommandLine:
     if opts.flag(Raw) then reject(Seq(System, Think, ReasoningEffort) ++ Media, "requires a chat prompt, but --raw bypasses the chat template and media.")
     if command == "lens" then
       if opts.flag(Html) && opts.flag(Json) then throw UsageError("--html cannot be combined with --json; choose one output format.")
+      val live = !opts.flag(Prompt) && !opts.flag(From) && !opts.flag(Compare)
+      if live then reject(Seq(Html, Json, Steer, Positions, Beside, English), "needs --prompt. Without one the questions come from a page in the browser.")
+      else reject(Seq(Port), "is for the page that takes the questions. It does not apply with --prompt, --from or --compare.")
+      if opts.flag(Gloss) && !opts.flag(Html) && !live then throw UsageError("--gloss requires --html FILE.")
+      if opts.flag(English) && !opts.flag(Html) then throw UsageError("--english requires --html FILE.")
+      if opts.flag(Beside) then
+        if !opts.flag(Html) then throw UsageError("--beside requires --html FILE.")
+        reject(Seq(Steer, Compare), "does not apply with --beside, which draws two questions as they are.")
+      if opts.flag(Compare) then
+        reject(Seq(MaskPunctuation, Lens, Top, Watch, Gloss, English, MaxTokens), "does not apply with --compare, which compares the first ten unmasked tokens of the logit lens.")
+        if opts.required(Compare) == "exact" then reject(Seq(Exact), "already selects exact arithmetic. Leave it out with --compare exact.")
+      if !opts.flag(Html) && !opts.flag(Json) && !live then reject(Seq(MaxTokens), "writes a reply for the page or the JSON of a reading. Add --html FILE or --json.")
+      if opts.flag(Steer) then reject(Seq(MaxTokens), "does not apply with --steer, which changes one prediction and writes no reply.")
+      if opts.flag(Positions) then reject(Seq(MaxTokens), "does not apply with --positions, which names positions of the prompt.")
       if opts.flag(From) then
         if !opts.flag(Html) then throw UsageError("--from requires --html FILE.")
-        reject(CliOption.values.toSeq.filterNot(Set(From, Html)), "does not apply with --from, which draws a saved reading and loads no model.")
+        reject(CliOption.values.toSeq.filterNot(Set(From, Gloss, Html)), "does not apply with --from, which draws a saved reading and loads no model.")
+      else if opts.flag(Steer) && !opts.flag(Lens) then throw UsageError(LensSteering.RequiresLens)
     if command == "generate" then
       val modes = Seq(Logprobs, ReadOut, VideoParts, Speak).filter(opts.flag)
       if modes.size > 1 then throw UsageError(s"${modes.head.flag} cannot be combined with ${modes(1).flag}; choose one generation mode.")
@@ -158,7 +180,8 @@ private[scallama] object CommandLine:
         reject(Seq(MaxTokens) ++ Sampling ++ DraftSizing, "does not apply with --logprobs, which scores the first tokens without generating.")
       if opts.flag(Speak) then reject(DraftSizing, "does not apply with --speak, which generates without a speculative decoder.")
     if opts.text(Backend).contains(Device.Cpu.id) then
-      reject(Seq(Gpu, Exact), "requires --backend cuda.")
+      val referenceOnCard = command == "lens" && opts.text(Compare).contains("exact")
+      reject(if referenceOnCard then Seq(Exact) else Seq(Gpu, Exact), "requires --backend cuda.")
     if DraftSizing.exists(opts.flag) then
       val explicit = DraftChoice.of(opts).insists
       val allowsAutomatic = command == "chat" || command == "serve" || (command == "generate" && plainGeneration(opts))

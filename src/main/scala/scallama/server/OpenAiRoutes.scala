@@ -4,11 +4,13 @@ import com.sun.net.httpserver.HttpExchange
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
+import scallama.model.JacobianLens
 import scallama.tokenizer.{Media, Message, ReasoningEffort, Role, SampledText}
 import java.util.Base64
 import scala.collection.mutable
 
-private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue):
+private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine], ingress: HttpIngress, queue: scallama.WorkQueue,
+    lens: Option[JacobianLens] = None):
   import OpenAiServer.*
   import ChatEvents.*
   import ingress.{refuse, respond}
@@ -87,10 +89,17 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
       case Right(body) => scallama.EncoderTiming("http-write", 1)(respond(ex, 200, body))
   }
 
+  private val lensName: Option[String] = lens.map(j => "Jacobian lens" + j.madeFor.fold("")(m => s" made for $m"))
+
+  private def withLens(parsed: Parsed): Parsed =
+    if lens.isEmpty || parsed.request.lens.isEmpty then parsed
+    else parsed.copy(request = parsed.request.copy(lens = parsed.request.lens.map(_.copy(matrices = lens))))
+
   private def completion(ex: HttpExchange, body: Array[Byte], chat: Boolean): Unit =
     parser.parse(body, chat) match
       case Left(refusal) => refuse(ex, refusal)
-      case Right(parsed) =>
+      case Right(raw) =>
+        val parsed = withLens(raw)
         val reply = Reply(engine.modelName, chat)
         if parsed.parts then watched(ex, parsed.request, reply)
         else if parsed.aloud then spoken(ex, parsed, reply)
@@ -208,7 +217,10 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     made match
       case Left(refusal) => refuse(ex, refusal)
       case Right((choice, result)) =>
-        result.lens.foreach(reading => choice("lens") = LensOption.content(engine.tokenizer, reading))
+        result.lens.foreach { reading =>
+          val content = Option.when(reply.chat)(choice("message")("content").strOpt.getOrElse(""))
+          choice("lens") = LensOption.content(engine.tokenizer, reading, lensName, content)
+        }
         val response = reply.envelope(reply.kind, Seq(choice))
         response("usage") = usage(result)
         response("timings") = timings(result)
@@ -219,7 +231,8 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val made = mutable.ArrayBuffer.empty[TokenLogProb]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
-      val writer = ChatEvents.Writer(reply, reading => Some(LensOption.content(engine.tokenizer, reading)))
+      val content = Option.when(reply.chat && parsed.request.lens.exists(_.watch.nonEmpty))(new StringBuilder)
+      val writer = ChatEvents.Writer(reply, reading => Some(LensOption.content(engine.tokenizer, reading, lensName, content.map(_.result()))), content)
       lazy val events: AnswerStream.Events = ingress.events(ex, () => ring.ask(), Option.when(reply.chat)(() => writer.alive(events)))
       def generate(request: CompletionRequest)(feed: SampledText => Unit) =
         AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)

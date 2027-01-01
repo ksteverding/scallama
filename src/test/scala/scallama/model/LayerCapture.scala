@@ -69,12 +69,9 @@ object LayerCapture:
         if values.nonEmpty then emit(Record(Point(position, token, physical, visit, block, state, stream), values))
 
       def residual(block: String): Unit =
-        val count = if config.nemo.isDefined then 3 else config.streams.fold(1)(_.count)
-        val buffer = if count > 1 then stack.residuals else x
-        for i <- 0 until count do
-          val row = new Array[Float](config.dim)
-          backend.read(buffer, i * config.dim, row)
-          record(block, "residual", row, i)
+        Residual.read(stack, config, 0, backend.readArray(x, 0, config.dim)) { (stream, values) =>
+          record(block, "residual", values, stream)
+        }
 
       def cacheRows(): Unit = run.cache match
         case cache: CpuBackend.Kv =>

@@ -67,6 +67,16 @@ class ArgsSuite extends munit.FunSuite:
     assertEquals(model.LensPositions.parse("3"), Some(model.LensPositions.Selected(Seq(3))))
     assertEquals(model.LensPositions.parse("-1"), None)
     assertEquals(LensCommand.ask(Args.parse(List("--positions", "3"))).positions, model.LensPositions.Selected(Seq(3)))
+    val (most, usual) = (LensPicture.MostPositions, LensCommand.ReplyTokens)
+    def asked(options: String*) = LensCommand.ask(Args.parse(options.toList)).positions
+    for unfit <- Seq(Nil, List("--json", "--positions", "last:3"), List("--json", "--steer", "Paris@0-1=0.5", "--lens", "lens.gguf")) do
+      val error = intercept[UsageError](Args.parseFor("lens", List("--model", "m", "--prompt", "p", "--max-tokens", "9") ++ unfit))
+      assert(error.message.contains("--max-tokens"), error.message)
+    assertEquals(asked("--html", "page.html"), model.LensPositions.Conversation(most, usual))
+    assertEquals(asked("--html", "page.html", "--max-tokens", "9"), model.LensPositions.Conversation(most, 9))
+    assertEquals(asked("--html", "page.html", "--max-tokens", "0"), model.LensPositions.Latest(most))
+    assertEquals(asked("--json", "--max-tokens", "9"), model.LensPositions.Conversation(most, 9))
+    assertEquals(asked("--json"), model.LensPositions.Last)
     intercept[UsageError](LensCommand.ask(Args.parse(List("--positions", "-1"))))
 
   test("a number outside what an option takes is refused with what it takes"):
@@ -85,7 +95,7 @@ class ArgsSuite extends munit.FunSuite:
 
   test("an option that never takes a value does not take -h as its value"):
     assertEquals(CommandLine.options.filter(_.value == CliValue.Flag).map(_.name).toSet,
-      Set("exact", "json", "logprobs", "mask-punctuation", "raw", "stable-batching", "think", "video-parts"))
+      Set("english", "exact", "json", "logprobs", "mask-punctuation", "raw", "stable-batching", "think", "video-parts"))
     // -h after a no-value option is not swallowed, so it is not that option's value.
     val opts = Args.parse(List("--json"))
     assert(opts.flag(CliOption.Json))
@@ -133,11 +143,11 @@ class ArgsSuite extends munit.FunSuite:
       "video-parts", "speak", "read-out", "voice", "language", "raw", "logprobs", "top", "json")
     val uses = Map(
       "run" -> (chat ++ generate), "chat" -> chat, "generate" -> generate,
-      "serve" -> (engine ++ draft ++ Set("stable-history", "host", "port", "embedding-model")),
+      "serve" -> (engine ++ draft ++ Set("stable-history", "host", "port", "embedding-model", "lens")),
       "bench" -> (engine ++ draft ++ Set("tokens", "requests", "runs")),
       "pull" -> Set.empty[String], "list" -> Set("json", "drafts-for"), "embed" -> (engine + "prompt"),
       "decide" -> (engine + "request"), "tokenize" -> Set("model", "prompt"), "inspect" -> Set("model"),
-      "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions", "mask-punctuation", "lens", "html", "from")),
+      "lens" -> (engine ++ Set("prompt", "system", "think", "reasoning-effort", "raw", "json", "top", "layers", "positions", "mask-punctuation", "lens", "steer", "watch", "html", "from", "gloss", "compare", "max-tokens", "port", "beside", "english")),
       "stats" -> Set("host", "port", "watch", "json"), "help" -> Set.empty[String], "version" -> Set.empty[String],
     )
     assertEquals(CommandLine.Commands.toSet, uses.keySet)
@@ -160,6 +170,9 @@ class ArgsSuite extends munit.FunSuite:
         case CliOption.DraftLength | CliOption.DraftMinConfidence if command == "bench" =>
           List("--assistant=auto")
         case CliOption.From => List("--html=out.html")
+        case CliOption.Gloss | CliOption.Beside | CliOption.English if command == "lens" => List("--html=out.html", "--prompt=p")
+        case CliOption.Steer if command == "lens" => List("--lens=lens.gguf", "--prompt=p")
+        case CliOption.Html | CliOption.Json | CliOption.Positions if command == "lens" => List("--prompt=p")
         case _ => Nil
       argument :: withMode
 
@@ -184,6 +197,17 @@ class ArgsSuite extends munit.FunSuite:
           assertEquals(invocation.command, "generate")
           assert(invocation.options.flag(option))
       else check(command, option, uses(command)(option.name), Args.parseFor(command, args))
+
+  test("lens without a prompt takes the questions from a page, and refuses what only one reading has"):
+    for fit <- Seq(Nil, List("--port", "0"), List("--max-tokens", "9"), List("--gloss", "words.json"), List("--watch", "a,b")) do
+      assert(LensCommand.live(Args.parseFor("lens", List("--model", "m") ++ fit)))
+    for unfit <- Seq(List("--html", "page.html"), List("--json"), List("--positions", "all"), List("--steer", "a@0-1=0.1", "--lens", "lens.gguf"), List("--beside", "q"), List("--english")) do
+      assertEquals(refusal("lens" :: "--model" :: "m" :: unfit*), s"${unfit.head} needs --prompt. Without one the questions come from a page in the browser.")
+    assert(refusal("lens", "--model", "m", "--prompt", "p", "--port", "9").startsWith("--port is for the page"))
+    assertEquals(refusal("lens", "--model", "m", "--prompt", "p", "--beside", "q"), "--beside requires --html FILE.")
+    assertEquals(refusal("lens", "--model", "m", "--prompt", "p", "--english"), "--english requires --html FILE.")
+    val asked = LensCommand.asPage(Args.parse(List("--max-tokens", "9")), model.LensAsk())
+    assertEquals((asked.positions, asked.top), (model.LensPositions.Conversation(LensPicture.MostPositions, 9), LensPicture.Searched))
 
   test("list --drafts-for takes a model name or a GGUF path and accepts --json"):
     val args = Args.parseFor("list", List("--drafts-for", "large:latest", "--json"))
@@ -279,7 +303,7 @@ class ArgsSuite extends munit.FunSuite:
       "--positions: '-1' is not last, last:200, all or a position at or after 0")
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--layers", "8-3"),
       "--layers: '8-3' is not all, a layer, a range such as 10-20 or every:4")
-    assertEquals(refusal("lens", "--model", "absent", "--top", "3"), "missing option --prompt")
+    assertEquals(refusal("lens", "--model", "absent", "--json"), "--json needs --prompt. Without one the questions come from a page in the browser.")
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--html", "/no-such-folder/out.html"),
       "--html: there is no folder /no-such-folder to write /no-such-folder/out.html into")
     assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--html", "out.html", "--json"),
@@ -288,6 +312,25 @@ class ArgsSuite extends munit.FunSuite:
       "--from requires --html FILE.")
     assertEquals(refusal("lens", "--from", "resp.json", "--html", "out.html", "--model", "absent"),
       "--model does not apply with --from, which draws a saved reading and loads no model.")
+
+  test("a gloss file is a JSON object of words and meanings and a wrong one is refused before the model is opened"):
+    val folder = java.nio.file.Files.createTempDirectory("scallama-gloss")
+    try
+      val good = folder.resolve("gloss.json")
+      java.nio.file.Files.writeString(good, """{"抗议": "protest"}""")
+      val parsed = Args.parseFor("lens", List("--from", "resp.json", "--html", "out.html", "--gloss", good.toString))
+      assertEquals(LensCommand.gloss(parsed).get("抗议"), Some("protest"))
+      for content <- Seq("[]", "{\"word\": 1}", "not json") do
+        val bad = folder.resolve("bad.json")
+        java.nio.file.Files.writeString(bad, content)
+        val said = refusal("lens", "--model", "absent", "--prompt", "p", "--html", folder.resolve("out.html").toString, "--gloss", bad.toString)
+        assert(said.startsWith(s"--gloss: $bad must be a JSON object that maps each word to its meaning in English"), said)
+      assertEquals(refusal("lens", "--model", "absent", "--prompt", "p", "--gloss", good.toString), "--gloss requires --html FILE.")
+    finally
+      java.nio.file.Files.deleteIfExists(folder.resolve("gloss.json")): Unit
+      java.nio.file.Files.deleteIfExists(folder.resolve("bad.json")): Unit
+      java.nio.file.Files.deleteIfExists(folder.resolve("out.html")): Unit
+      java.nio.file.Files.deleteIfExists(folder): Unit
 
   test("the lens command keeps the entry that takes an engine and its options"):
     val method = LensCommand.getClass.getMethod("run", classOf[Engine], classOf[Args])
@@ -488,6 +531,7 @@ class ArgsSuite extends munit.FunSuite:
   test("an option bypassed by another mode is refused with the reason"):
     for (command, words, contains) <- Seq(
       ("lens", "--raw --think", "--think requires a chat prompt"),
+      ("lens", "--prompt=p --steer=Japan@18-25=0.02", "--steer requires --lens FILE"),
       ("generate", "--raw --image=missing", "--image requires a chat prompt"),
       ("generate", "--voice=male", "--voice requires --read-out"),
       ("generate", "--speak=file.wav --language=de", "--language requires --read-out"),

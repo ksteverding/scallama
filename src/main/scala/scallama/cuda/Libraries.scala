@@ -54,8 +54,11 @@ private object Libraries:
   def load(arena: Arena, names: String*): SymbolLookup = loadNear(arena, None, names*)
 
   def loadNear(arena: Arena, home: Option[Path], names: String*): SymbolLookup =
-    search(arena, home.toSeq ++ cudaHomes, names).headOption.map(_._2)
-      .getOrElse(throw CudaError(s"could not load any of: ${names.mkString(", ")} (libcuda is the NVIDIA driver's; NVRTC and cuBLAS come with the CUDA toolkit)"))
+    search(arena, home.toSeq ++ cudaHomes, names).headOption.map(_._2).getOrElse {
+      val detail = s"could not load any of: ${names.mkString(", ")}"
+      if names.exists(_.startsWith("libcuda.so")) then throw CudaError.NoDevice(s"$detail (the NVIDIA driver library)")
+      throw CudaError(s"$detail (libcuda is the NVIDIA driver's; NVRTC and cuBLAS come with the CUDA toolkit)")
+    }
 
   /** Every one of `names` that loads, with where it was found. The toolkit directories come
     * first, with each file once, and then the names are tried on the loader's paths. Libraries

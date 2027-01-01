@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Args, CardSuite, CliOption, Device, Engine, EngineOptions, Fixtures, LensCommand, MadeUpGguf, Prompt, Rejection, UsageError}
+import scallama.{Args, CardSuite, CliOption, Device, Engine, EngineOptions, ExpertFixture, Fixtures, LensCommand, MadeUpGguf, Prompt, Rejection, UsageError}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{CpuBackend, ExpertCacheUse}
 import scallama.cuda.CudaBackend
@@ -99,6 +99,54 @@ class JacobianLensSuite extends CardSuite:
       assert(JacobianLens.open(wide).left.exists(said => said.contains("outside the range of an Int") && said.contains(wide.toString)))
       val mapped = Path.of("/proc/self/maps")
       if Files.isReadable(mapped) then assert(!Files.readString(mapped).contains("wide.gguf"))
+    }
+  }
+
+  test("a 24-layer Qwen3.5 lens does not read or steer 28-layer Qwen3 even at the same width") {
+    val meta = MadeUpGguf.decoderMetadata("qwen3", 1024, 28, "general.name" -> Meta.Str("qwen3:0.6b"),
+      "qwen3.attention.layer_norm_rms_epsilon" -> Meta.Real(1e-6f))
+    val blocks = Seq.tabulate(28)(l => Tensor(s"blk.$l.attn_norm.weight", Seq(1024)))
+    MadeUpGguf.withFile(meta, blocks :+ Tensor("token_embd.weight", Seq(8, 1024))) { file =>
+      val model = ModelConfig.fromGguf(file)
+      withTempDir { dir =>
+        val path = writeLens(dir.resolve("lens.gguf"), 23, 1024, madeFor = Some("Qwen/Qwen3.5-0.8B"))(
+          Tensor("jlens.blk.0.weight", Seq(1024, 1024)))
+        Using.resource(JacobianLens.open(path).toOption.get) { lens =>
+          val steer = LensSteerSpec(None, "a", LensLayers(0, 0), 0.02f)
+          for result <- Seq(lens.reads(model, Seq(0)), LensSteering.resolve(steer, model, Some(lens), _ => Array(1))) do
+            assert(result.left.exists(why => Seq("qwen3:0.6b", "Qwen3.5-0.8B", "24", "28").forall(why.contains)), result)
+        }
+      }
+    }
+  }
+
+  test("a generic model name does not hide a match by request, basename or base model") {
+    SlidingWindowFixture.modelFile(47, everywhere = true, assistant = true, trained = 128) { base =>
+      def model(names: (String, String)*) =
+        val extra = ("general.name" -> "Source") +: names
+        base.presented(base.metadata ++ extra.map((k, v) => k -> scallama.gguf.MetaValue.Str(v)), base.tensors)
+      withTempDir { dir =>
+        val path = writeLens(dir.resolve("lens.gguf"), 4, 16, madeFor = Some("Qwen/Qwen3.5-4B"))(
+          Tensor("jlens.blk.0.weight", Seq(16, 16)))
+        Using.resource(JacobianLens.open(path).toOption.get) { lens =>
+          val options = EngineOptions(device = Device.Cpu, contextSize = 64, parallel = 1)
+          val source = model()
+          val other = ModelConfig.fromGguf(source)
+          assert(lens.reads(other, Seq(0)).isRight)
+          assert(lens.warning(other).exists(w => w.contains("Source") && w.contains("Qwen3.5-4B")))
+          for file <- Seq(model("general.basename" -> "Qwen3.5", "general.size_label" -> "4B"),
+              model("general.base_model.0.name" -> "Qwen3.5 4B"),
+              model("general.base_model.1.repo_url" -> "Qwen/Qwen3.5-4B/")) do
+            assertEquals(lens.warning(ModelConfig.fromGguf(file)), None)
+          val weights = dir.resolve("source.gguf")
+          Files.write(weights, MadeUpGguf.bytes(source.metadata.toSeq.map((k, v) => k -> MadeUpGguf.meta(v)),
+            source.tensors.values.toSeq.flatMap(ExpertFixture.stored)))
+          Using.resource(new Engine("qwen3.5:4b", GgufFile.open(weights), _ => None, None, options)) { engine =>
+            assertEquals(lens.warning(engine.config), None)
+            assert(lens.reads(engine.config, Seq(0)).isRight)
+          }
+        }
+      }
     }
   }
 
@@ -203,7 +251,7 @@ class JacobianLensSuite extends CardSuite:
       val badMsg = mainRefusal("lens", "--model", "absent", "--prompt", "p", "--lens", notGguf.toString)
       assert(badMsg.startsWith("--lens:") && badMsg.contains("not a GGUF file"), badMsg)
       assertEquals(mainRefusal("generate", "--model", "absent", "--prompt", "p", "--lens", notGguf.toString),
-        "generate does not take --lens. Use it with lens.")
+        "generate does not take --lens. Use it with lens, serve.")
       assertEquals(Args.parseFor("lens", List("--lens", notGguf.toString)).get(CliOption.Lens), Some(notGguf.toString))
       assert(intercept[UsageError](LensCommand.asking(Args.parseFor("lens", List("--lens", notGguf.toString)))(_ => ())).message.contains("not a GGUF file"))
     }

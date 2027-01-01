@@ -2,6 +2,7 @@ package scallama.server
 
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import scallama.Engine
+import scallama.model.JacobianLens
 import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 import java.util.UUID
@@ -18,10 +19,10 @@ import scala.annotation.unroll
   *
   * Chat answers are split into `content`, `reasoning_content`, `commentary` and `tool_calls`.
   */
-final class OpenAiServer(engine: Engine, where: InetSocketAddress, @unroll encoder: Option[Engine] = None) extends AutoCloseable:
+final class OpenAiServer(engine: Engine, where: InetSocketAddress, @unroll encoder: Option[Engine] = None, @unroll lens: Option[JacobianLens] = None) extends AutoCloseable:
   import OpenAiServer.*
 
-  private val routes = OpenAiRoutes(engine, encoder, HttpIngress(engine.servingLimits), engine.workQueue)
+  private val routes = OpenAiRoutes(engine, encoder, HttpIngress(engine.servingLimits), engine.workQueue, lens)
   // The address is the one the caller resolved: the listener binds it without a name lookup.
   private val http = listener(where)
   http.setExecutor(Executors.newVirtualThreadPerTaskExecutor())

@@ -2,7 +2,7 @@ package scallama
 
 import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 import scala.util.Using
-import scallama.sampling.{Sampler, SamplingParams}
+import scallama.sampling.{DrawnAs, Sampler, SamplingParams}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.Float.floatToFloat16
 
@@ -107,12 +107,29 @@ class NumericSuite extends munit.FunSuite:
   test("sampling is reproducible with a seed and respects top-k and top-p") {
     val logits = Array(2.0f, 1.9f, 1.8f, -5f, -6f)
     def draw(p: SamplingParams) = { val s = Sampler(p); Seq.fill(200)(s.sample(logits)) }
-    val base = SamplingParams(temperature = 1f, topK = 3, topP = 1f, seed = Some(42))
+    val base = SamplingParams(temperature = 1f, topK = 3, topP = 1f, seed = DrawnAs(42))
     val sampled = draw(base)
     assertEquals(sampled.take(16), Seq(2, 1, 0, 0, 1, 2, 1, 0, 1, 2, 2, 1, 2, 1, 0, 1))
     assertEquals(sampled, draw(base))
     assertEquals(draw(base).toSet, Set(0, 1, 2))
     assertEquals(draw(base.copy(topK = 0, topP = 0.01f)).toSet, Set(0))
+  }
+
+  test("the seeds of older scenarios draw the numbers that they were written for") {
+    for n <- Seq(0L, 1L, 42L, -7L, Long.MaxValue, Long.MinValue) do
+      val (mixed, plain) = (Sampler.random(DrawnAs(n)), new scala.util.Random(n))
+      assertEquals(Seq.fill(3)(mixed.nextDouble()), Seq.fill(3)(plain.nextDouble()), s"$n")
+  }
+
+  test("over neighbouring seeds the first token comes as often as its probability says") {
+    val shares = Seq(0.5, 0.3, 0.2)
+    val logits = shares.map(p => Math.log(p).toFloat).toArray
+    val seeds  = 1000
+    for start <- Seq(1L, 1_000_000L, -500L) do
+      val first = Seq.tabulate(seeds)(i => Sampler(SamplingParams(temperature = 1f, topK = 0, topP = 1f, seed = Some(start + i))).sample(logits))
+      for (share, token) <- shares.zipWithIndex do
+        // Four standard deviations.
+        assertEqualsDouble(first.count(_ == token).toDouble / seeds, share, 4 * Math.sqrt(share * (1 - share) / seeds), s"token $token from seed $start")
   }
 
   test("min_p keeps the tokens of at least that share of the highest probability, after temperature and before top-p") {

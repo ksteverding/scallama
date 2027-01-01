@@ -145,7 +145,7 @@ class AutoToolSamplerSuite extends munit.FunSuite:
     val ids = names.map(vocab.id)
     ids.foreach(id => logits(id) = 0f)
     val seed = 42L
-    val reference = new scala.util.Random(seed)
+    val reference = Sampler.random(Some(seed))
     val expected = Seq.fill(8)(if reference.nextDouble() < 0.5 then ids.head else ids.last)
     assertEquals(expected.toSet, ids.toSet)
     val sampler = Sampler(SamplingParams(temperature = 1f, topK = 2, topP = 1f, seed = Some(seed)))

@@ -331,6 +331,9 @@ Methods
 - Min-p sampling (sampling/Sampler.scala): Nguyen et al., "Turning Up the Heat: Min-p Sampling for
   Creative and Coherent LLM Outputs" (2024).
 - The logit lens (model/Lens.scala): nostalgebraist, "interpreting GPT: the logit lens" (2020).
+- Comparing layers in the lens (model/LensResiduals.scala) uses the stream order and RMS
+  distance of scallama's LayerCompare (https://github.com/ksteverding/scallama, Apache License
+  2.0). Its code was read and the shared calculations moved to model/Residual.scala.
 - The Jacobian lens (model/JacobianLens.scala): Gurnee et al., "Verbalizable Representations Form a Global
   Workspace in Language Models" (2026). Results were compared with those of the authors' code, and
   tools/jacobian/published.py reads their questions
@@ -339,6 +342,24 @@ Methods
   Faithful Workspace Lenses" (2026). tools/jacobian converts the matrices of Neuronpedia's collection, published
   under Apache-2.0; none are included here. It was tested with those that Mateusz Piotrowski (Anthropic) and
   bubskee fitted, and compared with the ranks that bubskee published.
+- Steering with Jacobian-lens directions (model/LensSteering.scala): Gurnee et al., "Verbalizable
+  Representations Form a Global Workspace in Language Models" (2026, https://arxiv.org/abs/2607.15495,
+  arXiv non-exclusive distribution license), read for the transpose direction from a Jacobian lens;
+  Turner et al., "Steering Language Models With Activation Engineering" (2023,
+  https://arxiv.org/abs/2308.10248, CC BY 4.0) and Panickssery et al., "Steering Llama 2 via
+  Contrastive Activation Addition" (2023, https://arxiv.org/abs/2312.06681, CC BY 4.0), read for
+  norm-scaled and contrastive residual additions.
+- The record of two steering tests in tools/jacobian/README.md: Panickssery et al. (above); Vogels et al.,
+  "In-Distribution Steering" (2025, https://arxiv.org/abs/2510.13285, CC BY-SA 4.0); Cyberey and Evans, "Steering
+  the CensorShip" (2025, https://arxiv.org/abs/2504.17130, CC BY 4.0); Hao et al., "Patterns and Mechanisms of
+  Contrastive Activation Engineering" (2025, https://arxiv.org/abs/2505.03189, arXiv non-exclusive distribution
+  license); Tan et al., "Analyzing the Generalization and Reliability of Steering Vectors" (2024,
+  https://arxiv.org/abs/2407.12404, CC BY 4.0). Read for the methods; no code is taken.
+- Watch words and per-token directional probes (model/LensDirections.scala, model/LensWatch.scala):
+  Gurnee et al., "Verbalizable Representations Form a Global Workspace in Language Models" (2026,
+  https://arxiv.org/abs/2607.15495, arXiv non-exclusive distribution license), read for the J-space
+  middle workspace layer band (§4.1), single-token per-word probing along Jacobian-lens directions
+  (§2.5) and control-word baseline normalization (§A.21).
 - Embeddings that may be cut short (EmbeddingDimensions.scala): Kusupati et al., "Matryoshka
   Representation Learning" (2022).
 - Tokenizers: Kudo and Richardson, "SentencePiece: A simple and language independent subword tokenizer

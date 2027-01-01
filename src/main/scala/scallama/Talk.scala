@@ -5,7 +5,6 @@ import scallama.model.{Input, Reading, SourceId}
 import scallama.sampling.Sampler
 import scallama.tokenizer.Tokenizer
 import scala.collection.mutable
-import scala.util.Random
 import java.util.Arrays
 
 /** What a model said: the words it wrote and the sound it spoke.
@@ -64,7 +63,7 @@ private final class Talk(speaker: Voice, marks: SpeechTokens, opening: Input, al
   import Talk.*
 
   private val voice    = speaker
-  private val random   = seed.fold(new Random)(new Random(_))
+  private val random   = Sampler.random(seed)
   private val frames   = mutable.ArrayBuffer.empty[Array[Int]]
   /** The frames whose sound has not been made yet. */
   private val unheard  = mutable.ArrayBuffer.empty[Array[Int]]

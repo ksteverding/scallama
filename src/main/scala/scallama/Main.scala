@@ -1,9 +1,9 @@
 package scallama
 
 import scallama.gguf.GgufFile
-import scallama.model.ModelStore
+import scallama.model.{JacobianLens, Lens, ModelStore}
 import scallama.sampling.{SamplingParams, SamplingRange}
-import scallama.server.{OpenAiServer, RequestParser}
+import scallama.server.{LensLive, OpenAiServer, RequestParser}
 import scallama.tokenizer.{Media, Message, Role, Tokenizer}
 import scala.io.Source
 import scala.util.{Try, Using}
@@ -32,6 +32,7 @@ object Main:
           CommandLine.withoutOptions("help", requested)
           requested match
             case "all" :: _ => print(Help.all)
+            case "lens" :: Nil => print(Help.lens)
             case _          => print(Help.short)
         case _ :: ("--help" | "-h") :: Nil => print(Help.all)
         case command :: _ if !CommandLine.Commands.contains(command) && command != "--version" => fail(Messages.unknownCommand(command))
@@ -69,11 +70,14 @@ object Main:
     case "lens"     =>
       writableDestination(opts, CliOption.Html)
       if opts.flag(CliOption.From) then LensCommand.redraw(document(opts, CliOption.From), opts)
+      else if opts.flag(CliOption.Compare) then LensCompare.run(opts)((name, options) => announced(opts, name, options, EngineArgs.DefaultParallel, speculating = false, telling = false))
+      else if LensCommand.live(opts) then lensPage(opts)
       else
         val prompt = LensCommand.prompt(opts)
         LensCommand.asking(opts) { ask =>
+          val gloss = LensCommand.gloss(opts)
           Using.resource(loadEngine(opts))(engine =>
-            LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json), opts.get(CliOption.Html).map(Path.of(_))))
+            LensCommand.run(engine, LensCommand.withDefaultEffort(prompt, engine), ask, opts.flag(CliOption.Json), opts.get(CliOption.Html).map(Path.of(_)), gloss, LensCommand.besides(opts, engine), opts.flag(CliOption.English)))
         }
     case "bench"    => reported(EngineArgs.bench(opts))(Bench.run(opts.required(CliOption.Model), _, workload = EngineArgs.benchWorkload(opts), compareAsFits = !opts.flag(CliOption.Context)))
     case "stats"    => stats(opts)
@@ -125,8 +129,11 @@ object Main:
     val asked   = Option.when(serving)(sys.env.get(Messages.ParkedVariable)).flatten
     val parked  = asked.flatMap(value => Messages.parkedBytes(value).fold(said => { Console.err.println(said); None }, Some(_)))
     val options = EngineArgs(opts, defaultParallel, speculating = speculating).copy(parkedBytes = Option.when(serving)(parked).getOrElse(Some(0L)))
+    announced(opts, opts.required(CliOption.Model), options, defaultParallel, speculating, telling)
+
+  private def announced(opts: Args, name: String, options: EngineOptions, defaultParallel: Int, speculating: Boolean, telling: Boolean): Engine =
     if opts.flag(CliOption.Assistant) then Console.err.println(Messages.assistantRenamed)
-    val engine  = reported(options)(Engine.load(opts.required(CliOption.Model), _))
+    val engine  = reported(options)(Engine.load(name, _))
     if telling then Support.notes(engine, chosen = DraftChoice.of(opts) != DraftChoice.AsFits).foreach(Console.err.println)
     else Support.unusedPrediction(engine).foreach(Console.err.println)
     if engine.supportsImages || engine.supportsAudio then scallama.video.Ffmpeg.notice.foreach(Console.err.println)
@@ -392,10 +399,37 @@ object Main:
   /** The server, listening on the address that the preflight resolved. A port that is taken is
     * reported with its name and the option that changes it.
     */
-  private def listening(engine: Engine, host: String, port: Int, address: InetSocketAddress, encoder: Option[Engine]): OpenAiServer =
+  private def listening(engine: Engine, host: String, port: Int, address: InetSocketAddress, encoder: Option[Engine], lens: Option[JacobianLens] = None): OpenAiServer =
     // The address is passed as it was resolved, so no name is looked up a second time.
-    try OpenAiServer(engine, address, encoder)
+    try OpenAiServer(engine, address, encoder, lens)
     catch case e: SocketException => throw UsageError(Messages.cannotListen(host, port, e))
+
+  /** The lens with its questions from a page in the browser, until the process is asked to end. */
+  private def lensPage(opts: Args): Unit = LensCommand.asking(opts) { ask =>
+    val gloss = LensCommand.gloss(opts)
+    val port  = opts.int(CliOption.Port, LensLive.DefaultPort, least = 0, most = MaxPort)
+    Using.resource(loadEngine(opts)) { engine =>
+      Lens.refusal(engine.config, ask.matrices).foreach(why => throw UsageError(s"the lens does not read ${engine.modelName}: $why"))
+      ask.matrices.flatMap(_.warning(engine.config)).foreach(why => Console.err.println(s"warning: $why"))
+      Using.resource(LensLive(port, engine, opts, LensCommand.asPage(opts, ask), gloss)) { page =>
+        page.start()
+        Console.err.println(s"Open ${page.url} in a browser on this computer and ask there. Ctrl+C ends it.")
+        untilEnded(())
+      }
+    }
+  }
+
+  /** Waits until the process is asked to end, after `first`. Then what is open is closed in order. */
+  private def untilEnded(first: => Unit): Unit =
+    val serving = Thread.currentThread()
+    Runtime.getRuntime.addShutdownHook(Thread { () =>
+      serving.interrupt()
+      serving.join()
+    })
+    try
+      first
+      serving.join()
+    catch case _: InterruptedException => Console.err.println("shutting down")
 
   private def serve(opts: Args): Unit =
     val host = opts.get(CliOption.Host).getOrElse("127.0.0.1")
@@ -409,6 +443,9 @@ object Main:
     try Using.resource(ServerSocket())(_.bind(address))
     catch case e: SocketException => throw UsageError(Messages.cannotListen(host, port, e))
     Using.Manager { use =>
+      val lens = opts.get(CliOption.Lens).map { path =>
+        use(JacobianLens.open(Path.of(path)).fold(reason => throw UsageError(s"--lens: $reason"), identity))
+      }
       val encoder = opts.get(CliOption.EmbeddingModel).map { ref =>
         val model = use(reported(EngineArgs.embedding(opts))(Engine.load(ref, _)))
         require(model.config.architecture.textEncoder, s"$ref must be a bidirectional text encoder")
@@ -417,22 +454,19 @@ object Main:
       }
       val engine = use(loadEngine(opts, defaultParallel = EngineOptions.DefaultServerSlots, speculating = true, telling = true, serving = true))
       require(encoder.isEmpty || engine.config.causal, "--embedding-model needs a decoder as the primary --model")
-      val server = use(listening(engine, host, port, address, encoder))
+      lens.foreach { j =>
+        Lens.refusal(engine.config, Some(j)).orElse(j.reads(engine.config, Seq(j.targetLayer)).left.toOption)
+          .foreach(why => throw UsageError(s"--lens: $why"))
+        j.warning(engine.config).foreach(why => Console.err.println(s"warning: $why"))
+        Console.err.println(s"lens: Jacobian lens ${j.path.getFileName} (layers 0-${j.targetLayer})")
+      }
+      val server = use(listening(engine, host, port, address, encoder, lens))
       server.start()
       Console.err.println(
         s"serving ${engine.modelName} on ${engine.backendName} (context ${engine.slotContext}, up to ${engine.parallel} requests together${if assisted(engine, opts) then ", with the model's own drafter drafting ahead: --draft off does without" else ""}) at ${Messages.httpUrl(host, server.address.getPort, "/v1")}"
       )
       if Speculation.idle(engine.modelName, EngineArgs(opts, defaultParallel = EngineOptions.DefaultServerSlots, speculating = true), engine.prefixSharing) then Console.err.println(Messages.assistantIdle(engine.modelName, engine.parallel))
-      // Serves until the process is asked to end; then the engine is closed in order.
-      val serving = Thread.currentThread()
-      Runtime.getRuntime.addShutdownHook(Thread { () =>
-        serving.interrupt()
-        serving.join()
-      })
-      try
-        engine.rehearse()
-        serving.join()
-      catch case _: InterruptedException => Console.err.println("shutting down")
+      untilEnded(engine.rehearse())
     }.get
 
 final case class UsageError(message: String) extends RuntimeException(message)
