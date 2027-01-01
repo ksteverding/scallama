@@ -93,10 +93,10 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   def unbind(): Unit = setCurrent(MemorySegment.NULL)
   take(bind())(_ => unbind())
 
-  val deviceName: String =
+  val deviceName: ShownName =
     val buf = arena.allocate(128)
     check("cuDeviceGetName", api.deviceName.invokeExact(buf, 128, device): Int)
-    buf.getString(0)
+    ShownName(buf.getString(0))
 
   private def attribute(id: Int): Int =
     check("cuDeviceGetAttribute", api.deviceAttribute.invokeExact(out, id, device): Int)
@@ -123,7 +123,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   /** This card as measurements on it are keyed: its name, UUID and driver version (`tuningDevice`),
     * with "unidentified" in place of the last two where the driver will not say.
     */
-  private[cuda] lazy val card: String = s"$deviceName|${tuningDevice.getOrElse("unidentified")}"
+  private[cuda] lazy val card: String = s"${deviceName.shown}|${tuningDevice.getOrElse("unidentified")}"
 
   /** What the kernels are compiled for: the card's compute capability, or the newest target before
     * it when the installed compiler does not know the card (`CompileTarget`).

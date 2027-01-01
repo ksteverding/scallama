@@ -42,8 +42,8 @@ private[scallama] object SoftCard:
   /** A kind of card: its compute capability times ten, and whether it is part of the host and shares its memory. */
   enum Kind(val generation: Int, val integrated: Boolean):
     case Usual  extends Kind(86, false)
-    // No tensor cores for whole numbers, and none of the kernels for them.
-    case Older  extends Kind(75, false)
+    // The oldest that a toolkit still has kernels for. An instruction that came later does not compile for it.
+    case Oldest extends Kind(52, false)
     case Shared extends Kind(121, true)
 
   /** Runs `body` on a card of that kind. */

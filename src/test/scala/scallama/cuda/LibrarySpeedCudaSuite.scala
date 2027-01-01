@@ -14,7 +14,7 @@ class LibrarySpeedCudaSuite extends CardSuite:
       val memory = DeviceMemory(driver)
       try Using.resources(library.get, Cublas(driver)) { (default, bound) =>
         bound.workspace(memory)
-        println(s"${driver.deviceName}, cuBLAS ${default.version}, warm median microseconds per product")
+        println(s"${driver.deviceName.shown}, cuBLAS ${default.version}, warm median microseconds per product")
         for width <- Seq(8192, 4096, 512, 1) do compare(driver, default, bound, Precision.Half, width, 256)
         for rows <- Seq(64, 128, 256, 915, 1024) do compare(driver, default, bound, Precision.Single, 256, rows)
       }

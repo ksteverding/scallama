@@ -46,6 +46,11 @@ def parts(text, separator):
     return out + [text[start:]]
 
 
+# The least compute capability, times a hundred, of the instructions that not every card has, as NVIDIA's assembler
+# (ptxas 13.1) names it when it refuses one.
+LEAST = {"dp4a.": 610, "dp2a.": 610, "atom.acq_rel.": 700, "ldmatrix.": 750, "movmatrix.": 750, "cp.async.": 800, "mma.": 800, "max.NaN.": 800}
+
+
 def assembly(body):
     fields = parts(body, ":")
     template = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', fields[0])).replace("\\n", " ").replace("\\t", " ")
@@ -66,6 +71,7 @@ def assembly(body):
             return re.sub(r"%(\d+)", lambda m: operands[int(m[1])], text)
 
         arguments = [argument(a) for a in rest.replace("{", "").replace("}", "").split(",") if a.strip()]
+        calls += [f"soft::since<{least}>()" for start, least in LEAST.items() if code.startswith(start)]
         calls.append(f"ptx_{re.sub(r'[^A-Za-z0-9]', '_', code)}({', '.join(['__builtin_LINE()'] + arguments)})")
     return "(" + ", ".join(calls or ["(void)0"]) + ")"
 

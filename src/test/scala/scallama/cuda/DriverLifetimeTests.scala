@@ -216,7 +216,7 @@ object DriverLifetimeProbe:
     case "decode" =>
       import scala.util.boundary
       Using.resources(Driver(), Arena.ofShared()) { (driver, arena) =>
-        require(driver.deviceName == "recording driver")
+        require(driver.deviceName.shown == "recording driver")
         val memory = DeviceMemory(driver)
         try
           val matrix = scallama.ExpertFixture.quantized("expert", IArray(2, 32, 32), scallama.gguf.GgmlType.Q8_0, 1, arena)
@@ -264,7 +264,7 @@ object DriverLifetimeProbe:
     case "pinning" =>
       import scallama.backend.HostMemory
       Using.resource(Driver()) { driver =>
-        require(driver.deviceName == "recording driver" && driver.memory.free == (32L << 20))
+        require(driver.deviceName.shown == "recording driver" && driver.memory.free == (32L << 20))
         val memory = DeviceMemory(driver)
         val cache = ExpertCache(driver, memory, Some(DevExperts.LoadBoundary), sys.error("unexpected rewrite")) // room for one of two experts
         try

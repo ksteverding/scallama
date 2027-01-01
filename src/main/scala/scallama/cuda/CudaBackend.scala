@@ -183,7 +183,7 @@ final class CudaBackend(
     if driver.profile.prompts then driver.profile.prompt(position, reserved, kvFormat)(run) else run
 
   override private[scallama] val cudaOrdinal = Some(deviceIndex)
-  val name: String = s"cuda:${driver.deviceName}"
+  val name: String = s"cuda:${driver.deviceName.shown}"
 
   override private[scallama] def admitting[A](read: => A): A = arena.admitting(read)
   // None if the driver does not report it.

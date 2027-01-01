@@ -103,6 +103,20 @@ template<class T> __device__ void turned(const T* in, T* out) {
 }
 extern "C" __global__ void turn(const int* in, int* out, int n) { turned(in, out); }
 )cuda";
+// An instruction that cards have since compute capability 6.1, in a template that only newer cards are given.
+const char* later = R"cuda(
+template<bool NEW> __device__ int dot(int a, int b) {
+    int sum = 0;
+    if constexpr (NEW) asm("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(sum) : "r"(a), "r"(b), "r"(0));
+    return sum;
+}
+extern "C" __global__ void dots(const int* in, int* out, int n) { out[threadIdx.x] = dot<WITH>(in[0], in[1]); }
+)cuda";
+bool compiles(const char* text, std::vector<const char*> options) {
+    void* program;
+    function<int (*)(void**, const char*, const char*, int, void*, void*)>("nvrtcCreateProgram")(&program, text, "check.cu", 0, nullptr, nullptr);
+    return !function<int (*)(void*, int, const char**)>("nvrtcCompileProgram")(program, (int)options.size(), options.data());
+}
 void* compiled(const char* text, std::vector<const char*> options) {
     void *program, *module;
     options.push_back("--gpu-architecture=sm_86");
@@ -132,6 +146,8 @@ int main(int, char** args) {
     say(refused, "an allocation on a thread that has not bound the card");
     auto pin = function<int (*)(void*, size_t, unsigned)>("cuMemHostRegister_v2"); auto unpin = function<int (*)(void*)>("cuMemHostUnregister");
     say(!pin(&early, 8, 0) && pin(&early, 8, 0) == 712 && !unpin(&early) && unpin(&early) == 713, "memory of the host pinned or given back twice");
+    say(compiles(later, {"-DWITH=true", "--gpu-architecture=sm_61"}) && compiles(later, {"-DWITH=false", "--gpu-architecture=sm_60"}) &&
+        !compiles(later, {"-DWITH=true", "--gpu-architecture=sm_60"}), "an instruction that this kind of card does not have");
     void* module = compiled(source, {});
     uint64_t in, out;
     auto alloc = function<int (*)(uint64_t*, size_t)>("cuMemAlloc_v2");

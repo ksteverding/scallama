@@ -151,17 +151,20 @@ class SharedDraftSuite extends munit.FunSuite:
   test("overlapping distributions use a fractional acceptance probability and draw only from the excess") {
     val p = Top(Array(1, 0), Array(math.log(3).toFloat, 0f))
     val q = scallama.sampling.Distribution(Array(0, 1), Array(0.75, 0.25))
-    // Token zero is accepted one time in three. On rejection only token one has excess.
-    for seed <- Seq(2L, 4096L) do
+    // Token zero is accepted one time in three. On rejection only token one has excess. What a seed gives is not
+    // promised, so many are asked, and each case has to come up.
+    val outcomes = for seed <- 1L to 100L yield
       val params = SamplingParams(1f, 2, 1f, Some(seed))
       val sampler = scallama.sampling.Sampler(params)
       val reference = scallama.sampling.Sampler(params)
       val decision = Drafting.check(sampler, Vector(p, p), 1, known = 0)(_ => 0, _ => Some(q))
-      if reference.uniform() < 1.0 / 3 then assertEquals(decision, Drafting.CheckResult(Vector(0), None))
-      else
-        assertEquals(reference.sample(p), 0) // A fresh target draw would repeat the rejected token.
-        assertEquals(decision, Drafting.CheckResult(Vector.empty, Some(1)))
-      assertEquals(sampler.uniform(), reference.uniform())
+      val accepted = reference.uniform() < 1.0 / 3
+      // A fresh target draw would repeat the rejected token.
+      val repeated = !accepted && reference.sample(p) == 0
+      assertEquals(decision, if accepted then Drafting.CheckResult(Vector(0), None) else Drafting.CheckResult(Vector.empty, Some(1)), seed)
+      assertEquals(sampler.uniform(), reference.uniform(), seed)
+      (accepted, repeated)
+    assertEquals(outcomes.toSet, Set((true, false), (false, true), (false, false)))
   }
 
   test("two requests get drafts as long as their remaining answers allow") {

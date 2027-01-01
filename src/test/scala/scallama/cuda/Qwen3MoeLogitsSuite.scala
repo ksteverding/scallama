@@ -34,7 +34,7 @@ class Qwen3MoeLogitsSuite extends CardSuite:
 
   test("four processor histories meet the fast prediction bound of a mixture of experts") {
     assume(Fixtures.hasCuda, "requires CUDA")
-    val card = Using.resource(Driver())(_.deviceName)
+    val card = Using.resource(Driver())(_.deviceName.shown)
     val name = sys.env.getOrElse("SCALLAMA_TEST_MOE", "qwen3:30b")
     assume(ModelStore.resolve(name).isRight, s"$name is unavailable")
     val strict = sys.env.get("SCALLAMA_TEST_STRICT_KL").contains("1")

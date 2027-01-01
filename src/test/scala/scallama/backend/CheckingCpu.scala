@@ -16,7 +16,25 @@ private[scallama] open class CheckingCpu(pause: Int = 0) extends CpuBackend:
     full = true
     try body
     finally full = false
-  override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = if full then GrownKv(cache, None) else super.grownKv(cache, wanted, rows)
+  override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+    if left.isDefined then { left = None; throw KvLost("another program took its memory", CheckingCpu.Broke()) }
+    else if full then GrownKv(cache, None)
+    else super.grownKv(cache, wanted, rows)
+
+  // How many steps are left before one fails. A cache that is made larger meanwhile is lost at once.
+  private var left = Option.empty[Int]
+
+  /** Runs `body`, in which the step after `steps` others fails, as on a card whose driver gives an error. */
+  def breaking[A](steps: Int)(body: => A): A =
+    left = Some(steps)
+    try body
+    finally left = None
+  private def step(): Unit =
+    left = left.map(_ - 1)
+    if left.exists(_ < 0) then { left = None; throw CheckingCpu.Broke() }
+
+  override def read(src: Buf, offset: Int, dst: Array[Float]): Unit = { step(); super.read(src, offset, dst) }
+  override def matmul(x: Buf, n: Int)(products: (Weight, Buf)*): Unit = { super.matmul(x, n)(products*); step() }
 
   override def deviceMemory: Option[MemoryUse] = Some(MemoryUse(1L << 30, 1L << 30))
   override private[scallama] def keepsAfter: Boolean = true
@@ -78,3 +96,6 @@ private[scallama] open class CheckingCpu(pause: Int = 0) extends CpuBackend:
       eps: Float, turn: BlockRotation, chosen: Buf, places: Option[BlockPlaces]): Unit =
     for prefix <- prefixes(run) do super.keepBlockKeys(keys, prefix, slot, choice, keyGain, eps, turn, places)
     super.chooseBlocks(keys, queries, run, slot, choice, keyGain, queryGain, eps, turn, chosen, places)
+
+private[scallama] object CheckingCpu:
+  final class Broke extends RuntimeException("a step failed because a test asked for it")

@@ -1,6 +1,7 @@
 package scallama.cuda
 
-import scallama.{CardSuite, Device, Engine, EngineOptions, SoftCard}
+import scallama.{CardSuite, Device, Engine, EngineOptions, MadeUpGguf, SoftCard}
+import scallama.MadeUpGguf.Meta
 import scallama.model.SlidingWindowFixture
 import scallama.simulation.Family
 import scala.util.Using
@@ -22,3 +23,16 @@ class UnaskedContextSuite extends CardSuite:
       assertEquals(loaded(unasked = true), "fp16")
     }
   }
+
+  for family <- Family.everyFamily if !family.nativeOnly do
+    test(s"a card with room gives all the positions that the model was trained for: ${family.name}") {
+      assume(SoftCard.present, "the small models fit any card, and a real one is asked often enough")
+      family.open { path =>
+        val (metadata, tensors) = MadeUpGguf.parts(path)
+        val longer = metadata.map((key, value) => key -> (if key.endsWith(".context_length") then Meta.Num(Trained) else value))
+        MadeUpGguf.withFile(longer, tensors) { file =>
+          val options = EngineOptions(device = Device.Cuda, parallel = 1, contextAsFits = true, adapting = false)
+          assertEquals(Using.resource(Engine.load(file.path.toString, options))(_.slotContext), Trained)
+        }
+      }
+    }

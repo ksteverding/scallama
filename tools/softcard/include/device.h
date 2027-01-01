@@ -190,7 +190,16 @@ inline long max(long a, long b) { return a > b ? a : b; }
 inline float min(float a, float b) { return fminf(a, b); }
 inline float max(float a, float b) { return fmaxf(a, b); }
 inline int abs(int v) { return v < 0 ? -v : v; }
-inline int __dp4a(int a, int b, int c) { for (int i = 0; i < 4; i++) c += (signed char)(a >> 8 * i) * (signed char)(b >> 8 * i); return c; }
+namespace soft {
+// Where a kernel for this kind of card has an instruction that came later, as the card's compiler refuses it (translate.py).
+#ifdef __CUDA_ARCH__ // a kernel, and not the driver
+template <int Least, int Here = __CUDA_ARCH__> inline void since() { static_assert(Here >= Least, "a card of this compute capability does not have the instruction"); }
+#endif
+inline int dp4a(int a, int b, int c) { for (int i = 0; i < 4; i++) c += (signed char)(a >> 8 * i) * (signed char)(b >> 8 * i); return c; }
+}
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610
+inline int __dp4a(int a, int b, int c) { return soft::dp4a(a, b, c); }
+#endif
 
 // ---- the assembly lines of the kernels, one function to an instruction (translate.py). The layouts are
 // those of the matrix fragments in https://docs.nvidia.com/cuda/parallel-thread-execution/
@@ -307,7 +316,7 @@ template <class R, class A> inline void ptx_atom_acq_rel_gpu_global_add_s32(int,
 template <class R> inline void ptx_mov_u32(int, R& r, unsigned v) { soft::put(r, v); }
 template <class R> inline void ptx_max_NaN_f32(int, R& r, float a, float b) { r = a != a || b != b ? NAN : fmaxf(a, b); }
 template <class R> inline void ptx_ex2_approx_ftz_f32(int, R& r, float a) { const float v = exp2f(a); r = fabsf(v) < 0x1p-126f ? 0.0f : v; }
-template <class R> inline void ptx_dp4a_s32_s32(int, R& r, int a, int b, int c) { r = __dp4a(a, b, c); }
+template <class R> inline void ptx_dp4a_s32_s32(int, R& r, int a, int b, int c) { r = soft::dp4a(a, b, c); }
 template <class R> inline void ptx_dp2a_lo_s32_s32(int, R& r, int a, int b, int c) { r = c + (short)a * (signed char)b + (short)(a >> 16) * (signed char)(b >> 8); }
 template <class R> inline void ptx_dp2a_hi_s32_s32(int, R& r, int a, int b, int c) { r = c + (short)a * (signed char)(b >> 16) + (short)(a >> 16) * (signed char)(b >> 24); }
 
