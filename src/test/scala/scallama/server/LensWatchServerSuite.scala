@@ -94,6 +94,11 @@ class LensWatchServerSuite extends munit.FunSuite:
         assertEquals(sseChunks.last, "[DONE]")
         val lastChunk = ujson.read(sseChunks(sseChunks.length - 2))
         assertEquals(lastChunk("choices")(0)("lens"), lensJson)
+        val live = sseChunks.dropRight(2).flatMap(line => ujson.read(line)("choices")(0).obj.get("lens"))
+        assertEquals(live.flatMap(_("content").arr).toVector, lensJson("content").arr.toVector)
+        for word <- watchJson("words").arr do
+          val hits = live.flatMap(_("watch")("words").arr).filter(_("word") == word("word")).flatMap(_("hits").arr)
+          assertEquals(hits.toVector, word("hits").arr.toVector)
 
         // 3. "positions": "last" STILL classifies in_reply against the generated answer!
         val generatedText = bWhole("choices")(0)("text").str

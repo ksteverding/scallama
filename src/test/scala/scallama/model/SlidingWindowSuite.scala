@@ -33,10 +33,11 @@ private[scallama] object SlidingWindowFixture:
       assistant: Boolean = false, constantOutput: Boolean = false, routedFirst: Boolean = false, family: String = "gemma4",
       independent: Boolean = false, projection: Option[Int] = None, declareWidth: Boolean = true, vocabulary: Int = vocab,
       eos: Int = 0, pooling: Option[Int] = None, firstToken: String = "a", tokenizerVocabulary: Int = -1, bos: Option[Int] = None,
-      attentionShape: Option[(Int, Int)] = None, noncausal: Boolean = false, declaredProjection: Option[Int] = None, turned: Option[String] = None)(run: GgufFile => A): A =
+      attentionShape: Option[(Int, Int)] = None, noncausal: Boolean = false, declaredProjection: Option[Int] = None, turned: Option[String] = None,
+      fullLayers: Int = 5)(run: GgufFile => A): A =
     val words = if tokenizerVocabulary < 0 then vocabulary else tokenizerVocabulary
     val gemmaPattern = family == "gemma3" && !everywhere
-    val layers = if gemmaPattern then 7 else 5
+    val layers = if everywhere then fullLayers else if gemmaPattern then 7 else 5
     val (queryHeads, keyWidth) = attentionShape.getOrElse((2, headDim))
     val queryWidth = queryHeads * keyWidth
     val settings = Seq("block_count" -> layers, "embedding_length" -> dim, "feed_forward_length" -> dim,
@@ -58,13 +59,13 @@ private[scallama] object SlidingWindowFixture:
         else Nil
         (owned ++ norms ++ matrices ++ experts).map((name, shape) => s"blk.$l.$name.weight" -> shape)
       } ++ (if !assistant then Nil else Seq("nextn.pre_projection.weight" -> Seq(dim, 2 * dim),
-        "nextn.post_projection.weight" -> Seq(dim, dim), "blk.0.attn_q_norm.weight" -> Seq(headDim),
+        "nextn.post_projection.weight" -> Seq(dim, dim), "blk.0.attn_q_norm.weight" -> Seq(keyWidth),
         "blk.0.post_attention_norm.weight" -> Seq(dim), "blk.0.post_ffw_norm.weight" -> Seq(dim),
         "blk.0.layer_output_scale.weight" -> Seq(1)))
     val tokenizer = assistant || pooling.isDefined
     val count = settings.size + 1 + (if decision then 1 else 0) + (if gemmaPattern then 0 else 1) + (if tokenizer then 4 else 0) + bos.fold(0)(_ => 2) +
       (if noncausal then 1 else 0) + turned.fold(0)(_ => 7)
-    tensorFile(seed, tensors, count, constantOutput, firstToken.length * 4, turned) { (bytes, string) =>
+    tensorFile(seed, tensors, count, constantOutput, firstToken.length * 4 + layers * 1024, turned) { (bytes, string) =>
       string("general.architecture")
       bytes.putInt(8)
       string(family)

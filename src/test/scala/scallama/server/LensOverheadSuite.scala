@@ -220,6 +220,17 @@ class LensOverheadSuite extends munit.FunSuite:
         checkPlain("chat-whole-after", "/v1/chat/completions", chatBody(false, "s6"), expectedChat)
         checkPlain("text-stream-after", "/v1/completions", textBody(true, "s7"), expectedRaw)
 
+        val streamed = textBody(true, "live")
+        streamed("lens") = ujson.Obj("positions" -> "generated", "top" -> 2)
+        counting.reset()
+        val (status, raw) = postRaw(routes, "/v1/completions", streamed)
+        assertEquals(status, 200, raw)
+        val live = counting.snapshot()
+        assertEquals(live.deltaNets, expectedRaw.deltaNets)
+        assertEquals(live.outputRows, List.fill(engine.config.layers * 3)(1))
+        assertEquals(live.reads.count(_ == cfg.dim), 3 * (cfg.layers - 1))
+        checkPlain("text-stream-after-live", "/v1/completions", textBody(true, "after"), expectedRaw)
+
         // Host response memory: a tight budget that fits the plain response passes without lens
         // and refuses the same request with lens.
         val tight = engine.servingLimits.copy(responseBytes = 8 * 1024L)
@@ -231,6 +242,33 @@ class LensOverheadSuite extends munit.FunSuite:
           "lens" -> ujson.Obj("layers" -> "all", "positions" -> "all", "top" -> 5),
         ))
         assertEquals(tooBigLens, 413, lensOut)
+      }
+    }
+  }
+
+  test("a stream projects each intermediate layer once per token and shares the last layer") {
+    SlidingWindowFixture.modelFile(43, everywhere = true, assistant = true, trained = 128, constantOutput = true, eos = 16, fullLayers = 48) { file =>
+      withEngine(file) { (counting, _, routes) =>
+        for (layers, count) <- Seq("all" -> 48, "every:4" -> 13) do
+          counting.reset()
+          val (status, raw) = postRaw(routes, "/v1/completions", ujson.Obj("prompt" -> "hi", "max_tokens" -> 3,
+            "stream" -> true, "temperature" -> 0, "lens" -> ujson.Obj("positions" -> "generated", "layers" -> layers, "top" -> 1)))
+          assertEquals(status, 200, raw)
+          assert(raw.contains("[DONE]"), raw)
+          assertEquals(counting.snapshot().outputRows, List.fill(count * 3)(1))
+      }
+    }
+  }
+
+  test("a generated stream that would read 257 layers is refused before the first pass") {
+    SlidingWindowFixture.modelFile(43, everywhere = true, assistant = true, trained = 128, eos = 16, fullLayers = 257) { file =>
+      withEngine(file) { (counting, _, routes) =>
+        counting.reset()
+        val (status, raw) = postRaw(routes, "/v1/completions", ujson.Obj("prompt" -> "hi", "stream" -> true, "max_tokens" -> 1,
+          "lens" -> ujson.Obj("positions" -> "generated", "layers" -> "all")))
+        assertEquals(status, 400, raw)
+        assert(raw.contains("257 layers") && raw.contains("256"), raw)
+        assertEquals(counting.snapshot(), Counts.Empty)
       }
     }
   }

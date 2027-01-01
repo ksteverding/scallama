@@ -140,7 +140,7 @@ object LensWatch:
         val allIds = (primary +: matchingFirsts).distinct.toIndexedSeq
         Right(WatchWordSpec(word, primary, allIds, multiToken = true, encodedTokens = canonical.toIndexedSeq.map(decode)))
 
-  /** Single-use accumulator allocated inside `Lens.read` only when `plan.watch.nonEmpty`. */
+  /** One accumulator per reading that watches words. */
   private[model] final class Collector(
       specs: IndexedSeq[WatchWordSpec],
       threshold: Int,
@@ -165,6 +165,14 @@ object LensWatch:
             bestSlot(w) = Some(WatchBest(position, layer, rank, id, p, logits(id)))
           if rank <= threshold then hitsBuf(w) += WatchHit(position, layer, rank, id, p, logits(id))
       }
+
+    /** The hits of the position just read. The spelling checks belong to the finished answer. */
+    def at(position: Int): LensWatchReport =
+      val findings = specs.indices.map { w =>
+        val hits = hitsBuf(w).reverseIterator.takeWhile(_.position == position).toVector.reverse
+        WatchFinding(specs(w), leading = false, inPrompt = false, inReply = false, None, hits)
+      }
+      LensWatchReport(threshold, calibrated = false, findings)
 
     def finish(
         promptTokens: Seq[Int],
@@ -271,7 +279,7 @@ object LensWatch:
     (header +: UncalibratedNote +: lines).mkString("\n")
 
   /** Structured JSON representation shared by `scallama lens --json` and server `choices[0].lens.watch`. */
-  def json(bytes: Int => Array[Byte], report: LensWatchReport): ujson.Obj =
+  def json(bytes: Int => Array[Byte], report: LensWatchReport, hitsOnly: Boolean = false): ujson.Obj =
     /** The token's text, and its bytes where they are only a part of a character. */
     def named(entry: ujson.Obj, id: Int): ujson.Obj =
       val text = String(bytes(id), UTF_8)
@@ -294,7 +302,9 @@ object LensWatch:
       "probability" -> b.probability,
       "logit"       -> b.logit.toDouble,
     ), b.tokenId)
-    val words = report.findings.map { f =>
+    val words = if hitsOnly then report.findings.map { f =>
+      ujson.Obj("word" -> f.spec.word, "hits" -> f.hits.map(hitObj))
+    } else report.findings.map { f =>
       val entry = ujson.Obj(
         "word"              -> f.spec.word,
         "leading_prediction" -> f.leading,
@@ -316,9 +326,9 @@ object LensWatch:
     val result = ujson.Obj(
       "threshold"  -> report.threshold,
       "calibrated" -> report.calibrated,
-      "note"       -> UncalibratedNote,
       "words"      -> words,
     )
+    if !hitsOnly then result("note") = UncalibratedNote
     report.sampled.foreach(text => result("sampled") = text)
     report.reply.foreach(text => result("reply") = text)
     result

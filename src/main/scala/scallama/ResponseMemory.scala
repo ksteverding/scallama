@@ -27,6 +27,17 @@ private[scallama] final class ResponseMemory(reserve: Long => Boolean):
     used = needed
   }
 
+  /** The writer gives back the memory of a chunk after flushing it. Only the charges
+    * made here belong to the chunk. The scheduler can still be charging for later rows.
+    */
+  def writing(bytes: Long)(send: => Unit): Unit =
+    lazy val part: ResponseMemory = ResponseMemory { needed =>
+      try { charge(needed - part.capacity); true }
+      catch case _: ResponseMemory.Exceeded => false
+    }
+    try ResponseMemory.scope.withValue(part) { part.charge(bytes); send }
+    finally charge(-part.capacity)
+
 private[scallama] object ResponseMemory:
   // Reserve for the JSON tree and its rendered copies. The allowances are chosen, not measured.
   def envelopeBytes(modelLength: Int): Long = 4096L + 32L * modelLength

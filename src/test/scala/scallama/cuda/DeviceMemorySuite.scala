@@ -123,6 +123,29 @@ class DeviceMemorySuite extends munit.FunSuite with DeviceBlocksFixture:
     arena.release()
   }
 
+  test("a smaller block that the card refuses as well does not end the search for memory") {
+    class Refusing extends Blocks:
+      var refusals = 0
+      override def alloc(bytes: Long): DevPtr =
+        if refusals == 0 then super.alloc(bytes)
+        else
+          refusals -= 1
+          throw CudaError("shortage", outOfMemory = true)
+    val driver = Refusing()
+    val arena = DeviceMemory(driver)
+    val operand = arena.scratch()
+    arena.pass(operand(4 * granule): Unit)
+    for _ <- 1 to DeviceMemory.Late do arena.pass(operand(granule): Unit)
+    // The cache is refused, and then the block of one granule that the idle operand takes for its four.
+    driver.refusals = 2
+    arena.release(arena.alloc(granule))
+    assertEquals((driver.refusals, operand.capacity), (0, 0L))
+    arena.pass(operand(granule): Unit)
+    assertEquals(operand.capacity, granule)
+    arena.release()
+    assertEquals(driver.live.size, 0)
+  }
+
   test("beside a partial pool an operand of a long prompt goes back to what the passes after it ask for") {
     val driver = Blocks()
     val arena = DeviceMemory(driver)

@@ -1,6 +1,7 @@
 package scallama
 
 import scallama.backend.MemoryFault
+import scallama.cuda.CudaError
 import scallama.model.{Input, LayerReader, LogitRows, Transformer}
 import scala.collection.mutable
 import scala.util.{Failure, Success, Try}
@@ -26,7 +27,7 @@ private trait SchedulerCompute:
 
   protected def fatalOf(error: Throwable): Boolean = error match
     case _: VirtualMachineError => true
-    case scallama.cuda.CudaError.Terminal(_) => true
+    case CudaError.Terminal(_) => true
     case _ => false
 
   protected def recordFatal(error: Throwable): Unit = if fatalCleanup.isEmpty then fatalCleanup += error
@@ -88,6 +89,14 @@ private trait SchedulerCompute:
 
   protected def width(job: Job): Int = job.few.fold(model.config.vocabSize)(_.min(model.config.vocabSize))
 
+  protected def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit = passes.profile(ready):
+    checkFatal()
+    CudaError.faultOf(model.backend).foreach(throw _)
+    val fit = ready.exists(_.job.opens) && promptsFit
+    val taking = ready.zip(takes).flatMap((r, take) => takeRows(r, take, fit = fit))
+    checkFatal()
+    if taking.nonEmpty then passes.run(taking, mode)
+
   /** Chooses the pass implementation once. Ordinary passes and assistant passes keep their
     * own preparation, timing and result, including the assistant's timed proposal loop.
     */
@@ -108,7 +117,7 @@ private trait SchedulerCompute:
     }
     def run(batch: Batch, mode: Pass): Unit =
       def pass() = compute(batch, mode, None, failed(batch))
-      if active.size > 1 && drafting.exists(_.assisting.alone) then LayerReader.withoutSolo(pass())
+      if (active.size > 1 || batch.head.job.reading.isDefined) && drafting.exists(_.assisting.alone) then LayerReader.withoutSolo(pass())
       else pass()
     def forget(job: Job): Unit = drafting.foreach(_.forget(job))
     /** Whether prompt lookup should draft for the rest of the answer of `job` (`LookupDrafting.copies`). */
@@ -118,7 +127,7 @@ private trait SchedulerCompute:
     private val ahead = LookupDrafting[model.type](model, options, lookupRequests)
     override def run(batch: Batch, mode: Pass): Unit =
       // A paused prediction needs precisely one ordinary row before it can resume.
-      if predicting.exists(_.paused(batch.head.session)) then super.run(batch, mode)
+      if batch.head.job.reading.isDefined || predicting.exists(_.paused(batch.head.session)) then super.run(batch, mode)
       else
         try ahead.run(batch)(taking => compute(taking, mode, Some(ahead), e => throw e))
         catch case NonFatal(error) => failed(batch)(error)
@@ -137,13 +146,15 @@ private trait SchedulerCompute:
   protected inline def compute(taking: Batch, mode: Pass, inline lookup: Option[LookupDrafting[model.type]], inline onFailure: Throwable => Unit): Unit =
     val started = System.nanoTime()
     // Count active requests before results can retire any of them.
-    val proposing = drafting.filter(ahead => !ahead.assisting.alone || active.size == 1)
+    val reading = taking.head.job.reading
+    val proposing = drafting.filter(ahead => reading.isEmpty && (!ahead.assisting.alone || active.size == 1))
     // The sequences that take a step after this pass sample it from the pass's logits. If the
     // largest few logits are all that any of them needs, only those are requested. The rest
     // then stays on the device. (A spoken answer looks at all of them, and so does a sampler
     // without top-k.)
     val stepping = taking.collect { case part if part.job.pendingCount == 0 => part.job }
     val few      = Option.when(stepping.forall(_.few.isDefined))(stepping.flatMap(_.few).maxOption.getOrElse(1))
+    val tap      = reading.filter(_ => stepping.nonEmpty).map(_.capture(taking.head.inputs.length - 1))
     val parts    = taking.map(part => part.session -> part.inputs)
     val meanwhile = () => settle()
     // A sequence whose drafted tokens the pass checks is asked after every one of its rows.
@@ -157,7 +168,7 @@ private trait SchedulerCompute:
       // The scheduler admitted the mandatory rows. A verifier can have widened them since.
       // Two requests can use the same source number for different clips after rollover.
       val separate = outputs.checking && !model.config.remembers && drafting.nonEmpty && model.placement.exists(_.singleSteps(taking.size))
-      def forward = model.evalRows(parts, i => taking(i).job.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode || separate, scheduled = true,
+      def forward = model.evalRows(parts, i => taking(i).job.sourceRows, outputs, few, meanwhile, retryable, decode = mode == Pass.Decode || separate, scheduled = true, tap = tap,
         coming = taking.collect { case part if part.job.pendingCount > Transformer.MaxLogitRows => part.job.coming(model.maxPass) })
       val alone = outputs.checking && model.config.remembers
       val generation = taking match
@@ -169,7 +180,7 @@ private trait SchedulerCompute:
       else forward
     Try {
       mode match
-        case Pass.Prefill(rows) => model.evalPromptBlock(parts, rows, few, meanwhile, scheduled = true).map(IndexedSeq(_))
+        case Pass.Prefill(rows) => model.evalPromptBlock(parts, rows, few, meanwhile, scheduled = true, tap = tap).map(IndexedSeq(_))
         case Pass.Decode | Pass.Normal | Pass.PairFirst | Pass.PairLast => evaluate
     } match
       case Failure(e) => onFailure(e)
@@ -189,7 +200,7 @@ private trait SchedulerCompute:
         val answering = taking.exists(_.job.completionTokens > 0)
         attempt(idleMemory.passed(idle, rows, nanos, promptRate)): Unit
         markPrompts(taking)
-        val predictor = predicting.filter(_ => taking.length == 1)
+        val predictor = predicting.filter(_ => reading.isEmpty && taking.length == 1)
         loop(taking.length) { index =>
           val part = taking(index)
           val job = part.job

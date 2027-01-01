@@ -69,7 +69,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
   private[scallama] def predictor(limit: Int, fit: Int => Int = identity): NextToken[backend.type] = NextToken[backend.type](stack, gguf, config, maxPass, limit, fit)
   private[model] val layerPass = LayerPass[backend.type](stack, config, gguf, maxBatch, atFirst, placement, positions, longest)
   export layerPass.{maxPass, promptRows, trimResidual, lengthenPasses, longerPassBytes}
-  private val results = PassOutput[backend.type](stack, config, atFirst, placement.flatMap(_.timing))
+  private[model] val results = PassOutput[backend.type](stack, config, atFirst, placement.flatMap(_.timing))
   import results.{last, logits}
   /** The final states of a batch, rows of `dim`: what the decision head reads. */
   private lazy val headRows: Buf        = backend.alloc(Sizes.elements(maxBatch, dim))
@@ -414,10 +414,10 @@ final class Transformer private[model] (val backend: Backend, private[model] val
   private[scallama] def evalTogetherEach(parts: Seq[(Session, Array[Input])], sources: Sources, asked: Seq[Int], k: Option[Int], meanwhile: () => Unit, retryable: Boolean = false, decode: Boolean = false): IndexedSeq[IndexedSeq[Array[Float] | Top]] =
     evalRows(parts, _ => sources, LogitRows(asked), k, meanwhile, retryable, decode, scheduled = false)
 
-  private[scallama] def evalRows(parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, outputs: LogitRows, k: Option[Int], meanwhile: () => Unit, retryable: Boolean, decode: Boolean, scheduled: Boolean, coming: Seq[Array[Input]] = Nil): IndexedSeq[IndexedSeq[Array[Float] | Top]] =
+  private[scallama] def evalRows(parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, outputs: LogitRows, k: Option[Int], meanwhile: () => Unit, retryable: Boolean, decode: Boolean, scheduled: Boolean, coming: Seq[Array[Input]] = Nil, tap: Option[Int => Unit] = None): IndexedSeq[IndexedSeq[Array[Float] | Top]] =
     val asked = outputs.asked
     outputs.validate(parts)
-    pass(parts, sourcesForLane, k, meanwhile, outputs = outputs, retryable = retryable, decode = decode, scheduled = scheduled, coming = coming) {
+    pass(parts, sourcesForLane, k, meanwhile, outputs = outputs, retryable = retryable, decode = decode, scheduled = scheduled, coming = coming, tap = tap) {
       val rows = k.fold[IndexedSeq[Array[Float] | Top]](parts.indices.flatMap { i =>
         // The last row uses the session's row for a step, as in `evalTogether`. The other rows
         // use arrays that only a draft check needs.
@@ -426,8 +426,8 @@ final class Transformer private[model] (val backend: Backend, private[model] val
       outputs.bySequence(rows)
     }
 
-  private[scallama] def evalPromptBlock(parts: Seq[(Session, Array[Input])], rows: Int, few: Option[Int], meanwhile: () => Unit, scheduled: Boolean = false): IndexedSeq[Array[Float] | Top] =
-    pass(parts, _ => Sources.none, few, meanwhile, rows, scheduled = scheduled) {
+  private[scallama] def evalPromptBlock(parts: Seq[(Session, Array[Input])], rows: Int, few: Option[Int], meanwhile: () => Unit, scheduled: Boolean = false, tap: Option[Int => Unit] = None): IndexedSeq[Array[Float] | Top] =
+    pass(parts, _ => Sources.none, few, meanwhile, rows, scheduled = scheduled, tap = tap) {
       few.fold[IndexedSeq[Array[Float] | Top]](readAll(parts))(k => backend.top(logits, parts.size, vocabSize, k.min(vocabSize)))
     }
 
@@ -446,7 +446,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     * inputs of convolutions (LFM, Inkling 2). Copying the matrices of a recurrence costs more
     * than the host saves, so models that have them are not given to the device early.
     */
-  private def pass[A](parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, top: Option[Int], meanwhile: () => Unit, fixedRows: Int = 0, outputs: LogitRows = LogitRows.last(0), retryable: Boolean = false, decode: Boolean = false, scheduled: Boolean = false, coming: Seq[Array[Input]] = Nil)(read: => A): A =
+  private def pass[A](parts: Seq[(Session, Array[Input])], sourcesForLane: Int => Sources, top: Option[Int], meanwhile: () => Unit, fixedRows: Int = 0, outputs: LogitRows = LogitRows.last(0), retryable: Boolean = false, decode: Boolean = false, scheduled: Boolean = false, coming: Seq[Array[Input]] = Nil, tap: Option[Int => Unit] = None)(read: => A): A =
     require(parts.nonEmpty && parts.length <= MaxLogitRows, s"a pass takes 1 to $MaxLogitRows sequences")
     require(causal || parts.forall((session, _) => session.position == 0), "a model that is not causal reads a text in one pass")
     require(parts.forall(_(1).nonEmpty), "every sequence needs at least one input")
@@ -466,7 +466,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     // meanwhile runs after the launches, while the device works. This is as when a step is
     // launched early, before the host reaches it.
     def walk(): A =
-      forward(placed, fixedRows, decode = decode && placement.isDefined)
+      forward(placed, fixedRows, tap, decode = decode && placement.isDefined)
       val ends = firstRows.tail.map(_ - 1)
       results.projectLanes(x, ends, outputs.asked, fixedRows > 0)
       if outputs.checking then meanwhile()
@@ -475,7 +475,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     val steps  = first == 0 && fixedRows == 0 && !outputs.checking && config.memory.forall(_.matrices == 0) && parts.forall((session, inputs) => session.cutAway == 0 && inputs.length == 1)
     evaluated(placed, decode, checked = remembering, retryable) {
       top.foreach(k => backend.claimTop(vocabSize, k.min(vocabSize)))
-      if steps then backend.launchEarly(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile, parts.flatMap((session, _) => session.memory))(walk())
+      if steps && tap.isEmpty then backend.launchEarly(top.fold(vocabSize)(_.min(vocabSize)), parts.map((session, _) => (session.cache, session.position)), meanwhile, parts.flatMap((session, _) => session.memory))(walk())
       else if outputs.checking && !remembering && retryable then VerificationShortage.attempt(this)(parts)(walk())
       else
         if !outputs.checking then meanwhile()
@@ -636,18 +636,12 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     Lens.unfit(this, inputs.length, taps).foreach(reason => throw IllegalArgumentException(reason))
     session.overflow(inputs.length).foreach(throw _)
     val placed = Seq(Part(session, inputs, 0, Sources.none))
-    val states = taps.map(_ => new Array[Float](dim))
+    val lens = LensPass(this, taps, matrices)
     evaluated(placed) {
-      forward(placed, tap = Some(l => Lens.readLayer(stack, x, l, config, maxBatch, taps, states, residuals)), steer = steering)
+      forward(placed, tap = Some(lens.capture(0, residuals)), steer = steering)
       results.project(x, Seq(inputs.length - 1))
       val own = readLogits(0, new Array[Float](vocabSize))
-      matrices.foreach(_.carry(backend, states, taps, onHost = placement.isDefined || backend.expertCache.exists(_.awayBytes > 0L)))
-      val row = new Array[Float](vocabSize)
-      (own, Lens.groups(taps, layers - 1).flatMap { group =>
-        backend.write(last, if group.length == 1 then states(group.head) else group.toArray.flatMap(states(_)), group.length * dim)
-        results.projectLast(group.length)
-        group.indices.map(i => read(own, taps(group(i)), readLogits(i, row)))
-      }.toVector)
+      (own, lens.project(read(own, _, _)))
     }
 
   private def readLogits(row: Int, into: Array[Float]): Array[Float] = into.tap(backend.read(logits, row * vocabSize, _))

@@ -3,12 +3,13 @@ package scallama
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong, AtomicReference, AtomicReferenceArray}
 import java.util.concurrent.locks.LockSupport
+import scallama.model.LensReading
 import scallama.tokenizer.SampledText
 import scala.annotation.tailrec
 import java.io.IOException
 
 private[scallama] enum ResponsePart:
-  case Text(batch: SampledText, probabilities: Seq[TokenLogProb])
+  case Text(batch: SampledText, probabilities: Seq[TokenLogProb], readings: Seq[LensReading] = Nil)
   case Sound(samples: Array[Float])
 
   /** The heap this retains, counting UTF-16 code units, array and object headers and collection
@@ -16,11 +17,12 @@ private[scallama] enum ResponsePart:
     */
   def bytes: Long = this match
     case Sound(samples) => ResponsePart.SoundHeader + ResponsePart.BytesPerSample * samples.length
-    case Text(batch, probabilities) =>
+    case Text(batch, probabilities, readings) =>
       def token(text: String, bytes: Array[Byte]) = ResponsePart.TokenOverhead + 2L * text.length + bytes.length
       val logs = probabilities.foldLeft(0L)((sum, p) => sum + token(p.text, p.bytes) +
         p.top.foldLeft(0L)((n, a) => n + token(a.text, a.bytes)))
-      ResponsePart.TextOverhead + 2L * batch.text.length + 48L * batch.specials.size + logs
+      // The readings have a separate claim on response memory until the writer has sent them.
+      ResponsePart.TextOverhead + 8L * readings.size + 2L * batch.text.length + 48L * batch.specials.size + logs
 
 private[scallama] object ResponsePart:
   val TextOverhead = 144L
@@ -79,9 +81,9 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
       val count = ((limit - ResponsePart.SoundHeader) / ResponsePart.BytesPerSample).min(slice).max(1).toInt
       if samples.length <= count then publish(part)
       else samples.grouped(count).foreach(block => publish(ResponsePart.Sound(block)))
-    case text: ResponsePart.Text if text.probabilities.isEmpty && text.bytes > limit =>
+    case text: ResponsePart.Text if text.probabilities.isEmpty && text.readings.isEmpty && text.bytes > limit =>
       // A flush (including stop-string lookbehind) may span many model passes.
-      // A batch that carries probabilities is indivisible: only the producer knows their text.
+      // A batch that carries probabilities or a reading is indivisible: only the producer knows their text.
       def split(batch: SampledText): Unit =
         val piece = ResponsePart.Text(batch, Nil)
         if piece.bytes <= limit || batch.text.length <= 2 then publish(piece)
@@ -102,10 +104,10 @@ private[scallama] final class OutputHandover(entries: Int, limit: Long, backlog:
     // Claim the tail by identity. Once the reader has taken the tail for transfer, any further
     // text starts a new cell. Special fragments keep their boundaries.
     val merged = part match
-      case ResponsePart.Text(batch, logs) if seq > state.consumed && batch.specials.isEmpty =>
+      case ResponsePart.Text(batch, logs, Nil) if seq > state.consumed && batch.specials.isEmpty =>
         val i = index(seq - 1)
         cells.get(i) match
-          case prior @ ResponsePart.Text(before, earlier) if before.specials.isEmpty &&
+          case prior @ ResponsePart.Text(before, earlier, Nil) if before.specials.isEmpty &&
               before.text.isEmpty == batch.text.isEmpty && earlier.isEmpty == logs.isEmpty &&
               size - ResponsePart.TextOverhead <= available && prior.bytes + size <= 8192 =>
             val joined = ResponsePart.Text(SampledText(before.text + batch.text), earlier ++ logs)

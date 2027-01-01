@@ -465,14 +465,15 @@ private final class DeviceMemory(driver: DeviceBlocks, encoders: Option[EncoderM
 
     /** Gives its block back and then takes a block of `bytes` in its place, from the driver alone
       * or from the workspace, so the memory just freed is available to it. It stays idle or in
-      * use as it was.
+      * use as it was. Where the device refuses that block too, it holds none until a pass asks again:
+      * whoever needs the memory goes on asking the other lenders.
       */
     private[DeviceMemory] def shrink(bytes: Long): Unit =
       if capacity > 0 then
         val previous = held
         held = DeviceMemory.Empty
         retire(previous)
-      if bytes > 0 then hold(if workspace.isEmpty then unlent(bytes) else persistentWork(bytes), bytes)
+      if bytes > 0 then CudaError.unlessShort(if workspace.isEmpty then unlent(bytes) else persistentWork(bytes)).foreach(hold(_, bytes))
 
     /** What outlasts the passes on purpose has a place of its own in the memory plan (the stage
       * of the experts, `DecodedWeights`). It does not count as scratch.

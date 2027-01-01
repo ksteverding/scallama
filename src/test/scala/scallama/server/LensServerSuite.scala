@@ -276,10 +276,20 @@ class LensServerSuite extends munit.FunSuite:
     }
   }
 
-  test("streamed chat and text completions deliver choices[0].lens on the closing chunk before usage and [DONE]") {
+  test("streamed chat and text completions deliver the lens with the tokens and at the finish before usage and [DONE]") {
     Qwen4File { file =>
       withRoutes(file.path.toString) { (engine, routes) =>
         val lensSpec = ujson.Obj("layers" -> "every:2", "positions" -> "generated", "top" -> 4)
+
+        def live(chunks: Seq[ujson.Value], whole: ujson.Value): Unit =
+          val choices = chunks.map(_("choices")(0))
+          val rows = choices.flatMap(_.obj.get("lens")).flatMap(_("content").arr)
+          assertEquals(rows.toVector, whole("choices")(0)("lens")("content").arr.toVector)
+          for part <- choices; lens <- part.obj.get("lens") do
+            val sent = part.obj.get("text").orElse(part.obj.get("delta").flatMap { delta =>
+              delta.obj.get("content").orElse(delta.obj.get("reasoning_content"))
+            })
+            assertEquals(sent.map(_.str), Some(lens("content").arr.map(_("token").str).mkString))
 
         // Chat completion: whole vs streamed (with include_usage).
         val (sWhole, bWhole) = post(routes, "/v1/chat/completions", chat("lens" -> lensSpec))
@@ -298,8 +308,7 @@ class LensServerSuite extends munit.FunSuite:
         val finishChunk = chunks(chunks.length - 2)
         assert(!finishChunk("choices")(0)("finish_reason").isNull, finishChunk.render())
         assertEquals(finishChunk("choices")(0)("lens"), bWhole("choices")(0)("lens"))
-        for earlier <- chunks.dropRight(2) do
-          assert(!earlier("choices")(0).obj.contains("lens"), earlier.render())
+        live(chunks.dropRight(2), bWhole)
         val streamedText = chunks.dropRight(1).flatMap(_("choices")(0)("delta").obj.get("content")).map(_.str).mkString
         assertEquals(streamedText, bWhole("choices")(0)("message")("content").str)
 
@@ -315,8 +324,7 @@ class LensServerSuite extends munit.FunSuite:
         val textFinish = textChunks.last
         assert(!textFinish("choices")(0)("finish_reason").isNull, textFinish.render())
         assertEquals(textFinish("choices")(0)("lens"), bWholeT("choices")(0)("lens"))
-        for earlier <- textChunks.dropRight(1) do
-          assert(!earlier("choices")(0).obj.contains("lens"), earlier.render())
+        live(textChunks.dropRight(1), bWholeT)
         val joinedText = textChunks.map(_("choices")(0)("text").str).mkString
         assertEquals(joinedText, bWholeT("choices")(0)("text").str)
 

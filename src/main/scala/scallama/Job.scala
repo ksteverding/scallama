@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.{ContextOverflow, Input, Rows, SourceId, SpeculativeGenerator}
+import scallama.model.{ContextOverflow, GeneratedLens, Input, Rows, SourceId, SpeculativeGenerator}
 import scallama.sampling.{ConstrainedSampler, Sampler}
 import scallama.tokenizer.{SampledText, SpecialToken, Tokenizer, Utf8Assembler}
 import java.util.concurrent.CompletableFuture
@@ -22,7 +22,7 @@ import scala.util.control.NonFatal
 private final class Job(
     val request: CompletionRequest, val prompt: Encoded, onText: SampledText => Unit, metrics: Metrics, tokenizer: Tokenizer, rests: Seq[Int] = Nil,
     val aloud: Option[SpeechSink] = None, val constrained: Option[ConstrainedSampler] = None,
-    onTokens: Seq[TokenLogProb] => Unit = _ => (), silent: Set[Int] = Set.empty,
+    onTokens: Seq[TokenLogProb] => Unit = _ => (), silent: Set[Int] = Set.empty, val reading: Option[GeneratedLens] = None,
 ):
   private val scope = WorkScope.current
   private val memory = ResponseMemory.current
@@ -61,8 +61,8 @@ private final class Job(
   private val owedTokens      = mutable.ArrayBuffer.empty[TokenLogProb]
   private val generatedTokens = mutable.ArrayBuffer.empty[Int]
 
-  /** Speech, constraints and log probabilities all need the dense target scores. */
-  def few: Option[Int] = if aloud.nonEmpty || constrained.exists(_.active) || request.logProbs.nonEmpty then None else sampler.few
+  /** Speech, a streamed lens, constraints and log probabilities need the dense target scores. */
+  def few: Option[Int] = if reading.nonEmpty || aloud.nonEmpty || constrained.exists(_.active) || request.logProbs.nonEmpty then None else sampler.few
 
   private def noteLogProbs(logits: Array[Float] | Top, token: Int): Unit =
     request.logProbs match
@@ -236,16 +236,16 @@ private final class Job(
       text ++= piece
       owed ++= piece
 
-  /** Hands the caller the text and log-probability entries made since the last time. */
+  /** Hands the caller the text, lens readings and log probabilities made since the last time. */
   def deliver(): Unit =
-    if !ended && (owed.nonEmpty || owedTokens.nonEmpty) then
+    if !ended && (owed.nonEmpty || owedTokens.nonEmpty || reading.exists(_.waiting)) then
       val made = if owedTokens.isEmpty then Nil else owedTokens.toVector
       owedTokens.clear()
       val piece = owed.result()
       owed.clear()
       val batch = SampledText(piece, spans(text.length - piece.length))
       output match
-        case Some(ring) => ring.offer(ResponsePart.Text(batch, made))
+        case Some(ring) => ring.offer(ResponsePart.Text(batch, made, reading.fold(Seq.empty)(_.drain())))
         case None =>
           Job.delivering {
             if made.nonEmpty then onTokens(made)
@@ -263,6 +263,7 @@ private final class Job(
     * `token` that the request asks for.
     */
   def accept(token: Int, logits: Array[Float] | Top, inThought: Boolean): Boolean =
+    reading.foreach(_.accept(completionTokens, token, logits, silent(token)))
     noteLogProbs(logits, token)
     accept(token, inThought)
 
@@ -332,7 +333,7 @@ private final class Job(
       logProbs = entries.toSeq,
       stoppedBy = stoppedBy,
       stopSequence = stopSequence,
-      lens = None,
+      lens = reading.map(_.finish(generatedTokens.toSeq, text.result())),
     )
     if scope.nonEmpty then terminal = Some(answer) else result.complete(Right(answer)): Unit
 

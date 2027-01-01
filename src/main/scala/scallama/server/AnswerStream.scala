@@ -1,6 +1,7 @@
 package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, Prompt, Rejection, TokenLogProb}
+import scallama.model.LensReading
 import scallama.tokenizer.{BoundedJson, ResponseEvent, ResponseReader, SampledText, ToolChoice}
 import java.io.IOException
 import scala.collection.mutable.ArrayBuffer
@@ -16,6 +17,7 @@ private[server] object AnswerStream:
   private[server] trait StreamWriter:
     /** Whether a client can tell commentary from the text of the answer. */
     def commentaryApart: Boolean = false
+    def useRetry(): Unit = ()
     def start(events: Events): Unit
     def piece(piece: ResponseEvent, events: Events, logProbs: => Seq[TokenLogProb] = Nil): Unit
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: Events, logProbs: => Seq[TokenLogProb] = Nil): Unit
@@ -94,6 +96,7 @@ private[server] object AnswerStream:
                   conclude(output, result, output.release(), trailing)
                 case Right(retried) =>
                   val reason = answer.finish(retried)
+                  writer.useRetry()
                   held.foreach((piece, logs) => write(piece, logs))
                   conclude(answer, retried, reason)
             case _ => conclude(output, result, reason)
@@ -131,10 +134,12 @@ private[server] object AnswerStream:
   /** Runs one completion into a stream handover. Text goes to `feed` and log probabilities
     * go to `tokens`. The reader shows the client that a silent stream is alive.
     */
-  private[server] def generate(ring: scallama.OutputHandover, events: Events, tokens: Seq[TokenLogProb] => Unit = _ => ())(
+  private[server] def generate(ring: scallama.OutputHandover, events: Events, tokens: Seq[TokenLogProb] => Unit = _ => (),
+      readings: (Seq[LensReading], String) => Unit = (_, _) => ())(
       run: CompletionRequest => Either[Rejection, CompletionResult])(request: CompletionRequest)(feed: SampledText => Unit): Either[Rejection, CompletionResult] =
     ring.reading({
-      case scallama.ResponsePart.Text(batch, logs) =>
+      case scallama.ResponsePart.Text(batch, logs, rows) =>
+        readings(rows, batch.text)
         tokens(logs)
         if batch.text.nonEmpty then feed(batch)
       case _: scallama.ResponsePart.Sound => throw IllegalStateException("sound in a text completion")

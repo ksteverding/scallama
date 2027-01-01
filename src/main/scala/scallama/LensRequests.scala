@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.{Input, Lens, LensAsk, LensPlan, LensPositions, LensReading, LensWatch, WatchFinding}
+import scallama.model.{GeneratedLens, Input, Lens, LensAsk, LensPlan, LensPositions, LensReading, LensWatch, Transformer, WatchFinding}
 import java.util.concurrent.CompletableFuture
 
 /** Readings of a lens ([[scallama.model.Lens]]), asked for by themselves or together with an answer. */
@@ -41,6 +41,21 @@ private[scallama] object LensRequests:
     val reply = new CompletableFuture[Either[Rejection, LensReading]]
     engine.submit(Command.Lens(plan, reply, salt), reply)
 
+  /** The old finish chunk covers the prefix a separate reading could have read. */
+  private def prefix(engine: Engine, first: LensPlan, room: Int): Int =
+    val layers = first.taps.map(_.layer)
+    (1 to room).takeWhile(Lens.projections(engine.config, layers, _) <= MostProjections).length
+
+  /** Other requests wait for just one position at a time. Limit each step, and keep at most
+    * 256 positions for readers of the finish chunk. Later positions still go out as they come.
+    */
+  def stream(engine: Engine, model: => Transformer, prompt: Array[Input], ask: LensAsk): Either[Rejection, GeneratedLens] =
+    if ask.steer.isDefined then Left(Rejection.Unsupported("steering is experimental and only available in 'scallama lens'"))
+    else plan(engine, prompt, ask, most = MostProjections).map { first =>
+      val room = (engine.slotContext - prompt.length + 1).min(MostProjections)
+      GeneratedLens(model, first, prefix(engine, first, room))
+    }
+
   /** Looks at the lens of a completion request before its answer is written. The result reads it once
     * the tokens of the answer are there. Of a long answer it reads the first tokens, as many as the
     * context and [[MostProjections]] allow.
@@ -69,7 +84,7 @@ private[scallama] object LensRequests:
       case LensPositions.Generated => planned(most = MostProjections).map { first =>
         // The state behind the last input chooses one token more.
         val room  = engine.slotContext - prompt.length + 1
-        val most  = (1 to room).takeWhile(Lens.projections(engine.config, first.taps.map(_.layer), _) <= MostProjections).length
+        val most  = prefix(engine, first, room)
         val promptTokens = prompt.toSeq.flatMap(_.fold(Option(_))((_, _) => None))
         (answer, reply) =>
           val shown = answer.take(most)

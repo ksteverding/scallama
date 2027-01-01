@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange
 import java.nio.charset.StandardCharsets.UTF_8
 import scallama.{CompletionRequest, Engine, Prompt, TokenLogProb}
 import scallama.decision.DecisionRequest
-import scallama.model.JacobianLens
+import scallama.model.{JacobianLens, LensPositions}
 import scallama.tokenizer.{Media, Message, ReasoningEffort, Role, SampledText}
 import java.util.Base64
 import scala.collection.mutable
@@ -232,10 +232,12 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
     val drain = () => { val now = made.toSeq; made.clear(); now }
     ingress.streaming(ex) { ring =>
       val content = Option.when(reply.chat && parsed.request.lens.exists(_.watch.nonEmpty))(new StringBuilder)
-      val writer = ChatEvents.Writer(reply, reading => Some(LensOption.content(engine.tokenizer, reading, lensName, content.map(_.result()))), content)
+      val live = Option.when(parsed.request.lens.exists(_.positions == LensPositions.Generated))(LensDeltas(engine.tokenizer, lensName, parsed.request.strictTool.nonEmpty))
+      val writer = ChatEvents.Writer(reply, reading => Some(LensOption.content(engine.tokenizer, reading, lensName, content.map(_.result()))), content, live)
       lazy val events: AnswerStream.Events = ingress.events(ex, () => ring.ask(), Option.when(reply.chat)(() => writer.alive(events)))
       def generate(request: CompletionRequest)(feed: SampledText => Unit) =
-        AnswerStream.generate(ring, events, tokens => made ++= tokens)(request => engine.complete(request)())(request)(feed)
+        AnswerStream.generate(ring, events, tokens => made ++= tokens, (rows, text) => live.foreach(_.add(rows, text, request eq parsed.request)))(
+          request => engine.complete(request)())(request)(feed)
       AnswerStream.streamEvents(parsed, engine.reader, writer, events,
         Some(feed => generate(IdenticalCall.withoutTools(parsed.request))(feed)),
         drain, ingress.refuseBeforeStart(ex))(generate(parsed.request))

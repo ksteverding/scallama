@@ -52,16 +52,17 @@ private[server] object ChatEvents:
         sink(ujson.Obj("tool_calls" -> ujson.Arr.from(deltas)), "")
 
   /** The chat-completions SSE writer. `lens` puts what a lens has read into the shape of the answer, which
-    * takes the model's tokenizer. The last chunk carries it.
+    * takes the model's tokenizer. A generated stream also sends readings with their text.
     */
   private[server] final class Writer(reply: Reply, lens: LensReading => Option[ujson.Obj] = _ => None,
-      content: Option[StringBuilder] = None) extends AnswerStream.LiveWriter:
+      content: Option[StringBuilder] = None, live: Option[LensDeltas] = None) extends AnswerStream.LiveWriter:
     override def commentaryApart: Boolean = true
+    override def useRetry(): Unit = live.foreach(_.useRetry())
     private val sink = DeltaSink()
     private var started = false
 
-    private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb], read: Option[LensReading] = None): String =
-      reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs)), read.flatMap(lens)).render()
+    private def chunk(delta: ujson.Obj, text: String, finish: ujson.Value, logProbs: Seq[TokenLogProb], read: Option[ujson.Obj]): String =
+      reply.chunk(delta, text, finish, Option.when(logProbs.nonEmpty)(LogProbsJson.content(logProbs)), read).render()
 
     def start(events: AnswerStream.Events): Unit = if !started then
       started = true
@@ -75,12 +76,17 @@ private[server] object ChatEvents:
     def piece(piece: ResponseEvent, events: AnswerStream.Events, logProbs: => Seq[TokenLogProb] = Nil): Unit =
       sink.write(piece, (delta, text) => {
         content.foreach(_.append(text))
-        events(chunk(delta, text, ujson.Null, logProbs))
+        def send(read: Option[ujson.Obj]): Unit = events(chunk(delta, text, ujson.Null, logProbs, read))
+        live.fold(send(None))(_.write(piece)(send))
       })
 
     def finish(result: CompletionResult, reason: String, includeUsage: Boolean, events: AnswerStream.Events,
         logProbs: => Seq[TokenLogProb] = Nil): Unit =
-      finishLines(reply, events, chunk(ujson.Obj(), "", reason, logProbs, result.lens), Option.when(includeUsage)(usage(result)))
+      live.foreach(_.finish())
+      val report = result.lens.flatMap(lens)
+      if live.nonEmpty && result.lens.flatMap(_.answer).exists(_.size < result.completionTokens) then
+        report.foreach(_("truncated") = true)
+      finishLines(reply, events, chunk(ujson.Obj(), "", reason, logProbs, report), Option.when(includeUsage)(usage(result)))
 
     def fail(refusal: HttpError, events: AnswerStream.Events): Unit =
       events.end(Seq(refusal.json().render()))

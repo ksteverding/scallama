@@ -18,7 +18,7 @@ import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
   * One dedicated thread runs all model work. A CUDA context belongs to one OS thread, and the
   * model's scratch memory serves one forward pass at a time. That thread runs a scheduler.
   * Requests from any thread, including virtual threads, are admitted into free sequence slots.
-  * Every step advances all active sequences in one forward pass, so concurrent requests share
+  * A step normally advances all active sequences in one forward pass, so concurrent requests share
   * the cost of reading the weights. A sequence that is still reading its prompt contributes
   * one chunk of the prompt per step. A sequence that is generating contributes one token per
   * step.
@@ -295,9 +295,11 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       _       <- logProbsRefusal(native, spoken = false)
       grammar <- constraints.sampler(native)
       encoded <- prompts.encode(native)
-      lens    <- native.lens.traverse(LensRequests.beside(this, encoded.inputs, _, native.cacheSalt))
+      live     = native.lens.filter(a => a.positions == LensPositions.Generated && OutputHandover.current.isDefined)
+      reading <- live.traverse(LensRequests.stream(this, loaded.decoder.get, encoded.inputs, _))
+      lens    <- native.lens.filterNot(live.contains).traverse(LensRequests.beside(this, encoded.inputs, _, native.cacheSalt))
       rests    = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
-      job      = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens)
+      job      = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens, reading = reading.headOption)
       result  <-
         try submit(Command.Generate(job), job.result)
         catch case interrupted: InterruptedException =>

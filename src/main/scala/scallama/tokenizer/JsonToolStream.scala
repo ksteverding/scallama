@@ -5,7 +5,7 @@ import scala.annotation.tailrec
 import scala.util.Try
 
 /** Recognizes incremental tool headers and validates complete native JSON envelopes. */
-private[tokenizer] object JsonToolStream:
+private[scallama] object JsonToolStream:
   enum Header:
     case Pending, Other
     case Named(name: String, argumentsAt: Int)
@@ -31,6 +31,17 @@ private[tokenizer] object JsonToolStream:
     case t: ChatTemplate.Qwen3Family if t.toolSyntax.exists(_.jsonArguments) => Some(qwen)
     case ChatTemplate.Llama3         => Some(llama)
     case _                           => None
+
+  /** Where the name was written verbatim in a JSON call, after any opening marker.
+    * The Llama header also accepts the narrower Qwen form. The name itself can be
+    * "name" or "function", so a search for the spelling can find the key instead.
+    */
+  def nameAt(text: StringBuilder, name: String): Option[Int] =
+    val brace = text.indexOf("{")
+    if brace < 0 then None
+    else
+      val m = llama.matcher(text).region(brace, text.length)
+      Option.when(m.lookingAt() && m.group(1) == s""""$name"""")(m.start(1) + 1)
 
   def readHeader(format: Pattern, text: CharSequence): Header =
     val m = format.matcher(text)

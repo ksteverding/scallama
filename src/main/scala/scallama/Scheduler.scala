@@ -106,7 +106,7 @@ private final class Scheduler(
   protected var promptRate = Option.empty[Double]
   // Cleared to stop the scheduler loop.
   private var running = true
-  private val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()
+  protected val passes = if promptLookup then LookupPasses(lookupRequests) else Passes()
 
   if sharing && model.placement.isEmpty then model.backend.onKvShortage(() => reclaimIdle())
 
@@ -224,11 +224,11 @@ private final class Scheduler(
   }
 
   protected def ordinary(job: Job): Boolean = model.config.causal && draft.isEmpty && assistant.isEmpty && job.ordinaryText
-  private def canWiden(job: Job): Boolean = model.backend.widthIndependent || !options.keepsWidth(job.request.sampling)
+  private def canWiden(job: Job): Boolean = job.reading.isEmpty && (model.backend.widthIndependent || !options.keepsWidth(job.request.sampling))
 
   private final case class Saved(job: Job, scores: Array[Float] | Top)
   private def saved(command: Command, session: model.Session): Option[Saved] = command match
-    case Command.Generate(job) if ordinary(job) =>
+    case Command.Generate(job) if ordinary(job) && job.reading.isEmpty =>
       val prompt = job.prompt.inputs
       val needed = if job.request.maxTokens <= 0 || (prompt.length == session.contextSize && !session.slides) then 0 else width(job)
       session.promptOutput(prompt, needed).map(Saved(job, _))
@@ -421,7 +421,7 @@ private final class Scheduler(
           val ordered = aloud.copy(onSound = samples => { job.deliver(); if !job.ended then aloud.onSound(samples) })
           speaking(job) = Talk(speaker, marks, prompt.last, ordered, job.sampler, job.request.sampling.seed)
         // Behind an image or sound, and for a spoken answer, a request takes plain steps.
-        val proposer = if media || command.aloud then None else draft.map(Left(_)).orElse(assistant.map(bind => Right(bind(session))))
+        val proposer = if media || command.aloud || job.reading.nonEmpty then None else draft.map(Left(_)).orElse(assistant.map(bind => Right(bind(session))))
         activate(job, session) {
           proposer match
             case Some(small) if job.constrained.isEmpty && canWiden(job) =>
@@ -461,9 +461,7 @@ private final class Scheduler(
       case Success(true) => retire(r); false
       case Failure(error) => failedStep(r, error); false
 
-  /** One forward pass for all active sequences. While any sequence is generating, passes are
-    * kept short so that its stream does not stall behind a long prompt.
-    */
+  /** A streamed lens takes a pass of its own. The remaining sequences still step together. */
   private def step(): Unit =
     active.filter(_.job.ended).foreach(r => retire(r))
     val live       = served()
@@ -471,13 +469,22 @@ private final class Scheduler(
       case (r, i) if withSlot(r)(prefixes.ready(r.job, r.session, live.iterator.take(i).map(_.job), all)) => r
     }
     openHeld(live.diff(ready))
+    val decoding = live.exists(_.job.hasDecodeRow)
+    if ready.exists(_.job.reading.nonEmpty) then
+      val (apart, joint) = ready.partition(_.job.reading.nonEmpty)
+      apart.foreach(r => advance(Vector(r), decoding))
+      if joint.nonEmpty then advance(joint, decoding)
+    else advance(ready, decoding)
+    relieve()
+
+  private def advance(ready: Vector[Running], decoding: Boolean): Unit =
     val limit = ready match
       case Vector(r) if !stableBatching && r.job.pendingCount > model.maxPass && r.job.prompt.sources.isEmpty =>
         val rows = r.job.pendingCount
         // Replay after a certified prefix can leave just one row, which uses the single-row route.
         model.promptRows(if naturalPasses && rows % model.maxPass == 1 then rows - 1 else rows)
       case _ => model.maxPass
-    val batch = if live.exists(_.job.hasDecodeRow) then sharedBatch(promptRate, model.maxPass) else limit
+    val batch = if decoding then sharedBatch(promptRate, model.maxPass) else limit
     // The rows that were drafted go behind their sequences' tokens, whatever else the pass holds.
     val drafted    = passes.fit(ready)
     def normal(group: Vector[Running]): Unit =
@@ -496,15 +503,6 @@ private final class Scheduler(
       runBatch(decode, Vector.fill(decode.length)(1), Pass.Decode)
       for pack <- blocks.packs(prompts)(r => r.session.position -> r.job.pendingCount) do
         runBatch(pack.map(_.job), pack.map(_.take), Pass.Prefill(pack.head.rows))
-    relieve()
-
-  private def runBatch(ready: Seq[Running], takes: Seq[Int], mode: Pass): Unit = passes.profile(ready):
-    checkFatal()
-    scallama.cuda.CudaError.faultOf(model.backend).foreach(throw _)
-    val fit = ready.exists(_.job.opens) && promptsFit
-    val taking = ready.zip(takes).flatMap((r, take) => takeRows(r, take, fit = fit))
-    checkFatal()
-    if taking.nonEmpty then passes.run(taking, mode)
 
   /** Takes a request out of the scheduler. It is detached first, so that a second call does
     * nothing and a cleanup that fails cannot leave it running. Each step runs on its own. A

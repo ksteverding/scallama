@@ -546,7 +546,7 @@ layers as the command, including a warning when the file names no model.
 At a position of the prompt (`"generated": false`) a layer lists what would come after the token there.
 For a piece the model picked (`"generated": true`) it lists what could stand in its place. `rank` is then the place of the picked piece
 itself among all tokens of that layer, 1 for the likeliest. `watch` hit
-positions match `content[*].position`. A hit names the piece measured in `token`, and has its
+positions use the same numbering as `content[*].position`. A hit names the piece measured in `token`, and has its
 `bytes` where it is only a part of a character. When `multi_token` is true,
 only the first piece was checked. Each spelling has two independent checks, `in_prompt` and
 `in_reply`, even outside the top ten or with `"positions": "last"`. The latter uses the whole
@@ -557,13 +557,41 @@ See [Usage](usage.md#the-logit-lens) for word boundaries and variants.
 when `watch` is present. Its search knows the `top` tokens that the request asked for. Saved server replies from 0.5
 do not record whether punctuation was masked. For those files the page uses the order of the saved lists.
 
-Once the answer is written, the lens evaluates the text again from the first position asked for. A model with
+With `"stream": true` and `"positions": "generated"`, the lens reads the same pass that chooses
+each token. The last input of the prompt chooses the first token. This request steps alone,
+without drafts. Other requests can still step together. As with any change of batch size,
+[rounding can change a close choice](limitations.md#repeatability-of-answers). A separate
+reading can also round differently when it projects several positions together.
+
+Read `choices[0].lens.content` on each text or chat delta that has it. The first generated
+position is the prompt length. A delta can carry several positions, for example when two
+tokens complete one character. A token waits for its last byte. A stop can cut it short,
+or the chat reader can consume some of it as syntax. Only complete tokens that reach the
+client verbatim get a live entry. A tool call held for a possible retry waits for the choice
+of reply. With `watch`, each delta with a reading also gives the threshold, `calibrated` and
+`lens.watch.words[*]` with just `word` and this delta's `hits`. A hit is a prediction. Wait for
+the finish to check whether the spelling occurs in the reply.
+
+For clients that read only the chunk with `finish_reason`, that chunk still gives a grid of
+sampled tokens, including pieces withheld from the reply. It repeats the prefix that fits
+the separate reading below, up to 256 tokens. This bounds the second copy even when only
+intermediate layers were requested. If any positions are left out it says
+`"truncated": true` in `lens`. This limit applies only to the copy. The finish report for
+`watch` covers all sampled positions, even beyond that prefix, and uses the complete
+delivered text for `in_reply`. To collect live entries or hits once, skip the finish chunk.
+
+For other requests the lens evaluates the text again from the first position asked for. A model with
 recurrent layers begins at the last end of a message before it. What comes before that is in the cache, unless
 another request has taken the slot since. With `"stream": true` the reading comes with the chunk that
 has the `finish_reason`. Other requests wait for a reading once, between two of their steps. An early position
 of a long text makes that wait long.
 
-**Limits.** A reading may take 256 output projections. The server counts one for each position of the last
+**Limits.** Other requests wait for one position at a time in a generated stream. Each step
+may read up to 256 layers. The server refuses a wider reading before starting. Each layer
+takes one output projection per token. The last layer of a logit lens shares the projection
+that chose the token. The limit starts over with the next token.
+
+A separate reading may take 256 output projections. The server counts one for each position of the last
 layer, and one for up to 32 positions of any other layer. It counts as if one pass read every position. A long
 reading that takes several passes can need a few more. A request for more is refused before
 the answer is written. Of a long answer the lens reads the first tokens, as many as fit. It reads text only,

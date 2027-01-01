@@ -26,7 +26,7 @@ private[server] final class AudioStream(parsed: Parsed, reply: ChatEvents.Reply,
         event.end(Seq(refusal.json().render()))
     try
       val said = ring.reading({
-        case ResponsePart.Text(batch, _) if batch.text.nonEmpty =>
+        case ResponsePart.Text(batch, _, _) if batch.text.nonEmpty =>
           part(ujson.Obj("content" -> batch.text, "audio" -> ujson.Obj("id" -> id, "transcript" -> batch.text)), batch.text)
         case _: ResponsePart.Text => ()
         case ResponsePart.Sound(samples) =>

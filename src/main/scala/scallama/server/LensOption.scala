@@ -5,7 +5,7 @@ import scallama.model.{LensAsk, LensLayers, LensPositions, LensReading, LensToke
 import scallama.tokenizer.Tokenizer
 
 /** The `"lens"` option of `/v1/chat/completions` and `/v1/completions`, parallel to `logprobs` and
-  * `top_logprobs`. The engine reads the lens once the answer is there.
+  * `top_logprobs`.
   */
 private[server] object LensOption:
   import JsonFields.Result
@@ -76,7 +76,7 @@ private[server] object LensOption:
     * token. For an answer (`generated`) they are the ones that would stand in its place, and `rank` is the
     * place of the token itself among all of them.
     */
-  def content(tokenizer: Tokenizer, reading: LensReading, lensName: Option[String] = None, reply: Option[String] = None): ujson.Obj =
+  def content(tokenizer: Tokenizer, reading: LensReading, lensName: Option[String] = None, reply: Option[String] = None, live: Boolean = false): ujson.Obj =
     val byRow = reading.cells.groupBy(_.position)
     val rows  = byRow.keys.toSeq.sorted
     // A token of the answer was chosen one position before its own.
@@ -103,6 +103,6 @@ private[server] object LensOption:
       val hits = report.findings.iterator.map(_.hits.length.toLong).sum
       ResponseMemory.current.foreach(_.charge((report.findings.length + hits) * ResponseMemory.TokenEntry))
       val delivered = reply.fold(report)(LensWatch.withReply(report, _))
-      result("watch") = LensWatch.json(tokenizer.bytes, delivered)
+      result("watch") = LensWatch.json(tokenizer.bytes, delivered, hitsOnly = live)
     }
     result

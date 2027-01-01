@@ -38,6 +38,7 @@ class DeliveredReplySuite extends munit.FunSuite:
           val reply = parts.map(_("text").str).mkString
           assertEquals(reply, expected, clues(positions, stream, stop))
           val lens = parts.last("lens")
+          if positions == "last" then assert(parts.init.forall(!_.obj.contains("lens")))
           if positions == "generated" then assertEquals(lens("content")(0)("token").str, " beta")
           assertEquals(lens("watch")("reply").str, reply)
           assertEquals(lens("watch")("sampled").str, " beta")
@@ -60,6 +61,8 @@ class DeliveredReplySuite extends munit.FunSuite:
           def joined(key: String) = messages.flatMap(_.obj.get(key)).map(_.str).mkString
           assertEquals(joined("reasoning_content"), "bee")
           assertEquals(joined("content"), "feed")
+          // Neither event delivered the complete sampled token with its channel markers.
+          if stream then assert(parts.init.forall(!_.obj.contains("lens")))
           assertEquals(inReply(parts.last("lens")), Map("bee" -> false, "feed" -> true), clues(stream))
       }
     }

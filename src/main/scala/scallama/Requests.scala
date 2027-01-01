@@ -134,7 +134,7 @@ final case class CompletionRequest(
       */
     @unroll logProbs: Option[Int] = None,
     @unroll oneCall: Boolean = false,
-    /** What a lens is to read once the answer is there ([[CompletionResult.lens]]). */
+    /** What a lens is to read with the answer ([[CompletionResult.lens]]). */
     @unroll lens: Option[LensAsk] = None,
 ):
   def constrainedNativeTools: Boolean = autoTools.nonEmpty || coderTools.nonEmpty || gemmaTools.nonEmpty || lfmTools.nonEmpty

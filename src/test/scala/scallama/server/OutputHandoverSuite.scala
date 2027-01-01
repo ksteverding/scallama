@@ -21,9 +21,9 @@ class OutputHandoverSuite extends munit.FunSuite:
       val text = new StringBuilder
       var records = Vector.empty[Int]
       ring.reading {
-        case ResponsePart.Text(batch, tokens) =>
-          records ++= tokens.map(_.token)
-          text ++= batch.text
+        case part: ResponsePart.Text =>
+          records ++= part.probabilities.map(_.token)
+          text ++= part.batch.text
         case _ => fail("unexpected audio")
       }(OutputHandover.await(CompletableFuture.completedFuture(())))
       (refused, text.result(), records)
@@ -137,7 +137,7 @@ class OutputHandoverSuite extends munit.FunSuite:
         next = false
         ring.offer(ResponsePart.Text(SampledText("b"), Nil))
     val result = ring.reading {
-      case ResponsePart.Text(batch, _) => seen ++= batch.text
+      case part: ResponsePart.Text => seen ++= part.batch.text
       case _ => fail("unexpected audio")
     }(OutputHandover.await(CompletableFuture.completedFuture("done")))
     assertEquals(result, "done")
@@ -205,7 +205,7 @@ class OutputHandoverSuite extends munit.FunSuite:
     for _ <- 0 until count do ring.offer(ResponsePart.Text(SampledText(word), Nil))
     val seen = new StringBuilder
     ring.reading {
-      case ResponsePart.Text(batch, _) => seen ++= batch.text
+      case part: ResponsePart.Text => seen ++= part.batch.text
       case _ => fail("unexpected audio")
     }(OutputHandover.await(CompletableFuture.completedFuture(())))
     assertEquals(seen.result(), word * count)
@@ -242,7 +242,8 @@ class OutputHandoverSuite extends munit.FunSuite:
             finally if resumes || producer.isCompletedExceptionally then resume.countDown()
           }): Runnable)
           try ring.reading {
-            case ResponsePart.Text(batch, _) => ingress.streamWrite {
+            case part: ResponsePart.Text => ingress.streamWrite {
+              val batch = part.batch
               entered.countDown()
               require(resume.await(12, TimeUnit.SECONDS))
               seen ++= batch.text
