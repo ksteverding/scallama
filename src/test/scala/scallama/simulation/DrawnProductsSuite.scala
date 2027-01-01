@@ -115,7 +115,7 @@ class DrawnProductsSuite extends CardSuite, DrawnCases:
     kind <- if exact || way.isDefined then SoftCard.kinds.take(1) else SoftCard.kinds
   do
     test(s"products of any type and shape $name are the sums they stand for${kind.fold("")(k => s", card $k")}") {
-      SoftCard.as(kind) {
+      onCard(kind) {
         Using.resource(CudaBackend(exact = exact, productsBy = way))(card => check(6 * Types.size)(product(exact, way))(_.wrong(card, exact)))
       }
     }

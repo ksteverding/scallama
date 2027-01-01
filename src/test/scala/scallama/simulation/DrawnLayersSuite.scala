@@ -97,7 +97,7 @@ class DrawnLayersSuite extends CardSuite, DrawnCases:
     kind <- if exact || way.isDefined then SoftCard.kinds.take(1) else SoftCard.kinds
   do
     test(s"attention of any shape $name is the processor's${kind.fold("")(k => s", card $k")}") {
-      SoftCard.as(kind) {
+      onCard(kind) {
         Using.resources(CudaBackend(exact = exact, kvCacheType = format, attentionBy = way), CpuBackend(kvCacheType = format)) { (card, processor) =>
           check(2 * HeadDims.size)(attention)(_.apart(card, processor, if exact then 1e-4 else 5e-3))
         }
@@ -151,7 +151,7 @@ class DrawnLayersSuite extends CardSuite, DrawnCases:
 
   for exact <- Seq(false, true); kind <- if exact then SoftCard.kinds.take(1) else SoftCard.kinds do
     test(s"experts of any type in any form are the processor's${if exact then ", exact" else ""}${kind.fold("")(k => s", card $k")}") {
-      SoftCard.as(kind) {
+      onCard(kind) {
         check(2 * Stored.size)(experts) { drawn =>
           val expected = Using.resource(CpuBackend())(drawn.outputs(_))
           val got      = Using.resource(CudaBackend(exact = exact, expertCacheBytes = drawn.pool))(drawn.outputs(_))

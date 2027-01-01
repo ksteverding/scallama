@@ -111,7 +111,7 @@ class DrawnBlocksSuite extends CardSuite, DrawnCases:
     kind <- if exact || format == KvCacheType.Q8 then SoftCard.kinds.take(1) else SoftCard.kinds
   do
     test(s"chosen blocks $name are the processor's${kind.fold("")(k => s", card $k")}") {
-      SoftCard.as(kind) {
+      onCard(kind) {
         Using.resources(CudaBackend(exact = exact, kvCacheType = format), CpuBackend(kvCacheType = format))((card, processor) => check(24)(blocks(exact, alike = exact || format == KvCacheType.Q8))(_.wrong(card, processor)))
       }
     }
