@@ -594,6 +594,23 @@ class PullSuite extends MadeUpStore:
     assertEquals(filesOf(root), Nil)
   }
 
+  for family <- Seq("gpt-oss", "mistral3") do
+    store.test(s"the template that the store keeps beside a $family file without one is the model's") { root =>
+      val previous = sys.props("user.home")
+      try
+        System.setProperty("user.home", root.toString)
+        put(root.resolve(".ollama/models"), "registry.ollama.ai/library/beside/1b",
+          "model" -> gguf("general.architecture" -> family), "template" -> "{{ .Messages }}".getBytes)
+        MadeUpGguf.withFile(Seq("general.architecture" -> Meta.Str(family)), Nil) { file =>
+          assertEquals(ModelStore.chatTemplate("beside:1b", file), Some("{{ .Messages }}"))
+        }
+        // What the file itself says comes first.
+        MadeUpGguf.withFile(Seq("general.architecture" -> Meta.Str(family), "tokenizer.chat_template" -> Meta.Str("its own")), Nil) { file =>
+          assertEquals(ModelStore.chatTemplate("beside:1b", file), Some("its own"))
+        }
+      finally System.setProperty("user.home", previous): Unit
+    }
+
   store.test("a store's chat template over the limit is refused before it is read") { root =>
     val previous = sys.props("user.home")
     val oversized = new Array[Byte]((1 << 20) + 1)

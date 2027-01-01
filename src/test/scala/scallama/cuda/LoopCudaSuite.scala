@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Fixtures, Inkling2Fixtures, LoopChecks}
+import scallama.{CardSuite, Fixtures, Inkling2Fixtures, LoopChecks}
 import scallama.gguf.GgufFile
 import scallama.model.inkling2.Inkling2Config
 import scala.concurrent.duration.*
@@ -10,9 +10,9 @@ import scala.util.Using
   * the model's gate in `kernels.cu`) against the reference pass on the tiny model: the checks
   * of `LoopOpsSuite`. Skipped where there is no card.
   */
-class LoopCudaSuite extends munit.FunSuite:
+class LoopCudaSuite extends CardSuite:
   // The first run on a card compiles its kernels.
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
 
   /** Float32 throughout in exact mode; without it products and caches are in half precision. */
   private val modes = Seq(true -> 1e-3, false -> 2e-2)

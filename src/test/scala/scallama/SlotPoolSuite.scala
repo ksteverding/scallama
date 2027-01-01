@@ -17,9 +17,9 @@ import scala.util.Using
 /** One memory for all slots (`SlotPool`), at the shortage itself: pools of a few pages, on the
   * processor's backend, whose caches of shared pages are counted as a card's are.
   */
-class SlotPoolSuite extends munit.FunSuite:
+class SlotPoolSuite extends CardSuite:
   // A card test serves several schedulers one after another, and the first use of a card prepares its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(150, "s")
+  override val cardLimit = scala.concurrent.duration.Duration(150, "s")
   private val page = KvPages.BlockSize
 
   /** A pass as the backend saw it: the sequences it held, the requests that ran and waited for a
@@ -527,7 +527,7 @@ class SlotPoolSuite extends munit.FunSuite:
 
   test("a cache in one piece is promised the row behind a draft, and idle conversations give way for it") {
     // The doors a draft takes its rows through: that of a prompt lookup and a prediction, and that of an assistant.
-    for door <- Seq[(SessionRoom, Int) => Boolean](_.reserveOptional(_), _.draftRoom(_)) do
+    for door <- Seq[(SessionRoom, Int) => Boolean](_.reserveOptional(_), (room, rows) => room.draft(rows - 1, throw _).contains(rows - 1)) do
       serving(Some(SlotPool(32, spare = 8, allowance = 8)), slots = 4, whole = true) { s =>
         val idle = s.job(300, 5, 4)
         val long = s.job(17 * page, 1, 300)

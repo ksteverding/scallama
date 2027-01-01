@@ -1,5 +1,6 @@
 package scallama.audio
 
+import scallama.Sizes
 import scallama.backend.{Activation, Backend, ByDistance, Clamped, Loudness, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
 import Spectrogram.{Hop, PaddedTransform as Transform}
@@ -128,7 +129,7 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
     val after: Weight            = gain(s"$prefix.ln2")
     /** What a query adds to its score for a key `distance` rows back: `Reach + 1` rows. */
     val distances: Buf =
-      val made = backend.alloc((Reach + 1) * width)
+      val made = backend.alloc(Sizes.elements(Reach + 1, width))
       backend.write(h, Gemma4AudioEncoder.distances(Reach + 1, width), (Reach + 1) * width)
       backend.matmul(h, Reach + 1)(weights.half(s"$prefix.attn_k_rel.weight") -> made)
       made
@@ -138,7 +139,7 @@ final class Gemma4AudioEncoder(val model: Gemma4Audio, val backend: Backend) ext
   private val grids =
     val frames = model.frames(Gemma4Audio.Stretch * model.rate)
     val sizes  = stems.toIndexedSeq.scanLeft((frames, bands, 1))((grid, stem) => ((grid(0) + 1) / 2, (grid(1) + 1) / 2, stem.conv.out))
-    sizes.map((time, pitch, channels) => backend.alloc(time * pitch * channels))
+    sizes.map((time, pitch, channels) => backend.alloc(Sizes.elements(time, pitch, channels)))
   private val enter  = weights.float32("a.input_projection.weight")
   private val blocks = IArray.tabulate(model.layers)(Layer(_))
   private val (leave, leaveBias) = (clamped("a.pre_encode.out"), weights.vector("a.pre_encode.out.bias"))

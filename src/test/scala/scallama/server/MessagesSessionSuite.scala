@@ -4,13 +4,13 @@ import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Engine, EngineOptions, Fixtures, WorkQueue}
+import scallama.{CardSuite, Engine, EngineOptions, Fixtures, WorkQueue}
 import scallama.model.ModelStore
 
 /** Two turns of an agent over `/v1/messages` on a card, the way Claude Code sends them. */
-class MessagesSessionSuite extends munit.FunSuite:
+class MessagesSessionSuite extends CardSuite:
   // A first load on a cold cache compiles kernels and measures routes before the model runs.
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
 
   private final case class Answer(content: Seq[ujson.Value], stop: String, read: Int, cached: Int):
     def prompt: Int = read + cached

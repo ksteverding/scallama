@@ -1,7 +1,8 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{EmbeddingCancellation, withValue}
-import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, ForeignRows, KeptAfter, KvCacheType, KvLayout, KvPages, Span, StablePass}
+import scallama.backend.{AxisPositions, Backend, CpuBackend, CpuKvRows, Heads, ForeignRows, KeptAfter, KvCacheType, KvLayout, KvPages, MemoryFault, Span, StablePass}
 import scallama.gguf.GgufFile
 import scala.collection.mutable
 import scala.util.control.NonFatal
@@ -18,12 +19,21 @@ private[scallama] trait LayerReader:
   def before(layer: Int, rows: Int): Unit = ()
   /** Layer `layer` has left the `rows` rows of the pass in `LayerPass.x`. */
   def after(layer: Int, rows: Int): Unit
+  /** Gives up its memory and with it the reading, and says whether it could. */
+  def giveBack(): Boolean
 
 private[scallama] object LayerReader:
   // The scheduler can send just one sequence to a pass while others wait for its prefix.
   private val paused = ScopedValue.newInstance[Boolean]()
   def withoutSolo[A](work: => A): A = paused.withValue(true)(work)
   def solo: Boolean = !paused.isBound
+
+  /** `work` of `reader` inside a pass. A reader only looks at what the pass computes: where it finds no
+    * memory to do so, it goes and the pass goes on.
+    */
+  private[model] def reading(reader: LayerReader)(work: LayerReader => Unit): Unit =
+    try work(reader)
+    catch case error if MemoryFault.allocationFailed(error) && reader.giveBack() => ()
 
 /** Global layer numbers and sequence positions have the same meaning on both devices. The keys
   * and values of a staged layer leave the card for the processor's cache. A run of several rows
@@ -185,6 +195,17 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     else if session.position > start then session.truncate(start): Unit
     if chunked && session.position != start && !(pair && session.position == 0) then session.damaged.set(true)
 
+  /** Refuses what a pass cannot do together, before it changes any of the sequences.
+    * @param contexts of the sequences
+    * @param checking whether it checks proposals
+    */
+  def admit(contexts: Seq[Int], checking: Boolean): Unit =
+    // NemoChonk's layers read each sequence by itself.
+    require(config.nemo.isDefined || contexts.map(config.choosesBlocks).distinct.sizeIs == 1,
+      "sequences of one pass all read chosen blocks or none does: give them contexts on one side of what attention reads whole")
+    require(!checking || config.memory.isEmpty || contexts.sizeIs == 1 && backend.keepsAfter,
+      "a model that remembers checks the proposals of one sequence at a time, on a backend that keeps its states between them")
+
   def checkBatch(parts: Seq[(Transformer#Session, Array[Input])], outputs: LogitRows, scheduled: Boolean): Unit =
     if placement.exists(_.residentPair) && !scheduled && parts.size > 1 then LayerSplit.checkBatch(parts)
     else for i <- parts.indices if !outputs.reserved(i, scheduled) do parts(i)(0).overflow(parts(i)(1).length).foreach(throw _)
@@ -229,7 +250,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     private val packed = cpu.kvFormat == KvCacheType.Q8
 
     private lazy val whole = WholeText[cpu.type, layers.type](layers, config, maxBatch)
-    private lazy val textInput = cpu.alloc(maxBatch * dim)
+    private lazy val textInput = cpu.alloc(Sizes.elements(maxBatch, dim))
     def text(rows: IndexedSeq[TextRows], cache: CpuBackend.Kv): Unit =
       whole.advance(textInput, rows, 0 until p.count, cache, identity)
 
@@ -241,10 +262,10 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
 
     // Read only the used rows. Reuse these arrays across the layers of this shape in the pass.
     private final class Bridge(n: Int, qWidth: Int, kvWidth: Int):
-      private lazy val queries = new Array[Float](n * qWidth)
-      private val keys = new Array[Float](n * kvWidth)
-      private val values = new Array[Float](n * kvWidth)
-      private lazy val result = new Array[Float](n * qWidth)
+      private lazy val queries = new Array[Float](Sizes.elements(n, qWidth))
+      private val keys = new Array[Float](Sizes.elements(n, kvWidth))
+      private val values = new Array[Float](Sizes.elements(n, kvWidth))
+      private lazy val result = new Array[Float](Sizes.elements(n, qWidth))
 
       /** The attention of layer `l` for the runs of a batch. The keys and values of all runs come
         * down to the processor, for the cache that later tokens are decoded from. The runs of
@@ -329,7 +350,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     val bridge = prefix.filter(_ => streaming || overlap.nonEmpty).map(_.bridges)
     def inside(start: Int, count: Int) = if count == n then attention else attention.flatMap(_.within(start, count))
 
-    lazy val residual = new Array[Float](n * dim)
+    lazy val residual = new Array[Float](Sizes.elements(n, dim))
     def processor(host: HostLayers, l: Int): Unit =
       for (start, count) <- chunks do DenseTiming(timing, "host-other")(host.run(l, embedded, n, start, count, inside(start, count), fixed))
       addition(l).foreach(extra => scallama.loop(n * dim)(i => embedded(i) += extra(i)))
@@ -345,7 +366,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
     val activeReader = reader.filter(r => !r.singleSequenceOnly || LayerReader.solo && runs.forall(_.cache == runs.head.cache))
     def cardLayer(l: Int): Unit =
       if l <= first then stage.foreach(s => DenseTiming(timing, "stage-wait", true)(s.select(l)))
-      activeReader.foreach(_.before(l, n))
+      activeReader.foreach(LayerReader.reading(_)(_.before(l, n)))
       val extra = addition(l)
       for chunk <- cardBatches do
         val start = chunk.start
@@ -365,7 +386,7 @@ private[model] final class LayerPass[B <: Backend & Singleton](val stack: Layers
         }
         if n != count && inPlace.isEmpty then backend.copy(to, 0, x, start * dim, count * dim)
       tap.foreach(_(l))
-      activeReader.foreach(_.after(l, n))
+      activeReader.foreach(LayerReader.reading(_)(_.after(l, n)))
     def enter(): Unit =
       // A split enters with the rows left by its host layers, once per overlap group.
       if placement.nonEmpty then DenseTiming(timing, "residual")(backend.write(x, embedded, n * dim))

@@ -135,6 +135,9 @@ final case class ModelConfig(
     */
   def indexMemory(context: Int): Option[MemorySize] = indexMemory(context, context)
 
+  /** Whether a sequence of `context` positions can outgrow what attention reads whole, so that an indexer chooses its blocks. */
+  private[scallama] def choosesBlocks(context: Int): Boolean = indexer.exists(context > _.exactUntil)
+
   /** The indexer's memory while the sequence has room for `held` of its `context` positions. */
   def indexMemory(context: Int, held: Int): Option[MemorySize] =
     indexer.filter(context > _.exactUntil).map(_.memory(held, keepsRawKeys))
@@ -205,10 +208,10 @@ final case class ModelConfig(
   def qDim: Int =
     scallama.Sizes.product(attention.map(_.headDim).max, heads)(
       s"${architecture.id}.attention.head_count and the widest head width give more query values than a width can hold")
-  def kvDim: Int = attention.map(a => a.kvHeads * a.headDim).max
+  def kvDim: Int = attention.map(_.kvWidth).max
 
   /** Width of the keys and values each layer caches: nothing for one that borrows them. */
-  def kvWidths: IArray[Int] = attention.map(a => if a.borrowed.isDefined then 0 else a.kvHeads * a.headDim)
+  def kvWidths: IArray[Int] = attention.map(a => if a.borrowed.isDefined then 0 else a.kvWidth)
 
 object ModelConfig:
   // Use the same affine LayerNorm epsilon for direct construction and absent metadata. Chosen, not measured.
@@ -279,7 +282,7 @@ object ModelConfig:
     }
     // A looped model's file gives the count once for every layer, the same for all.
     private val looped = arch == Inkling2Loop
-    private val heads = optional[IArray[Int]]("attention.head_count").filter(_ => looped).fold(required[Int]("attention.head_count"))(_.max)
+    private val heads = optional[IArray[Int]]("attention.head_count").filter(each => looped && each.nonEmpty).fold(required[Int]("attention.head_count"))(_.max)
     require(heads > 0, s"${arch.id}.attention.head_count is $heads, where the model needs at least one head")
 
     // The target model stops before the optional prediction blocks. They use their own cache.
@@ -288,10 +291,8 @@ object ModelConfig:
       val predictedLayers = optional[Int]("nextn_predict_layers").getOrElse(0)
       require(declaredLayers >= 0 && predictedLayers >= 0,
         s"${arch.id}.block_count is $declaredLayers and nextn_predict_layers is $predictedLayers, where neither can be negative")
-      try Math.subtractExact(declaredLayers, predictedLayers)
-      catch case _: ArithmeticException =>
-        throw IllegalArgumentException(s"${arch.id}.block_count leaves more layers than a count can hold after nextn_predict_layers")
-    require(layers >= 0, s"${arch.id}.block_count leaves $layers layers after nextn_predict_layers, which is not a layer count")
+      declaredLayers - predictedLayers
+    require(layers > 0, s"${arch.id}.block_count leaves $layers layers after nextn_predict_layers, where the model needs at least one")
     private val flint = Option.when(arch == Flint)(FlintConfig(g, layers))
 
     // Every layer the model says it runs must be in the tensor directory. A count read from
@@ -363,6 +364,7 @@ object ModelConfig:
       case Some(_) =>
         perLayer("attention.recurrent_layers").map(_.map(_ != 0)).getOrElse {
           val interval = optional[Int]("full_attention_interval").getOrElse(4)
+          require(interval > 0, s"${arch.id}.full_attention_interval is $interval, where it must be positive")
           IArray.tabulate(layers)(l => (l + 1) % interval != 0)
         }
     // Every call of a looped layer keeps its own convolution state for the pass it runs in.
@@ -468,7 +470,7 @@ object ModelConfig:
     // to the keys and values of the last layer before it that has its own and is of the same
     // kind, windowed or not.
     private val own = layers - optional[Int]("attention.shared_kv_layers").getOrElse(0)
-    require(own == layers || (own >= 2 && !windowed(own - 1) && windowed(own - 2)), "layers that share keys and values in an order that is not known")
+    require(own == layers || (own >= 2 && own < layers && !windowed(own - 1) && windowed(own - 2)), "layers that share keys and values in an order that is not known")
     private def borrowed(l: Int) = Option.when(l >= own)(if windowed(l) then own - 2 else own - 1)
 
     private def shape(l: Int): AttentionShape =

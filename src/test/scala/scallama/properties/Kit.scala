@@ -1,5 +1,6 @@
 package scallama.properties
 
+import scallama.CardSuite
 import java.util.Random
 import scala.util.control.NonFatal
 
@@ -181,7 +182,7 @@ object Property:
     sys.env.get("SCALLAMA_PROPERTY_CASES").flatMap(_.toIntOption).filter(_ > 0).getOrElse(default)
 
 /** A suite that checks properties; a failing case is reported with its shrunk trace. */
-trait PropertySuite extends munit.FunSuite:
+trait PropertySuite extends CardSuite:
   /** One test that checks every property of `target` in one pass over the cases. */
   def checkAll[T <: Target](name: String, target: T, defaultCases: Int, minCommands: Int, maxCommands: Int): Unit =
     test(name)(runProperties(target, target.properties, defaultCases, minCommands, maxCommands))

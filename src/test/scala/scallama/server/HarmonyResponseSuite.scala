@@ -15,7 +15,7 @@ import scala.util.Using
 class HarmonyResponseSuite extends GptOssFixture:
   import Fixtures.ok
   // A first load on a cold cache compiles kernels and measures routes before the model runs.
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
   import Harmony.*
   import PromptParityCases.{formats, lookup}
 

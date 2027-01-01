@@ -4,14 +4,14 @@ import java.lang.foreign.{Arena, MemorySegment}
 import java.util.concurrent.ThreadFactory
 import scala.collection.mutable
 import scala.util.Using
-import scallama.ExpertFixture
+import scallama.{CardSuite, ExpertFixture}
 import scallama.backend.ExpertBias
 import scallama.gguf.{Dequant, GgmlType, Recode, TensorInfo}
 
 /** A copy of the experts in host memory gives the card and the processor what the file gives them. One test asks a card's driver. */
-class PinnedExpertsSuite extends munit.FunSuite:
+class PinnedExpertsSuite extends CardSuite:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val (count, dim, hidden) = (3, 512, 256)
 
   private def tensor(rows: Int, cols: Int, t: GgmlType, seed: Int)(using arena: Arena) =
@@ -308,7 +308,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
     Using.resources(Arena.ofShared(), Driver()) { (arena, driver) =>
       given Arena = arena
       val source = tensor(1024, 2048, GgmlType.Q8_0, 7).data
-      val host   = PinnedExperts.Host(driver, PinnedExperts.Read(0L, 1L, 0L))
+      val host   = PinnedExperts.Host(driver, PinnedExperts.Read(FileBytes(0L), FileBytes(1L), FileBytes(0L)))
       val memory = host.allocate(source.byteSize())
       assertEquals(memory.address() % 4096, 0L)
       memory.copyFrom(source)
@@ -384,6 +384,19 @@ class PinnedExpertsSuite extends munit.FunSuite:
     }
   }
 
+  test("a driver that is lost at the page tried first is reported, and no thread ends without a word") {
+    Using.resource(Arena.ofShared()) { arena =>
+      given Arena = arena
+      val layers = filed(2)
+      val host   = new Host(arena, room = Long.MaxValue, locks = true):
+        override def lock(pages: MemorySegment): Boolean = throw CudaError("cuMemHostRegister failed: the device is lost", terminal = true)
+      pinning(layers, host) { (_, said) =>
+        assertEquals(layers.map(_.isPinned), Seq(false, false))
+        assert(said.contains("the device is lost"), said)
+      }
+    }
+  }
+
   test("when giving back locked pages fails partway, close retries only the pages the driver still holds") {
     Using.resource(Arena.ofShared()) { arena =>
       given Arena = arena
@@ -428,7 +441,7 @@ class PinnedExpertsSuite extends munit.FunSuite:
   test("a host pins only what leaves room for what the model still reads from its files and an eighth of its memory") {
     val gib = 1L << 30
     // Qwen4: files of 36 GB, 20 of them experts, of which 8 are on the card.
-    val read = PinnedExperts.Read(files = 36 * gib, experts = 20 * gib, onCard = 8 * gib)
+    val read = PinnedExperts.Read(files = FileBytes(36 * gib), experts = FileBytes(20 * gib), onCard = FileBytes(8 * gib))
     assertEquals((read.after(0L), read.after(20 * gib)), (28 * gib, 16 * gib))
     def all(available: Long, total: Long) = PinnedExperts.spare(20 * gib, read.after(20 * gib), Some(available * gib), Some(total * gib))
     assert(all(available = 60, total = 64) && all(available = 46, total = 50))

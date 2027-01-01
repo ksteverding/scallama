@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Fixtures, Lfm2MoeFixture}
+import scallama.{CardSuite, Fixtures, Lfm2MoeFixture}
 import scallama.backend.{CpuBackend, ExpertCacheUse, HostMemory}
 import scallama.gguf.GgufFile
 import scallama.model.{DenseRequest, Input, ModelConfig, Transformer}
@@ -8,10 +8,10 @@ import scala.concurrent.duration.*
 import scala.util.Using
 
 /** LFM2.5 with all experts on the card, and with misses served by the processor or uploads. */
-class Lfm2MoeSuite extends munit.FunSuite:
+class Lfm2MoeSuite extends CardSuite:
   import Lfm2MoeFixture.*
 
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
   private val prompt = Array.tabulate(136)(i => (i * 7 + i / 5) % Vocabulary)
   private val parts = Seq(prompt.take(130), prompt.slice(130, 135), Array(prompt(135)))
   private val total = Experts * (Layers - DenseLayers)

@@ -57,7 +57,7 @@ object NemoChonkPromptSuite:
       val chat = Prompt.Chat(messages, thinking, tools, reasoningEffort = effort)
       // The publisher renders this history without the tools. Admission checks it separately.
       val prompt = if name == "no user" then encoder.encodeText(template.renderParts(messages, thinking, tools))
-        else encoder.encode(chat, json = schema).ok
+        else encoder.encode(chat, autoTools = false, schema).ok
       thinking -> prompt.inputs.toVector.map(_.fold(identity)((_, _) => sys.error("unexpected media")))
 
 class NemoChonkPromptSuite extends munit.FunSuite:

@@ -9,6 +9,9 @@ import java.util.{Collections, IdentityHashMap}
 trait MemoryFault:
   def outOfMemory: Boolean
 
+  /** The memory that it is about, in words for a user. */
+  def memory: String = "memory"
+
   /** Whether the device cannot continue after this failure. Nothing above a backend recovers
     * from it.
     */

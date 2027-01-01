@@ -4,15 +4,15 @@ import java.lang.Float.{float16ToFloat, floatToFloat16}
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.collection.mutable
 import scala.util.{Try, Using}
-import scallama.{ExpertFixture, Fixtures, dot}
+import scallama.{CardSuite, dot, ExpertFixture, Fixtures}
 import scallama.backend.StablePass
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.Architecture
 
-class ProductTilesSuite extends munit.FunSuite:
+class ProductTilesSuite extends CardSuite:
   // Three sets of kernels, each of which may have to be compiled first.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   private val formats = Seq(GgmlType.Q4_K -> "q4_k", GgmlType.Q5_K -> "q5_k", GgmlType.Q6_K -> "q6_k")
   private lazy val integerTiles = Using.resource(Driver())(_.hasIntegerTensorCores)
 

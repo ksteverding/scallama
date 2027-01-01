@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{CpuBackend, CpuKvRows, CpuQ8Kv, Heads, ForeignRows, KvCacheType, KvLayout, Span}
 import java.lang.foreign.{Arena, ValueLayout}
@@ -10,7 +10,7 @@ import scala.util.{Random, Using}
 /** Attention on the card to rows a processor cache holds (`Backend.overRows`), against the
   * card's attention to the same rows in a cache of its own.
   */
-class HostAttentionSuite extends munit.FunSuite:
+class HostAttentionSuite extends CardSuite:
   private val (heads, kvHeads, headDim) = (4, 2, 64)
   private val width = kvHeads * headDim
   private val shape = Heads(heads, kvHeads, headDim, Int.MaxValue)

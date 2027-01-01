@@ -242,7 +242,7 @@ object LightningConfig:
       "ssm_out.weight" -> Signature(Matrix, dim, mamba.inner),
     )
     val expected = globals ++ attention.indices.flatMap { i =>
-      val block = Block(dim, query, attention(i).kvHeads * attention(i).headDim, experts, shared, latent)
+      val block = Block(dim, query, attention(i).kvWidth, experts, shared, latent)
       def signatures(rules: Map[String, Rule]) = rules.map((name, rule) => name -> rule(block))
       val branch = blocks.lift(i) match
         case Some(Mamba(_))  => recurrence

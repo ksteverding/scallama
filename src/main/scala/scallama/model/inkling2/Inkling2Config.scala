@@ -1,5 +1,6 @@
 package scallama.model.inkling2
 
+import scallama.Sizes
 import scallama.backend.Activation
 import scallama.gguf.{GgufFile, MetaReader}
 import scallama.model.Architecture
@@ -50,7 +51,7 @@ final case class Inkling2Config(
   /** A sequence keeps this many key-and-value cache slots: one for every visit of every layer.
     * Each core layer gets one slot for each pass.
     */
-  def slotCount: Int = nLayer + (nPasses - 1) * (coreEnd - coreStart)
+  def slotCount: Int = nLayer + Sizes.elements(nPasses - 1, coreEnd - coreStart)
 
   /** The layer whose weights the engine's visit `visit` runs. The engine counts visits in the
     * order they run: the layers before the loop, the loop's layers once for each pass, then the
@@ -58,7 +59,8 @@ final case class Inkling2Config(
     */
   def layerOf(visit: Int): Int =
     val span = coreEnd - coreStart
-    if visit < coreStart then visit else if visit < coreStart + nPasses * span then coreStart + (visit - coreStart) % span else visit - (nPasses - 1) * span
+    val again = Sizes.elements(nPasses - 1, span)
+    if visit < coreStart then visit else if visit < coreEnd + again then coreStart + (visit - coreStart) % span else visit - again
 
   /** How many positions back the engine's visit `visit` reads, counting its own position:
     * all of them where its layer has no window.

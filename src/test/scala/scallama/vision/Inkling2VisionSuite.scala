@@ -1,7 +1,7 @@
 package scallama.vision
 
 import scala.util.Using
-import scallama.{Fixtures, MadeUpGguf}
+import scallama.{CardSuite, Fixtures, MadeUpGguf}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import scallama.gguf.TensorInfo
@@ -11,9 +11,9 @@ import scallama.gguf.TensorInfo
   * with the matrices that end a layer's branches multiplied by its gains and rounded to half precision, as
   * the engine holds them.
   */
-class Inkling2VisionSuite extends munit.FunSuite:
+class Inkling2VisionSuite extends CardSuite:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val dim = 12
 
   private def open[A](limit: Int = 8)(check: ImageInput => A): A =

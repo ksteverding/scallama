@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.CardSuite
 import scallama.backend.{CpuBackend, CpuQ8Kv, KvCacheType, KvLayout, KvOut, KvPool, Span}
 import scallama.cuda.CudaError
 import java.lang.reflect.{InvocationTargetException, Proxy}
@@ -14,7 +15,7 @@ import scala.util.{Try, Using}
   *  - its newest rows behind them, moved down by what was taken out, at their positions.
   * A ring holds the newest rows it has room for, each where its new row says.
   */
-abstract class SessionPagingTests(format: KvCacheType) extends munit.FunSuite:
+abstract class SessionPagingTests(format: KvCacheType) extends CardSuite:
   private val backend        = CpuBackend(kvCacheType = format)
   private val width          = 4
   private val context        = 600

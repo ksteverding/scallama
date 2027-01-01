@@ -1,6 +1,7 @@
 package scallama
 
 import scallama.gguf.{GgmlType, GgufFile, MetaValue, TensorInfo}
+import java.lang.foreign.ValueLayout
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
@@ -82,6 +83,12 @@ private[scallama] object MadeUpGguf:
       Using.resource(GgufFile.open(path))(run)
     finally Files.delete(path)
 
+  /** The entries and the tensors of a file, to be written again with something changed. */
+  def parts(path: Path): (Seq[(String, Meta)], Seq[Tensor]) = Using.resource(GgufFile.open(path)) { file =>
+    (file.metadata.toSeq.map((key, value) => key -> meta(value)),
+      file.storedTensors.values.toSeq.map(t => Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq)))
+  }
+
   /** The model of `whole` as `parts` files in `folder`, as `gguf-split` writes them: part i
     * has the tensors `tensors(i)`, the first alone has the model's metadata.
     */
@@ -112,7 +119,13 @@ private[scallama] object MadeUpGguf:
     }
     require(!header || tensors.forall(t => t.f32.isEmpty && t.raw.isEmpty))
     val dataBytes = if header then 0L else offsets.last
-    val buffer    = ByteBuffer.allocate((1 << 16) + dataBytes.toInt).order(ByteOrder.LITTLE_ENDIAN)
+    val listed    = metadata.iterator.map(_._2).collect {
+      case Meta.Strings(words)  => words.iterator.map(w => 8 + 4 * w.length).sum
+      case Meta.Ints(numbers)   => 4 * numbers.size
+      case Meta.Floats(numbers) => 4 * numbers.size
+      case Meta.Wides(numbers)  => 8 * numbers.size
+    }.sum
+    val buffer    = ByteBuffer.allocate((1 << 16) + listed + dataBytes.toInt).order(ByteOrder.LITTLE_ENDIAN)
     def string(text: String): Unit =
       val raw = text.getBytes(UTF_8)
       buffer.putLong(raw.length).put(raw): Unit

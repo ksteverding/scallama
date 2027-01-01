@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.{Fixtures, MadeUpGguf}
+import scallama.{CardSuite, Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor, decoderMetadata, denseDecoder}
 import scallama.cuda.DenseBudget
 import scallama.gguf.{GgmlType, GgufFile, Recode, TensorInfo}
@@ -12,7 +12,7 @@ import scala.util.Using
   * is free: the arithmetic without a device, the count of local models where they are there,
   * and that a backend says it before it compiles anything where there is a device.
   */
-class FootprintSuite extends munit.FunSuite:
+class FootprintSuite extends CardSuite:
   private val mb = 1_000_000L
 
   // Two layers of 1,000 bytes a position each, one of which keeps the last 512 positions only.

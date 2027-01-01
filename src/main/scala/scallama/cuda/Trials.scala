@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import java.util.concurrent.atomic.AtomicReference
 import scallama.backend.TrialConditions
 
 /** What load-time measurements share: an input to multiply, a timer, and what a trial
@@ -97,8 +98,14 @@ private final class Trials(driver: Driver, kernels: Kernels, remembered: Option[
   def away(elsewhere: Option[DevPtr]): Unit = elsewhere.foreach(driver.zero(_, beyondCache))
 
 private object Trials:
+  /** Which of so many ways counts as the fastest. The tests deal this out on a card that has no speed of its own: nothing
+    * is run to be timed there, nothing that was found is kept, and a test that fails takes the same ways again.
+    */
+  val dealt: AtomicReference[Option[Int => Int]] = AtomicReference(None)
+  private val Dealt = 1e-4
+
   final class CacheProbe(measure: => Long):
-    lazy val beyondCache: Long = accepted("the L2 cache")(measure).getOrElse(Stretches.last)
+    lazy val beyondCache: Long = dealt.get.fold(accepted("the L2 cache")(measure))(deal => Some(Stretches(deal(Stretches.size)))).getOrElse(Stretches.last)
 
   /** Runs a load-time measurement. A measurement that finds no memory for its operands
     * leaves its question unmeasured: the routes that need no measurement still serve,
@@ -152,7 +159,12 @@ private object Trials:
     val upper = eligible.map(t => t.seconds + t.scatter).min
     eligible.find(t => t.seconds - t.scatter <= upper).getOrElse(eligible.head)
 
-  final class Timer(synchronize: () => Unit, now: () => Long = System.nanoTime):
+  object Timer:
+    /** By the machine's clock, or as the ways are dealt out. A test that brings a clock is timed by that in any case. */
+    def apply(synchronize: () => Unit): Timer = new Timer(synchronize, () => System.nanoTime, dealt.get)
+    def apply(synchronize: () => Unit, now: () => Long): Timer = new Timer(synchronize, now, None)
+
+  final class Timer(synchronize: () => Unit, now: () => Long, deal: => Option[Int => Int]):
     private def elapsed(run: => Unit, before: => Unit): Double =
       before
       synchronize()
@@ -166,7 +178,11 @@ private object Trials:
       * Select the launch outside the clock, including for its untimed first run.
       */
     def compare[A](ways: Seq[A], before: A => Unit, select: A => Unit = (_: A) => (), runs: Int = Runs)(run: A => Unit): Vector[Timing[A]] =
-      relative(roundsOf(ways, before, select, runs)(run))(_.exists(t => t.seconds <= 0 || t.scatter > t.seconds / 5))
+      deal match
+        case None => relative(roundsOf(ways, before, select, runs)(run))(_.exists(t => t.seconds <= 0 || t.scatter > t.seconds / 5))
+        case Some(pick) =>
+          val first = pick(ways.size)
+          ways.toVector.zipWithIndex.map((way, i) => Timing(way, if i == first then Dealt else 2 * Dealt))
 
     private def roundsOf[A](ways: Seq[A], before: A => Unit, select: A => Unit, runs: Int)(run: A => Unit): Vector[Timing[A]] =
       require(runs > 0 && runs % 2 == 0)
@@ -206,7 +222,7 @@ private object Trials:
         synchronize()
         Vector.fill(runs)(elapsed(run, before)).sorted
       def noisy(times: Vector[Double]) = times.head <= 0 || times(runs / 2) > 1.5 * times.head
-      (if compared then relative(measure)(noisy) else checked(measure)(noisy)).head
+      deal.fold((if compared then relative(measure)(noisy) else checked(measure)(noisy)).head)(pick => Dealt * (1 + pick(Runs)))
 
     /** Has the device do `run` again and again for a moment before a series of trials.
       * It keeps two effects that are not how the card works from being timed. After a
@@ -219,7 +235,7 @@ private object Trials:
       * starts in three.)
       */
     def warm(run: => Unit): Unit =
-      val until = now() + Warming
+      val until = now() + (if deal.isEmpty then Warming else 0L)
       @scala.annotation.tailrec def go(): Unit =
         run
         synchronize()

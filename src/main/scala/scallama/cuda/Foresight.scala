@@ -3,6 +3,7 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.lang.invoke.MethodHandle
+import scallama.Sizes
 import scallama.backend.{Closing, EarlyLaunches}
 import scallama.loop
 import scala.annotation.{nowarn, tailrec}
@@ -511,12 +512,12 @@ private[cuda] object Foresight:
     */
   final class Program:
     private val functions  = new Array[Long](Capacity)
-    private val dimensions = new Array[Int](ShapeInts * Capacity)
+    private val dimensions = new Array[Int](Sizes.elements(ShapeInts, Capacity))
     private val arities    = new Array[Int](Capacity)
     private val groups     = new Array[Int](Capacity)
-    private val words      = new Array[Long](Capacity * MaxArgs)
+    private val words      = new Array[Long](Sizes.elements(Capacity, MaxArgs))
     private val fixedArgs  = mutable.ArrayBuffer.empty[Int]
-    private val inputs     = new Array[Long](2 * MaxInputs)
+    private val inputs     = new Array[Long](Sizes.elements(2, MaxInputs))
     private var held       = 0
     private var fed        = 0
     private var pageAddress = false

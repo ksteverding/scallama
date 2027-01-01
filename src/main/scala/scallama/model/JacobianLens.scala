@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{dot, loop, runs}
 import scallama.backend.{Backend, MemoryFault}
 import scallama.gguf.{Dequant, GgmlType, GgufError, GgufFile, TensorInfo}
@@ -51,7 +52,7 @@ final class JacobianLens private (
       // one row at a time: CUDA then stays on kernels for single rows and keeps no copy of a matrix that is about to go.
       val most = if tensor.tpe == GgmlType.F16 then rows.length.min(Transformer.MaxLogitRows) else 1
       // A state has not been through the normalization that bounds the inputs of a model's own matrices.
-      def load() = Some(backend.releasable((backend.uncapped(backend.weight(tensor)), backend.alloc(most * width), backend.alloc(most * width))))
+      def load() = Some(backend.releasable((backend.uncapped(backend.weight(tensor)), backend.alloc(Sizes.elements(most, width)), backend.alloc(Sizes.elements(most, width)))))
       val loaded = if onHost then None else try load() catch case e if MemoryFault.allocationFailed(e) => None
       loaded match
         case Some(held) =>
@@ -144,7 +145,7 @@ object JacobianLens:
   private[model] def multiplyHost(tensor: TensorInfo, states: IndexedSeq[Array[Float]], group: IndexedSeq[Int], dim: Int): Array[Float] =
     val reader = Dequant.reader(tensor)
     val weightRow = new Array[Float](dim)
-    val out = new Array[Float](group.length * dim)
+    val out = new Array[Float](Sizes.elements(group.length, dim))
     loop(dim) { o =>
       reader(o, weightRow, 0)
       loop(group.length) { r =>

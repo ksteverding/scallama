@@ -3,11 +3,11 @@ package scallama.cuda
 import java.lang.foreign.{MemorySegment, ValueLayout}
 import java.lang.invoke.{MethodHandle, MethodHandles, MethodType}
 import java.util.function.{BooleanSupplier, IntUnaryOperator, ToIntBiFunction}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Closing, KvLayout, KvPool}
 import scala.util.Using
 
-private[cuda] trait CudaKvFixture extends munit.FunSuite:
+private[cuda] trait CudaKvFixture extends CardSuite:
   protected def withOutPages(width: Int, device: Driver => DeviceBlocks)(test: (Driver, CudaBackend.DevKv, CudaKvOut) => Unit): Unit =
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>

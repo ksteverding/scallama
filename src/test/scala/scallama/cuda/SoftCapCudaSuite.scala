@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, KvCacheType}
 import scallama.backend.SoftCapAttentionSuite.{Cap, Shape, attend, expected}
 import scala.concurrent.duration.Duration
@@ -11,9 +11,9 @@ import scala.util.Using
   * is compiled with the model's cap and held against the formula, for a decode row and for
   * a batch, with a window and without, on heads of Gemma 2's sizes and a narrow one.
   */
-class SoftCapCudaSuite extends munit.FunSuite:
+class SoftCapCudaSuite extends CardSuite:
   // The first backend with a cap compiles the scoring kernels anew.
-  override val munitTimeout: Duration = Duration(5, "min")
+  override val cardLimit: Duration = Duration(5, "min")
 
   private val shapes = Seq(
     Shape(heads = 8, kvHeads = 4, headDim = 256, positions = 700, rows = 1),

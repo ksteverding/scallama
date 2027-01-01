@@ -1,12 +1,13 @@
 package scallama.model
 
+import scallama.CardSuite
 import scala.util.Using
 import scallama.backend.{Backend, CpuBackend, GrownKv, KvCacheType, KvLayout, LendingBenefit, MemorySize, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.gguf.GgufFile
 
 /** A sequence that begins with what another has read (`Fork`) goes on as that one would from the same place, to the bit. */
-class ForkSuite extends munit.FunSuite with TinyRecurrentFiles:
+class ForkSuite extends CardSuite with TinyRecurrentFiles:
   private val backends = Seq[(String, Boolean, () => Backend)](
     ("the processor", false, () => CpuBackend()),
     ("the processor in 8 bits", false, () => CpuBackend(KvCacheType.Q8)),

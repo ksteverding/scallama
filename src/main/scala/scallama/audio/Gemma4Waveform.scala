@@ -1,5 +1,6 @@
 package scallama.audio
 
+import scallama.Sizes
 import scallama.backend.{Backend, WeightLoader}
 import scallama.gguf.{GgufFile, TensorInfo}
 import java.util.Arrays
@@ -33,8 +34,8 @@ final class Gemma4WaveformEncoder(val model: Gemma4Waveform, val backend: Backen
   private val weights  = WeightLoader[backend.type](backend, model.file)
   private val project  = weights.float32(model.projection.name)
   private val unitGain = weights.ones(frame)
-  private val frames   = backend.alloc(Gemma4WaveformEncoder.Batch * frame)
-  private val rows     = backend.alloc(Gemma4WaveformEncoder.Batch * dim)
+  private val frames   = backend.alloc(Sizes.elements(Gemma4WaveformEncoder.Batch, frame))
+  private val rows     = backend.alloc(Sizes.elements(Gemma4WaveformEncoder.Batch, dim))
 
   /** Returns the input rows of frames `first until first + count`, with `dim` values each.
     * Every frame is normalized to a root mean square of one and then projected.

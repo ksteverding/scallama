@@ -9,7 +9,8 @@ import scallama.backend.{Backend, MemoryFault}
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-final case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault
+final case class CudaError(message: String, outOfMemory: Boolean = false, terminal: Boolean = false) extends RuntimeException(message) with MemoryFault:
+  override def memory: String = "GPU memory"
 
 object CudaError:
   private[cuda] val OutOfMemory = 2

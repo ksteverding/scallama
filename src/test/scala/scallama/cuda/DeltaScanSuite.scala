@@ -1,10 +1,10 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, DeltaShape, Span}
 import scala.util.Using
 
-class DeltaScanSuite extends munit.FunSuite:
+class DeltaScanSuite extends CardSuite:
   test("a single NaN in the prepared delta values triggers a retry from the original inputs") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.Manager { use =>

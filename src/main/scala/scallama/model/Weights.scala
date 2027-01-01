@@ -184,7 +184,6 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
     private val number = offset + i
     private def tensor(name: String): TensorInfo       = gguf.tensor(s"blk.$number.$name.weight")
     private def find(name: String): Option[TensorInfo] = gguf.tensorOpt(s"blk.$number.$name.weight")
-    private def weight(name: String): Weight           = backend.weight(tensor(name))
     private def matrix(name: String, rows: Int, cols: Int): Weight = matrix(tensor(name), rows, cols)
     private def matrix(t: TensorInfo, rows: Int, cols: Int, canTurn: Boolean = true): Weight =
       requireShape(t, rows, cols, s"layer $number")
@@ -201,11 +200,12 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
 
     private def bias(name: String, shape: Int*): Option[Weight] =
       val key = s"blk.$number.$name.bias"
-      val info = if architecture == Architecture.GptOss then Some(gguf.tensor(key)) else gguf.tensorOpt(key)
-      info.map(checked(_, shape))
-    /** Finds a tensor whose name appears with or without a suffix. */
-    private def either(names: String*): Weight =
-      backend.weight(names.flatMap(name => gguf.tensorOpt(s"blk.$number.$name")).headOption.getOrElse(throw IllegalArgumentException(s"none of ${names.mkString(", ")} in layer $number")))
+      (if architecture == Architecture.GptOss then Some(gguf.tensor(key)) else gguf.tensorOpt(key)).map(checked(_, shape))
+    /** The values of the tensor that has one of these names. The kernels read `width` of them, whatever the file holds. */
+    private def values(width: Int, names: String*): Weight =
+      val t = names.flatMap(name => gguf.tensorOpt(s"blk.$number.$name")).headOption.getOrElse(throw IllegalArgumentException(s"none of ${names.mkString(", ")} in layer $number"))
+      requireElements(t, width, s"layer $number")
+      backend.weight(t)
 
     /** The gain of the normalization before the first sub-block. A model with several streams
       * has its mixer at that point instead (`StreamWeights`).
@@ -218,19 +218,18 @@ private[model] final class Weights[B <: Backend & Singleton](val backend: B, ggu
         ShortConv(recurrentSlot, matrix("shortconv.in_proj", 3 * dim, dim), matrix(tensor("shortconv.conv"), dim, conv.getOrElse(0), canTurn = false),
           matrix(tensor("shortconv.out_proj"), dim, dim, canTurn = false))
       case Some(shape) =>
-        val rule  = backend.DeltaWeights(weight("ssm_conv1d"), either("ssm_dt.bias", "ssm_dt"), either("ssm_a", "ssm_a.weight"), weight("ssm_norm"))
+        val rule = backend.DeltaWeights(values(Math.multiplyExact(shape.mixedDim, shape.kernel), "ssm_conv1d.weight"),
+          values(shape.valueHeads, "ssm_dt.bias", "ssm_dt"), values(shape.valueHeads, "ssm_a", "ssm_a.weight"), values(shape.valueHeadDim, "ssm_norm.weight"))
         Linear(recurrentSlot, matrix("attn_qkv", shape.mixedDim, dim), matrix("attn_gate", shape.valueDim, dim),
           matrix("ssm_beta", shape.valueHeads, dim), matrix("ssm_alpha", shape.valueHeads, dim), matrix("ssm_out", dim, shape.valueDim), rule,
           shape, grouped = groupedValues.isDefined && turnedNames(s"blk.$number.ssm_out.weight"))
 
     private def indexerWeights: Option[Indexer] =
-      // Keep the NoSuchElementException ("None.get") for a missing gain. The usual tensor lookup raises GgufError.
-      def norm(name: String): Weight = backend.weight(find(name).get)
       for
         ix  <- config.indexer
         key <- find("indexer.k_proj")
       yield Indexer(matrix(key, ix.headDim, dim), matrix("indexer.q_proj", ix.heads * ix.headDim, dim),
-        norm("indexer.k_norm"), norm("indexer.q_norm"), recurrent.take(i).count(!_))
+        gain(tensor("indexer.k_norm"), ix.headDim), gain(tensor("indexer.q_norm"), ix.headDim), recurrent.take(i).count(!_))
 
     private def headGain(name: String, width: Int): Option[Weight] =
       if architecture.denseFirst then Some(checked(tensor(name), Seq(width))) else optionalGain(name, width)

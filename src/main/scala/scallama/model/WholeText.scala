@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.{Backend, Span}
 
@@ -46,7 +47,7 @@ private[model] final class WholeText[B <: Backend & Singleton, S <: Layers[B]](v
       val count = batch.min(inputs.length - first)
       val span = Span(0, count, first, causal = false, textEnd = Some(inputs.length))
       def token(i: Int): Int = inputs(first + i).fold(identity)((_, _) => throw IllegalArgumentException("embedding requires text"))
-      val embedded = new Array[Float](count * dim)
+      val embedded = new Array[Float](Sizes.elements(count, dim))
       loop(count)(i => weights.embed(token(i), embedded, i * dim))
       TextRows(span, embedded, if weights.perLayer.nonEmpty then embedded.clone() else embedded, token)
     }

@@ -2,7 +2,7 @@ package scallama.model
 
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{CpuBackend, ExpertGating, ExpertRouting, KvCacheType, RouterBiasSpace, Routing}
 import scallama.cuda.CudaBackend
@@ -11,7 +11,7 @@ import scallama.gguf.{Dequant, GgufFile}
 /** End-to-end checks on a tiny NemoChonk model with Mistral 5 Flash's log-decay floor (-20)
   * and logit-space router bias, built as a fixture from `/nemochonk/tiny.gguf`.
   */
-class NemoFlashSuite extends munit.FunSuite:
+class NemoFlashSuite extends CardSuite:
   private lazy val basePath: Path =
     val copy = Files.createTempFile(Path.of("target"), "nemochonk-flash-base", ".gguf")
     Using.resource(getClass.getResourceAsStream("/nemochonk/tiny.gguf"))(Files.copy(_, copy, StandardCopyOption.REPLACE_EXISTING))

@@ -3,7 +3,7 @@ package scallama.model
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scallama.*
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CpuBackend, MemoryUse}
+import scallama.backend.{Backend, CheckingCpu, MemoryUse}
 import scallama.gguf.{GgufFile, MetaValue}
 import scallama.model.inkling2.{Inkling2Ops, Inkling2Weights}
 import scallama.sampling.SamplingParams
@@ -16,8 +16,8 @@ import scala.util.Using
 /** Inkling 2 Mini's DSpark drafter behind the scheduler: greedy invariance, seeded sampling,
   * multi-part prompts, image prompts, and zero drafting overhead with two concurrent requests.
   */
-class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
-  override val munitTimeout = 2.minutes
+class DSparkServingSuite extends CardSuite, DSparkChecks:
+  override val cardLimit = 2.minutes
 
   private val pair    = TinyDSpark()
   private val longest = pair.blockSize - 1
@@ -75,7 +75,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
         case scores: Array[Float] => near(scores, ref.logits(i), s"draft pos=${start.session.position} step=$i", within)
 
   private final case class Place(backend: () => Backend, within: Double)
-  private val processor = Place(() => CpuBackend(), Rounding)
+  private val processor = Place(() => CheckingCpu(), Rounding)
   private val card      = Place(() => openCard(targetWeights, exact = true), OnCard.toMap.apply(true))
 
   private def plainAnswer(target: GgufFile, toks: Array[Int], answer: Int, on: Place,
@@ -186,11 +186,13 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
       val sampling = SamplingParams(temperature = 1f, topK = 0, topP = 1f)
       // The first proposal can be rejected and the next trial fall beyond all 32
       // tokens. Check drafting in every answer and acceptance over independent draws.
-      val samples = Vector.fill(16) {
+      val answers = LazyList.fill(16) {
         val (_, offered, kept, _) = serveOne(target, draft, opening, answer = 32, on, sampling = sampling)
         assert(offered > 0 && kept >= 0 && kept <= offered, s"drafted=$offered, accepted=$kept")
         offered -> kept
       }
+      // The software card takes a minute for each: the first with a token that was kept is the last there.
+      val samples = if SoftCard.present then answers.take(answers.indexWhere(_(1) > 0) + 1) else answers
       val drafted = samples.map(_._1).sum
       val accepted = samples.map(_._2).sum
       assert(drafted > 0 && accepted > 0, s"drafted=$drafted, accepted=$accepted")
@@ -259,6 +261,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
     def after(layer: Int, rows: Int): Unit =
       afterCalls += 1
       drafter.after(layer, rows)
+    def giveBack(): Boolean = drafter.giveBack()
 
   test("DSpark skips even the passes of one reader while another request waits for its prefix") {
     pair.withFiles { (tiny, small) =>
@@ -269,7 +272,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
         file.presented(file.metadata.updated(key, MetaValue.Num(context)), file.tensors)
       val target = longer(tiny, "inkling2_loop.context_length")
       val draft = longer(small, "dflash.context_length")
-      Using.resource(CpuBackend()) { cpu =>
+      Using.resource(CheckingCpu()) { cpu =>
         val model = Transformer(cpu, target, maxBatch = 64, longPasses = Some(false))
         val config = DSparkConfig.from(draft, target, model.config)
         val drafter = DSparkDrafter[model.type](model, draft, config, longest, context)
@@ -300,7 +303,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
 
   test("a next-token probe beside a generation skips the DSpark reader") {
     pair.withFiles { (target, draft) =>
-      Using.resource(CpuBackend()) { cpu =>
+      Using.resource(CheckingCpu()) { cpu =>
         val model = Transformer(cpu, target, maxBatch = batch)
         val config = DSparkConfig.from(draft, target, model.config)
         val drafter = DSparkDrafter[model.type](model, draft, config, longest, pair.context)
@@ -339,7 +342,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
       val arrivals = Seq(5, 11, 17).map(step => request(prompt(3, step), 4))
       final case class Pass(sequences: Int, drafted: Int, checked: Long)
       val passes = mutable.ArrayBuffer.empty[Pass]
-      val counting = new CpuBackend():
+      val counting = new CheckingCpu():
         override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
           passes += Pass(sequences, first.drafts.drafted, metrics.verifyPasses.sum())
           // The scheduler proposes after this pass and admits the others before checking.
@@ -366,7 +369,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
 
   test("a request that is not drafted for ends the history of its slot") {
     pair.withFiles { (target, draft) =>
-      Using.resource(CpuBackend()) { cpu =>
+      Using.resource(CheckingCpu()) { cpu =>
         val model     = Transformer(cpu, target, maxBatch = batch)
         val options   = EngineOptions(contextSize = pair.context, parallel = 2)
         val drafter   = DSparkDrafter[model.type](model, draft, DSparkConfig.from(draft, target, model.config), longest, pair.context)
@@ -406,7 +409,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
   }
 
   test("BlockDraft admission loads DSpark when experts and context keep room, declines otherwise, and registers shortage release first") {
-    final class CardProbe(freeBytes: Long, roomAfterExperts: Option[Long], holdsLimit: Long) extends CpuBackend():
+    final class CardProbe(freeBytes: Long, roomAfterExperts: Option[Long], holdsLimit: Long) extends CheckingCpu():
       val shortage = mutable.ArrayBuffer.empty[(Boolean, () => Boolean)]
       override def deviceMemory: Option[MemoryUse] = Some(MemoryUse(free = freeBytes, total = freeBytes))
       override private[scallama] def residentKvRoom(kvReserved: Long, first: Long, state: Seq[Long]): Option[Long] = roomAfterExperts
@@ -443,7 +446,7 @@ class DSparkServingSuite extends munit.FunSuite, DSparkChecks:
       }
 
       // 3. Experts fit permanently without drafter, but adding drafter would push them over: declined.
-      val margin = Using.resource(CpuBackend()) { cpu =>
+      val margin = Using.resource(CheckingCpu()) { cpu =>
         val probe = Transformer(cpu, target, maxBatch = batch)
         val need  = DSparkDrafter.bytes(cpu, draft, config, DSparkConfig.from(draft, target, config), pair.context, probe.maxPass)
         val slots = decoder.reserveSlots(probe, pair.context, None, sharing = false)

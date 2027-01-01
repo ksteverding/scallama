@@ -4,12 +4,12 @@ import scallama.backend.Footprint
 import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, StandardOpenOption}
-import scallama.{ExpertFixture, Fixtures, Qwen35MoeFixture, SlotMemory}
+import scallama.{CardSuite, ExpertFixture, Fixtures, Qwen35MoeFixture, SlotMemory}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.Transformer
 import scala.util.Using
 
-class VisionWeightsSuite extends munit.FunSuite:
+class VisionWeightsSuite extends CardSuite:
   private val empty = scallama.backend.KvLayout.dense(1, Seq.empty)
 
   test("a projector shares one half precision matrix only when the experts need its space") {

@@ -15,8 +15,8 @@ import scala.util.Using
   * The CPU backend is the reference; the device has to agree with it, and both with themselves
   * when a sequence comes in pieces or together with others.
   */
-class LinearAttentionSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+class LinearAttentionSuite extends CardSuite:
+  override val cardLimit = Duration(5, "min")
 
   private val cpu       = CpuBackend()
   private lazy val cuda = Option.when(hasCuda)(scallama.cuda.CudaBackend())

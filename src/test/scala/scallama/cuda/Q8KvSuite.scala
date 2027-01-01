@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Device, EngineOptions, Fixtures}
+import scallama.{CardSuite, Device, EngineOptions, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{AxisPositions, Backend, CpuBackend, KvCacheType, KvLayout, RopePairing, Rotation, Span}
 import java.lang.Float.{float16ToFloat, floatToFloat16}
@@ -8,7 +8,7 @@ import java.lang.foreign.{MemorySegment, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.util.Using
 
-class Q8KvSuite extends munit.FunSuite:
+class Q8KvSuite extends CardSuite:
   test("exact Q8 is refused by engine options and before CUDA driver initialization") {
     for device <- Seq(Device.Cpu, Device.Cuda) do
       val options = EngineOptions(device = device, exact = true)

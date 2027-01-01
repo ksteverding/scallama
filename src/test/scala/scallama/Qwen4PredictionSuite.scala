@@ -1,8 +1,7 @@
 package scallama
 
-import java.nio.file.{Files, StandardCopyOption}
 import scallama.Fixtures.ok
-import scallama.MadeUpGguf.{Meta, Tensor}
+import scallama.MadeUpGguf.Meta
 import scallama.backend.{Backend, CheckingCpu, CpuBackend, CpuStateParking, Heads, StateParking, StreamSize}
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 import scallama.model.{Input, Transformer}
@@ -12,48 +11,16 @@ import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
 import scala.util.Using
 
-class Qwen4PredictionSuite extends munit.FunSuite:
-  // Racecheck instruments more than 1,500 decode steps in the sampling test.
-  override val munitTimeout = Duration(10, "min")
+class Qwen4PredictionSuite extends CardSuite:
+  import Qwen4PredictionFixture.variant
 
-  /** Make a prediction block from the small model's own attention layer. A
-    * deliberately untrained head exercises rejection and recurrent replay.
-    */
+  // Racecheck instruments more than 1,500 decode steps in the sampling test.
+  override val cardLimit = Duration(10, "min")
+
   private def withBlock[A](run: GgufFile => A): A = variant()(run)
 
-  private def variant[A](overrides: Map[String, Meta] = Map.empty, dense: Boolean = false, experts: Option[GgmlType] = None)(run: GgufFile => A): A =
-    val copy = Files.createTempFile("prediction", ".gguf")
-    try
-      Using.resource(getClass.getResourceAsStream("/qwen4/tiny.gguf"))(Files.copy(_, copy, StandardCopyOption.REPLACE_EXISTING))
-      Using.resource(GgufFile.open(copy)) { file =>
-        val fields = file.metadata.map((k, v) => k -> MadeUpGguf.meta(v)) ++ Map(
-          // Let the letter z end a turn so plain strings can exercise the prompt checkpoints.
-          "tokenizer.ggml.eos_token_id" -> Meta.Num(25),
-          "qwen4exp.attention.compress_ratios" -> Meta.Ints(Seq(0, 0, 0, 4, 4)),
-          "qwen4exp.attention.recurrent_layers" -> Meta.Ints(Seq(1, 1, 1, 0, 0)),
-          "qwen4exp.block_count" -> Meta.Num(5), "qwen4exp.nextn_predict_layers" -> Meta.Num(1))
-        val base = file.tensors.valuesIterator.map(t => Tensor(t.name, t.shape.toIndexedSeq, f32 = Dequant.all(t).toIndexedSeq)).toVector
-        val layer = base.filter(_.name.startsWith("blk.3.")).map(t => t.copy(name = t.name.replace("blk.3.", "blk.4."))).flatMap { t =>
-          // A down matrix of this small model has no whole blocks to a row.
-          experts.filter(_ => t.name.endsWith("ffn_gate_exps.weight") || t.name.endsWith("ffn_up_exps.weight"))
-            .fold(Seq(t))(tpe => ExpertFixture.stored(ExpertFixture.quantized(t.name, IArray.from(t.dims), tpe, 23)))
-        }
-        val head = base.filter(_.name.startsWith("output_hc_")).map(t => t.copy(name = t.name.replace("output_hc_", "blk.4.nextn.hc_head_")))
-        def gain(name: String, n: Int) = Tensor(s"blk.4.nextn.$name.weight", Seq(n), f32 = Seq.tabulate(n)(i => 1f + (i % 9) / 32f))
-        val projection = Tensor("blk.4.nextn.eh_proj.weight", Seq(32, 64), f32 = Fixtures.randomVector(32 * 64, 19).toIndexedSeq)
-        val tensors = base ++ layer ++ head ++ Seq(gain("enorm", 32), gain("hnorm", 128), projection)
-        if dense then
-          // Use the shared expert on its own as the entire feed-forward network.
-          val plain = tensors.filterNot(t => t.name.contains("_exps.") || t.name.contains(".ffn_gate_inp"))
-            .map(t => t.copy(name = t.name.replace("_shexp.", ".")))
-          val metadata = fields.filterNot((key, _) => key.startsWith("qwen4exp.expert_")).updated("qwen4exp.feed_forward_length", Meta.Num(16))
-          MadeUpGguf.withFile(metadata.toSeq, plain)(run)
-        else MadeUpGguf.withFile((fields ++ overrides).toSeq, tensors)(run)
-      }
-    finally Files.deleteIfExists(copy): Unit
-
   test("the block drafter trial checks both real prediction layers against greedy steps") {
-    def check(file: GgufFile): Unit = Using.resource(CpuBackend()) { cpu =>
+    def check(file: GgufFile): Unit = Using.resource(CheckingCpu()) { cpu =>
       val model = Transformer(cpu, file, maxBatch = 64, positions = 96)
       val trial = scallama.model.DFlashReplay(model)
       Using.resource(trial.Prediction(96)) { head =>
@@ -287,6 +254,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
         // The processor cannot save a state inside a pair. Supply the state of its first row
         // from an independent session and script just the token the head offers.
         class Reference extends CpuBackend:
+          override private[scallama] def keepsAfter: Boolean = true
           private var mark = Option.empty[Memory]
           var guess = Option.empty[Int]
           val shifts = scala.collection.mutable.ArrayBuffer.empty[Vector[Float]]
@@ -740,7 +708,7 @@ class Qwen4PredictionSuite extends munit.FunSuite:
   for deviceCache <- Seq(false, true) do test(s"a pending token still fits where a pair would grow the cache (device cache $deviceCache)") {
     withBlock { file =>
       val denied = new java.util.concurrent.atomic.AtomicInteger
-      val fixed = new CpuBackend:
+      val fixed = new CheckingCpu():
         override private[scallama] def cudaOrdinal = Option.when(deviceCache)(0)
         override def grownKv(cache: KvCache, wanted: Seq[scallama.backend.KvLayout], rows: Int) =
           denied.incrementAndGet()

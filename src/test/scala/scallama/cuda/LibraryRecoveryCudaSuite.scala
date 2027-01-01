@@ -1,12 +1,12 @@
 package scallama.cuda
 
-import scallama.{Fixtures, withValue}
+import scallama.{CardSuite, Fixtures, withValue}
 import scallama.backend.CpuBackend
 import scala.collection.mutable
 import scala.util.Using
 
-class LibraryRecoveryCudaSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class LibraryRecoveryCudaSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   // These fractions and their products sum exactly even if the reduction order changes.
   private def values(length: Int, seed: Int): Array[Float] =

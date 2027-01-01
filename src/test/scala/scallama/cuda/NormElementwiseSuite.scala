@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.{f32Tensor, randomVector, relativeError}
 import scallama.backend.{Activation, Backend, CpuBackend, Loudness, RopePairing, Rotation, Span}
 import scallama.gguf.{GgmlType, TensorInfo}
 import java.lang.foreign.{Arena, MemorySegment}
 import scala.util.Using
 
-class NormElementwiseSuite extends munit.FunSuite:
+class NormElementwiseSuite extends CardSuite:
   private def q8Weight(rows: Int, cols: Int, seed: Long): TensorInfo =
     val rng    = new scala.util.Random(seed)
     val blocks = rows * (cols / 32)

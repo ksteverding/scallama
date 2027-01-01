@@ -14,7 +14,7 @@ import scallama.model.{SessionCache, SlidingWindowFixture, Transformer}
 /** Requests that take longer than the work time: they end when they are stuck, not when they
   * are old, and a stream shows its client that it is alive while there is nothing to send.
   */
-class LongRequestSuite extends munit.FunSuite:
+class LongRequestSuite extends CardSuite:
   private def seconds(n: Long): Long = TimeUnit.SECONDS.toNanos(n)
 
   /** A clock that the model's passes move, and the work alarms that come due on it. */

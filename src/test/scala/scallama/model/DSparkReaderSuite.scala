@@ -3,6 +3,7 @@ package scallama.model
 import scallama.{Fixtures, Inkling2Fixtures}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{CpuBackend, RopePairing}
+import scallama.cuda.CudaError
 import scallama.gguf.{GgmlType, GgufFile, MetaValue, TensorInfo}
 import scallama.model.inkling2.{Inkling2Config, Inkling2Loop, Inkling2Ops, Inkling2Weights, LoopState}
 import java.lang.foreign.Arena
@@ -139,6 +140,27 @@ class DSparkReaderSuite extends munit.FunSuite:
     }
   }
 
+  test("a pass goes on without a reader that finds no memory in it, whatever the reader is, and ends with one that cannot go") {
+    Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CpuBackend()) { (file, cpu) =>
+      val model  = Transformer(cpu, file, maxBatch = 16)
+      val prompt = Input.tokens(Inkling2Fixtures.prompt("p1"))
+      def scores = Using.resource(model.newSession(64))(_.eval(prompt).clone)
+      val alone  = scores
+      for goes <- Seq(true, false); early <- Seq(true, false) do
+        var asked = 0
+        def short(layer: Int): Unit = if layer == 1 && asked == 0 then throw CudaError("the reader's rows", outOfMemory = true)
+        model.layerPass.showLayers(Some(new LayerReader:
+          override def before(layer: Int, rows: Int): Unit = if early then short(layer)
+          def after(layer: Int, rows: Int): Unit = if !early then short(layer)
+          def giveBack(): Boolean = { asked += 1; goes }
+        ))
+        if goes then assertEquals(scores.toSeq, alone.toSeq)
+        else assert(intercept[CudaError](scores).outOfMemory)
+        assertEquals(asked, 1)
+        model.layerPass.showLayers(None)
+    }
+  }
+
   test("LayerReader taps entering visits and post-output-norm state, and skips multi-sequence passes when alone") {
     Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CpuBackend()) { (file, cpu) =>
       val model  = Transformer(cpu, file, maxBatch = 16)
@@ -159,6 +181,7 @@ class DSparkReaderSuite extends munit.FunSuite:
             val normBuf = model.backend.alloc(rows * shape.nEmbd)
             model.backend.rmsNorm(model.layerPass.x, outNorm, rows, shape.nEmbd, shape.rmsEps, normBuf)
             tapped(shape.slotCount) = model.backend.readArray(normBuf, 0, rows * shape.nEmbd)
+        override def giveBack(): Boolean = false
       model.layerPass.showLayers(Some(reader))
       Using.resource(model.newSession(64))(s => s.eval(Input.tokens(prompt)): Unit)
       assert(calls == shape.slotCount, s"expected ${shape.slotCount} before calls, got $calls")

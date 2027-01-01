@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.Top
 import scallama.backend.{Activation, Backend, RopePairing, Rotation, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
@@ -57,14 +58,14 @@ private[scallama] final class GemmaAssistant[B <: Backend & Singleton](
 
   private val blocks = Array.tabulate(config.layers)(Block(_))
   private val qWidth = heads * blocks.map(_.shape.headDim).max
-  private val hidden = backend.alloc(lanes * target.dim)
-  private val input  = backend.alloc(lanes * 2 * target.dim)
-  private val x      = backend.alloc(lanes * dim)
-  private val h      = backend.alloc(lanes * dim)
-  private val q      = backend.alloc(lanes * qWidth)
-  private val values = backend.alloc(lanes * qWidth)
-  private val gate   = backend.alloc(lanes * config.ffnDim)
-  private val up     = backend.alloc(lanes * config.ffnDim)
+  private val hidden = backend.alloc(Sizes.elements(lanes, target.dim))
+  private val input  = backend.alloc(Sizes.elements(lanes, 2, target.dim))
+  private val x      = backend.alloc(Sizes.elements(lanes, dim))
+  private val h      = backend.alloc(Sizes.elements(lanes, dim))
+  private val q      = backend.alloc(Sizes.elements(lanes, qWidth))
+  private val values = backend.alloc(Sizes.elements(lanes, qWidth))
+  private val gate   = backend.alloc(Sizes.elements(lanes, config.ffnDim))
+  private val up     = backend.alloc(Sizes.elements(lanes, config.ffnDim))
 
   /** The state of the sequence being drafted for: its target's cache, how many tokens are
     * committed in it, and how many of its rows were cut away (none for an assistant).

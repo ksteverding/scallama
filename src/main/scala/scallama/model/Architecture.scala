@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.backend.{Activation, RopePairing}
 
 /** A supported model family. It holds the family's GGUF architecture name and the
@@ -235,6 +236,9 @@ final case class AttentionShape(
     rotated: Option[Int] = None,
     borrowed: Option[Int] = None,
 ):
+  /** The values that one row keeps of its keys, and as many of its values. */
+  def kvWidth: Int = Sizes.elements(kvHeads, headDim)
+
   private[model] def frequencies(divisors: Option[Array[Float]], yarn: Option[Yarn]): Array[Double] =
     val turning = rotated.getOrElse(headDim)
     Array.tabulate(headDim / 2) { pair =>
@@ -248,7 +252,7 @@ object AttentionShape:
   /** A head count times a head width. A product that is too large is refused with the name of `key`. */
   private[model] def checkedWidth(count: Int, width: Int, key: String): Int =
     require(count >= 0, s"$key is $count, where a count of heads cannot be negative")
-    scallama.Sizes.product(count, width)(s"$key gives $count heads of $width values, more than a width can hold")
+    Sizes.product(count, width)(s"$key gives $count heads of $width values, more than a width can hold")
 
 /** How a decision model answers. It gives the head that reads the answer and the temperatures
   * that soften its probabilities, by kind of question (and, for some, by number of options).

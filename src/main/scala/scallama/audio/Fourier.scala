@@ -1,5 +1,6 @@
 package scallama.audio
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import scala.annotation.tailrec
 
@@ -21,9 +22,9 @@ final class Fourier(val size: Int):
     * returned spectrum before starting the next transform.
     */
   private[scallama] final class Frame:
-    private val input = new Array[Double](2 * size)
-    private val out = new Array[Double](2 * size)
-    private val work = new Array[Double](2 * size)
+    private val input = new Array[Double](Sizes.elements(2, size))
+    private val out = new Array[Double](Sizes.elements(2, size))
+    private val work = new Array[Double](Sizes.elements(2, size))
     def forward(sample: Int => Double): Array[Double] =
       loop(size)(i => input(2 * i) = sample(i))
       split(input, 0, 1, size, out, 0, work)
@@ -34,7 +35,7 @@ final class Fourier(val size: Int):
     */
   def inverseReal(half: Array[Float]): Array[Double] =
     // The transform of the mirrored spectrum is the sequence, times its length.
-    val pairs = new Array[Double](2 * size)
+    val pairs = new Array[Double](Sizes.elements(2, size))
     loop(size / 2 + 1) { k =>
       pairs(2 * k) = half(2 * k)
       pairs(2 * k + 1) = -half(2 * k + 1)
@@ -47,8 +48,8 @@ final class Fourier(val size: Int):
     Array.tabulate(size)(i => turned(2 * i) / size)
 
   private def transform(input: Array[Double]): Array[Double] =
-    val out = new Array[Double](2 * size)
-    split(input, 0, 1, size, out, 0, new Array[Double](2 * size))
+    val out = new Array[Double](Sizes.elements(2, size))
+    split(input, 0, 1, size, out, 0, new Array[Double](Sizes.elements(2, size)))
     out
 
   // The two output buffers swap roles at each level. A subtransform writes a contiguous range,

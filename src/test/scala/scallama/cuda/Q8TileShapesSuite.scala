@@ -3,14 +3,14 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.collection.mutable
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, dot}
+import scallama.{CardSuite, dot, ExpertFixture, Fixtures}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{Dequant, GgmlType}
 
-class Q8TileShapesSuite extends munit.FunSuite:
+class Q8TileShapesSuite extends CardSuite:
   import Q8TileShapes.Product
   // The kernels may have to be compiled first.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   private lazy val asyncCopies = Fixtures.hasCuda && Using.resource(Driver())(_.hasAsyncCopies)
 
   test("the blocks of every shape to choose from cover the product and fit the card") {

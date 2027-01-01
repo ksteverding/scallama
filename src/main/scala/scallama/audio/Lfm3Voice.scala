@@ -1,5 +1,6 @@
 package scallama.audio
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.{Activation, Backend, MemorySize, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
@@ -166,7 +167,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     backend.write(hx, from, state)
     backend.matmul(hx, 1)(spread -> hh)
     backend.addBias(hh, spreadBias, 1, codebooks * width)
-    val rows = new Array[Float](codebooks * width)
+    val rows = new Array[Float](Sizes.elements(codebooks, width))
     backend.read(hh, 0, rows)
     val embedding = new Array[Float](width)
     loop(codebooks) { cb =>
@@ -194,7 +195,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
       backend.add(hx, hh, n * width)
 
     backend.rmsNorm(hx, outNorm, n, width, eps, hx)
-    val all = new Array[Float](codebooks * codes)
+    val all = new Array[Float](Sizes.elements(codebooks, codes))
     val of  = new Array[Float](codes)
     loop(codebooks) { cb =>
       backend.copy(hx, cb * width, one, 0, width)
@@ -311,7 +312,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private def spectrum(frames: Array[Int], first: Int, count: Int, at: Int): Array[Float] =
     // Each code stands for a few levels. The levels of all codes of a frame are projected
     // together.
-    val coded = new Array[Float](count * codebooks * level)
+    val coded = new Array[Float](Sizes.elements(count, codebooks, level))
     loop(count * codebooks)(i => System.arraycopy(levels, frames(first * codebooks + i) * level, coded, i * level, level))
     backend.write(ch, coded, coded.length)
     backend.matmul(ch, count)(fromCodes -> cx)
@@ -319,7 +320,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
     backend.matmul(cx, count)(enter -> ch)
     backend.addBias(ch, enterBias, count, cWidth)
     // Every frame becomes `Stack` positions.
-    val framed = new Array[Float](count * cWidth)
+    val framed = new Array[Float](Sizes.elements(count, cWidth))
     backend.read(ch, 0, framed)
     val n = count * Stack
     backend.write(cx, Array.tabulate(n * cWidth)(i => framed(i / (Stack * cWidth) * cWidth + i % cWidth)), n * cWidth)
@@ -367,7 +368,7 @@ private[scallama] final class Unwinding(size: Int, hop: Int):
     * the phases.
     */
   def frame(spectrum: Array[Float], at: Int, bins: Int): Array[Float] =
-    val half = new Array[Float](2 * bins)
+    val half = new Array[Float](Sizes.elements(2, bins))
     loop(bins) { j =>
       val magnitude = Math.exp(spectrum(at + j))
       half(2 * j) = (magnitude * Math.cos(spectrum(at + bins + j))).toFloat

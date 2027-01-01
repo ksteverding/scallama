@@ -1,0 +1,18 @@
+{
+ "architecture": "phi3",
+ "source": "https://huggingface.co/microsoft/phi-4/resolve/2db69c1c3e91a05d2c64a3185acfbaf36f744e25/tokenizer_config.json",
+ "licence": "MIT",
+ "bos": "<|endoftext|>",
+ "eos": "<|im_end|>",
+ "specials": [
+  "<|endofprompt|>",
+  "<|endoftext|>",
+  "<|fim_middle|>",
+  "<|fim_prefix|>",
+  "<|fim_suffix|>",
+  "<|im_end|>",
+  "<|im_sep|>",
+  "<|im_start|>"
+ ],
+ "template": "{% for message in messages %}{% if (message['role'] == 'system') %}{{'<|im_start|>system<|im_sep|>' + message['content'] + '<|im_end|>'}}{% elif (message['role'] == 'user') %}{{'<|im_start|>user<|im_sep|>' + message['content'] + '<|im_end|>'}}{% elif (message['role'] == 'assistant') %}{{'<|im_start|>assistant<|im_sep|>' + message['content'] + '<|im_end|>'}}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ '<|im_start|>assistant<|im_sep|>' }}{% endif %}"
+}

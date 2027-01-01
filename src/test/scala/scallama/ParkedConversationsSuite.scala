@@ -18,7 +18,7 @@ import scala.util.Using
   * asked once is not parked. Answer comparisons use exact inference. The replay checks use fast
   * CUDA passes.
   */
-class ParkedConversationsSuite extends munit.FunSuite:
+class ParkedConversationsSuite extends CardSuite:
   private val Budget = 64L << 20
   private val texts = Seq("Red green blue. " * 20, "One two three four. " * 18, "Sun moon and stars. " * 19)
   // What a next turn adds: more than a page, so that it goes on from the last whole page of the prompt before it.

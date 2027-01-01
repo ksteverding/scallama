@@ -2,7 +2,7 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
 import scallama.ExpertFixture.quantized
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Activation, Backend, CpuBackend, ExpertBias, EarlyLaunches, StablePass}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.Architecture
@@ -15,9 +15,9 @@ import scala.util.{Try, Using}
   * 8-bit rows allow, in steps that are given to the device ahead. And where the experts come
   * from the start, and where they do not.
   */
-class ExpertRouteSuite extends munit.FunSuite:
+class ExpertRouteSuite extends CardSuite:
   // A test may be the first to compile the kernels of its backend, which takes half a minute.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   private val (count, used, hidden, dim) = (24, 4, 256, 512)
 
   /** A layer: its router, and gate, up and down of the given formats. */

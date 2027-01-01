@@ -42,7 +42,7 @@ private[scallama] object Fork:
   def apply(model: Transformer)(source: model.Session, target: model.Session, prompt: Array[Input], tokens: Int, reserved: Boolean = false): Int =
     require(tokens > 0 && sharedPrefix(source, prompt, target.history.sourceKeys) >= tokens && source.recurrentState.markWithin(tokens) == tokens, s"$tokens inputs that ${source.position} positions do not give")
     // A short context has neither pooled keys nor an open block in its marks.
-    val compatible = model.config.indexer.forall(ix => (source.contextSize > ix.exactUntil) == (target.contextSize > ix.exactUntil))
+    val compatible = model.config.choosesBlocks(source.contextSize) == model.config.choosesBlocks(target.contextSize)
     if reserved then
       // Both caches are ready. Truncating the cache here could shrink it and lose the reservation.
       target.recurrentState.keepMarks(0)

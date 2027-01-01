@@ -2,16 +2,16 @@ package scallama.cuda
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures, SoftCard}
 import scallama.backend.{Closing, CpuBackend, Heads, KvCacheType, KvLayout, Span}
 
 /** Tests the `D = 256` 16-row FP16 (`attend_batch_wide_d256`) and direct Q8-K
   * (`attend_q8k_d256`) prompt-batch kernels, wave-filling slice selection, and load-time
   * `AttentionPlan` selection against the processor's results.
   */
-class WideBatchAttentionSuite extends munit.FunSuite:
+class WideBatchAttentionSuite extends CardSuite:
   // The processor computes what is compared: 310 s on 15 cores of an EPYC 7532 were too few.
-  override val munitTimeout = 20.minutes
+  override val cardLimit = 20.minutes
 
   test("wide-batch block shapes fill 8 warps across GQA ratios") {
     assertEquals(WideBatch.block(group = 4, most = 8, rowTiles = 64), Attention.FusedBlock(4, 2))
@@ -402,17 +402,20 @@ class WideBatchAttentionSuite extends munit.FunSuite:
 
   // The sums over a context must hold when no position stands out: with even weights each of
   // 32,768 positions adds 1/32,768 of the result, which a float16 sum loses (it was 13% off).
-  test("every wide kernel keeps the processor's result over 32,768 positions, with even and with spread weights, a window and sinks") {
+  // The software card would take an hour for them, and reads a quarter.
+  private val long = if SoftCard.present then 8192 else 32768
+  test(s"every wide kernel keeps the processor's result over $long positions, with even and with spread weights, a window and sinks") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>
       assume(driver.hasAsyncCopies, "needs SM 8.0+")
-      val (heads, kvHeads, dim, positions, n, piece) = (16, 4, 256, 32768, 1024, 4096)
+      val n = if SoftCard.present then 64 else 1024
+      val (heads, kvHeads, dim, positions, piece) = (16, 4, 256, long, 4096)
       val width = kvHeads * dim
       val scale = (1.0 / math.sqrt(dim)).toFloat
       val span  = Span(0, n, positions - n)
       val reach = Math.min(positions, AttentionPlan.ReachLadder.last)
       // Rows of both halves of a warp's 16, of the first and the last block.
-      val checked = Seq(0, 9, 15, 16, 500, 777, 1022, 1023)
+      val checked = Seq(0, 9, 15, 16, n / 2 - 12, n * 3 / 4 + 9, n - 2, n - 1)
       for format <- Seq(KvCacheType.Q8, KvCacheType.Native) do
         val q8      = format == KvCacheType.Q8
         val memory  = DeviceMemory(driver)
@@ -443,7 +446,7 @@ class WideBatchAttentionSuite extends munit.FunSuite:
             sliced <- Seq(false, true)
           yield "," + WideBatch.Choice(route, sliced).written)
           // Scores of spread 0 give every position the same weight; of spread 8 a few positions nearly all of it.
-          for (window, sunk, spreads) <- Seq((Int.MaxValue, false, Seq(0f, 1f, 3f, 8f)), (20000, true, Seq(3f))) do
+          for (window, sunk, spreads) <- Seq((Int.MaxValue, false, SoftCard.spread(4, Seq(0f, 1f, 3f, 8f))), (long * 5 / 8 - 480, true, Seq(3f))) do
             val shape = Heads(heads, kvHeads, dim, window)
             val runs = routes.map { written =>
               val store = MeasureStore(FileStore(None), s"long $format$written")

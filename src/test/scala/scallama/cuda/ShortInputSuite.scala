@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.concurrent.duration.Duration
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf}
 import scallama.backend.{Activation, Backend, CpuBackend, StablePass}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, ExpertShape, ModelConfig, SlidingWindowFixture}
@@ -27,9 +27,9 @@ private[cuda] object WideRows:
       if more.isEmpty then on(file) else MadeUpGguf.withFile(Nil, more)(other => on(file.supplied(other, more.map(_.name))))
     }
 
-class ShortInputSuite extends munit.FunSuite:
+class ShortInputSuite extends CardSuite:
   import KernelRows.Added
-  override val munitTimeout = Duration(3, "min")
+  override val cardLimit = Duration(3, "min")
 
   // Use the target's shape to select its row precision without loading 12B weights.
   private def withDevice(stable: Boolean, warps: Int = 2, tiles: Int = 9, products: String = "rows")(run: CudaBackend => Unit): Unit =

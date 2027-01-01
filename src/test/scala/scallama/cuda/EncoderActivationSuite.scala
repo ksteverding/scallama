@@ -1,10 +1,10 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.Closing
 import scala.util.Using
 
-class EncoderActivationSuite extends munit.FunSuite:
+class EncoderActivationSuite extends CardSuite:
   /** The halves `out` holds, as floats. */
   private def halves(driver: Driver, out: DevPtr, elems: Int): Array[Float] =
     val words = new Array[Int]((elems + 1) / 2)

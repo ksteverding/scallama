@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{Closing, Heads, KvLayout, PagedAttentionUse, RopePairing, Span}
 import scala.util.{Try, Using}
@@ -14,7 +14,7 @@ import scala.util.{Try, Using}
   * one piece is `BackendSuite`'s to hold, against the processor. (A fetch of the wide kernel
   * that took values for keys passed here and failed there.)
   */
-class PagedBatchAttentionSuite extends munit.FunSuite:
+class PagedBatchAttentionSuite extends CardSuite:
   /** Sequences with the same history twice: in pages and in a cache in one piece. */
   private class Twins(b: CudaBackend, heads: Int, kvHeads: Int, dim: Int, capacity: Int, count: Int):
     private val width      = kvHeads * dim

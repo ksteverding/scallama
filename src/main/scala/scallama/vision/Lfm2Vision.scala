@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.{Reading, SourceId}
@@ -127,9 +128,9 @@ final class Lfm2VisionEncoder(val model: Lfm2Vision, val backend: Backend) exten
   private val table = Dequant.all(file.tensor("v.position_embd.weight"))
   private val side  = Math.round(Math.sqrt(table.length.toDouble / width)).toInt
 
-  private val joined = backend.alloc(model.maxTokens * group * width)
-  private val middle = backend.alloc(model.maxTokens * first.out)
-  private val result = backend.alloc(model.maxTokens * dim)
+  private val joined = backend.alloc(Sizes.elements(model.maxTokens, group, width))
+  private val middle = backend.alloc(Sizes.elements(model.maxTokens, first.out))
+  private val result = backend.alloc(Sizes.elements(model.maxTokens, dim))
 
   def encode(prepared: PreparedImage): Array[Float] =
     val image = prepared.image

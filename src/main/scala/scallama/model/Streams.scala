@@ -2,6 +2,7 @@ package scallama.model
 
 import java.lang.foreign.ValueLayout
 import java.util.concurrent.atomic.LongAdder
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.{Activation, AllCores, Backend, StreamMixer}
 import scallama.gguf.{Dequant, TensorInfo}
@@ -24,15 +25,15 @@ private[model] final class Streams[B <: Backend & Singleton](val weights: Stream
   private val hashed      = config.ngrams.zip(weights.table)
   private var held        = Held(maxPass) // A pass can become longer before the first request.
   private[model] def state: Buf = held.state
-  private val shares: Buf = backend.alloc(maxBatch * size.count)
+  private val shares: Buf = backend.alloc(Sizes.elements(maxBatch, size.count))
   /** What the current sub-block reads. */
-  val entered: Buf        = backend.alloc(maxBatch * dim)
+  val entered: Buf        = backend.alloc(Sizes.elements(maxBatch, dim))
 
   private var waited       = false // Whether the last lookup waited for the disk.
   private val gate: Buf    = backend.alloc((maxBatch * weights.widestShared).max(1))
   private val up: Buf      = backend.alloc((maxBatch * weights.widestShared).max(1))
   private val share: Buf   = backend.alloc(maxBatch)
-  private val ofShared: Buf = backend.alloc(maxBatch * dim)
+  private val ofShared: Buf = backend.alloc(Sizes.elements(maxBatch, dim))
 
   /** What is kept of all rows of a pass, and of the current batch where a pass has several. */
   private final class Held(val rows: Int):
@@ -136,7 +137,7 @@ private[model] final class Streams[B <: Backend & Singleton](val weights: Stream
     val src =
       if first == 0 then pass.state
       else backend.within(pass.state, first * size.width, count * size.width).getOrElse {
-        val buf = if pass.rows > maxBatch then pass.part else backend.alloc(count * size.width)
+        val buf = if pass.rows > maxBatch then pass.part else backend.alloc(Sizes.elements(count, size.width))
         backend.copy(pass.state, first * size.width, buf, 0, count * size.width)
         buf
       }

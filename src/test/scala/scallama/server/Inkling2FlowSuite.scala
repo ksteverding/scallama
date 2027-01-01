@@ -43,7 +43,7 @@ class Inkling2FlowSuite extends munit.FunSuite:
 
   /** The prompt of `request` as the model reads it. */
   private def prompt(request: CompletionRequest): String =
-    val encoded = encoder.encode(request.prompt, autoTools = request.automaticNativeTools, json = request.jsonAnswer).ok
+    val encoded = encoder.encode(request).ok
     tokenizer.decode(encoded.inputs.map(_.fold(identity)((_, _) => fail("a row of media in a prompt of text"))))
 
   private def call(name: String, field: String, value: String) = s"""$Model$name$InvokeJson{"name":"$name","args":{"$field":"$value"}}$EndMessage"""

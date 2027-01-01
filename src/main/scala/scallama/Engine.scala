@@ -270,7 +270,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
     */
   def promptLength(request: CompletionRequest): Either[Rejection, Int] =
     val native = request.nativeEnvelope(strictToolFormat, reasonsBeforeCall, template.exists(_.reasonsBeforeJson))
-    prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer).map(_.inputs.length)
+    prompts.encode(native).map(_.inputs.length)
 
   private def logProbsRefusal(request: CompletionRequest, spoken: Boolean): Either[Rejection, Unit] =
     if request.logProbs.isEmpty then Right(())
@@ -292,7 +292,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       _       <- RequestValidation.sampling(native.sampling)
       _       <- logProbsRefusal(native, spoken = false)
       grammar <- constraints.sampler(native)
-      encoded <- prompts.encode(native.prompt, autoTools = native.automaticNativeTools, json = native.jsonAnswer)
+      encoded <- prompts.encode(native)
       lens    <- native.lens.traverse(LensRequests.beside(this, encoded.inputs, _, native.cacheSalt))
       rests    = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
       job      = Job(native, encoded, onText, metrics, tokenizer, rests, constrained = prompts.afterReasoning(native, grammar, grammarVocabulary), onTokens = onTokens, silent = prompts.mediaTokens)

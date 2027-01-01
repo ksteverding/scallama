@@ -2,15 +2,15 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
-import scallama.{loop, ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures, loop}
 import scallama.backend.{Activation, Backend, CpuBackend, ExpertGating, ExpertRouting, Footprint, Routes, Routing}
 import scallama.cpu.{ExpertKernel, ExpertSplit}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.{BigHeaders, DeviceNeeds, ModelConfig, Transformer}
 
-class LightningExpertsSuite extends munit.FunSuite:
+class LightningExpertsSuite extends CardSuite:
   // Several backends, each of which compiles its kernels on a machine that never ran them.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val (count, used, dim, hidden) = (7, 6, 32, 64)
   private val policy = ExpertRouting(ExpertGating.Sigmoid, normalize = true, scale = 2.5f)

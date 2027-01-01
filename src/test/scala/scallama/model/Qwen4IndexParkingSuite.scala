@@ -1,11 +1,11 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.{Fixtures, withValue}
+import scallama.{CardSuite, Fixtures, withValue}
 import scallama.backend.{Backend, CpuBackend, CpuStateParking, KvPages, StateParking}
 import scallama.cuda.CudaBackend
 
-class Qwen4IndexParkingSuite extends munit.FunSuite:
+class Qwen4IndexParkingSuite extends CardSuite:
   private def backendOf(card: Boolean): Backend =
     if card then CudaBackend()
     else new CpuBackend:

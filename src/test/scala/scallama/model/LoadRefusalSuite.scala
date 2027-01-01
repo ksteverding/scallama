@@ -2,7 +2,8 @@ package scallama.model
 
 import scallama.{EngineOptions, LoadParts, MadeUpGguf, Vocabulary}
 import scallama.MadeUpGguf.{Meta, Tensor, decoderMetadata as model, denseDecoder, gemmaPerLayerDecoder, turned}
-import scallama.backend.CpuBackend
+import scallama.backend.{CpuBackend, MemoryFault}
+import scallama.cuda.CudaError
 import scallama.gguf.{GgmlType, GgufError, TensorInfo}
 import scallama.tokenizer.Tokenizer
 import scala.util.{Failure, Success, Try, Using}
@@ -23,6 +24,14 @@ class LoadRefusalSuite extends munit.FunSuite:
       MadeUpGguf.withFile(metadata, tensors)(ModelConfig.fromGguf)
     }
     for text <- expected do assert(thrown.getMessage.contains(text), thrown.getMessage)
+
+  test("a part that finds no room names the memory that lacks it, the card's or the host's"):
+    def said(error: RuntimeException) = intercept[IllegalArgumentException](LoadParts.component("draft model")(throw error)).getMessage
+    assertEquals(said(CudaError("cuMemAlloc failed", outOfMemory = true)), "the draft model does not fit in GPU memory. cuMemAlloc failed")
+    final class HostShort extends RuntimeException("5 more bytes") with MemoryFault:
+      def outOfMemory = true
+      def terminal = false
+    assertEquals(said(HostShort()), "the draft model does not fit in memory. 5 more bytes")
 
   test("a long pass checks how many rows its batches hold"):
     MadeUpGguf.withFile(model("llama", 4, 1), decoderTensors) { file =>

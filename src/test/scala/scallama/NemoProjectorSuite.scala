@@ -8,7 +8,7 @@ import scallama.model.StoredModel
 import scallama.tokenizer.{Media, Message, Role}
 import scallama.vision.{PixtralEncoder, PixtralFixture, PixtralVision, Size}
 
-class NemoProjectorSuite extends munit.FunSuite:
+class NemoProjectorSuite extends CardSuite:
   /** The tiny decoder with a vocabulary that has the picture controls. */
   private def decoder[A](run: GgufFile => A): A = PixtralFixture.withDecoder { text =>
     val fields = text.metadata.iterator.filterNot(_._1.startsWith("tokenizer.")).map((k, v) => k -> MadeUpGguf.meta(v)).toSeq

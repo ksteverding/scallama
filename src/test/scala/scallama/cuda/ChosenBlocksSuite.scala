@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, BlockChoice, BlockRotation, CpuBackend, KvCacheType, KvLayout, MemorySize, RopePairing, Span}
 import scala.concurrent.duration.Duration
 import scala.util.Using
@@ -10,8 +10,8 @@ import scala.util.Using
   * than one block, a NaN score and a score whose float sum overflows but whose double sum
   * does not; and the attention over those blocks. The card is the backend under test.
   */
-class ChosenBlocksSuite extends munit.FunSuite:
-  override val munitTimeout: Duration = Duration(5, "min")
+class ChosenBlocksSuite extends CardSuite:
+  override val cardLimit: Duration = Duration(5, "min")
 
   private lazy val cuda = Option.when(Fixtures.hasCuda)(CudaBackend())
   override def afterAll(): Unit = cuda.foreach(_.close())
@@ -120,7 +120,9 @@ class ChosenBlocksSuite extends munit.FunSuite:
     val expected    = attend(CpuBackend(), c, onProcessor)
     val found       = attend(gpu, c, onProcessor)
     val error       = Fixtures.relativeError(found, expected)
-    assert(error < 2e-5, s"relative error $error")
+    // A card with no more multiprocessors than the pass has rows reads neighbours together, by halves.
+    val together = CudaStreams.readsTogether(c.heads, c.kvHeads, c.headDim, c.choice, c.rows, gpu.setup.driver)
+    assert(error < (if together then rounded else 2e-5), s"relative error $error")
   }
 
   test("attention reads selected blocks in position order across warps and tiles") {

@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scala.annotation.tailrec
+import scallama.Sizes
 import scallama.{argMax, loop, sumOf, MulAdd, VectorModule}
 import scallama.backend.CpuBackend.{Kv, Matrix}
 import java.util.Arrays
@@ -50,15 +51,15 @@ private[scallama] object CpuAttention:
       require(needed <= capacity, s"attention span needs $needed cached rows, layer $layer holds $capacity")
 
   private final class Scratch(val dim: Int):
-    val keys = new Array[Float](Keys * dim) // transposed, consecutive positions in SIMD lanes
-    val values = new Array[Float](Keys * dim)
-    val queryColumns = new Array[Float](Heads * dim)
-    val interleaved = new Array[Float](Keys * Heads)
+    val keys = new Array[Float](Sizes.elements(Keys, dim)) // transposed, consecutive positions in SIMD lanes
+    val values = new Array[Float](Sizes.elements(Keys, dim))
+    val queryColumns = new Array[Float](Sizes.elements(Heads, dim))
+    val interleaved = new Array[Float](Sizes.elements(Keys, Heads))
     val decoded = new Array[Float](dim)
-    val scores = new Array[Float](Heads * Keys)
-    val precise = new Array[Double](Heads * Keys)
+    val scores = new Array[Float](Sizes.elements(Heads, Keys))
+    val precise = new Array[Double](Sizes.elements(Heads, Keys))
     val lostWeight = new Array[Boolean](Heads)
-    val mixed = new Array[Float](Heads * dim)
+    val mixed = new Array[Float](Sizes.elements(Heads, dim))
     val rescale = new Array[Double](Heads)
 
   // Consecutive sets of four pages go to four independent reductions in rotation. This gives
@@ -84,7 +85,7 @@ private[scallama] object CpuAttention:
       }
 
   private final class Wave:
-    val states = Array.fill(workers * Parts)(new Partial(0, 0))
+    val states = Array.fill(Sizes.elements(workers, Parts))(new Partial(0, 0))
     private val staging = Array.fill[Option[Scratch]](workers)(None)
 
     def jobs(n: Int, dim: Int)(body: (Int, Scratch) => Unit): Unit =

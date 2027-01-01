@@ -9,9 +9,9 @@ import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class NaturalPrefixSuite extends munit.FunSuite:
+class NaturalPrefixSuite extends CardSuite:
   // The staged-split test calibrates and serves five turns; on a 2012 Xeon it took about a minute.
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
 
   test("one fast slot retains complete prefill passes when a long sibling changes its tail") {
     check(stable = false, common = 71, kept = 64)

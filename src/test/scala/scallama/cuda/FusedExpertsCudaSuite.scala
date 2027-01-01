@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf, dot}
+import scallama.{CardSuite, dot, ExpertFixture, Fixtures, MadeUpGguf, SoftCard}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Activation, Backend, CpuBackend}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, Recode, TensorInfo}
@@ -15,9 +15,9 @@ import scallama.model.{Architecture, DenseRequest, ModelConfig}
   * writes every expert's down matrix anew as Q8_0 with its factor in it
   * (`DownRewrite`) and is held to the processor, which reads them as stored.
   */
-class FusedExpertsCudaSuite extends munit.FunSuite:
+class FusedExpertsCudaSuite extends CardSuite:
   // The first backend on a card compiles its kernels.
-  override val munitTimeout = 15.minutes
+  override val cardLimit = 15.minutes
   private val (dim, hidden, count, used) = (256, 64, 16, 4)
   private val gateUp  = ExpertFixture.quantized("gate_up", IArray(count, 2 * hidden, dim), GgmlType.Q4_K, 31)
   private val down    = centred(ExpertFixture.quantized("down", IArray(count, dim, hidden), GgmlType.Q5_1, 32))
@@ -81,7 +81,8 @@ class FusedExpertsCudaSuite extends munit.FunSuite:
     test(s"exact products read an expert before the next one is written to its slot: $slots slots kept") {
       assume(Fixtures.hasCuda, "no CUDA device")
       // Many rows for each expert: its products take far longer than the way of the next one to the card.
-      val (rows, wide, inner) = (16384, 512, 256)
+      // The software card does one thing after the other, so a few say there what many would.
+      val (rows, wide, inner) = (if SoftCard.present then 256 else 16384, 512, 256)
       val both    = ExpertFixture.quantized("wide_gate_up", IArray(count, 2 * inner, wide), GgmlType.Q4_K, 36)
       val back    = centred(ExpertFixture.quantized("wide_down", IArray(count, wide, inner), GgmlType.Q5_1, 37))
       val choices = Fixtures.f32Tensor("wide_router", count, wide, Fixtures.randomVector(count * wide, 38, 0.05f))

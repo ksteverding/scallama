@@ -17,7 +17,7 @@ class SharedDraftSuite extends munit.FunSuite:
     val errors = mutable.ArrayBuffer.empty[(Int, KvLost)]
     val loss = KvLost("lost slot 1", IllegalStateException("grow failed"))
     val lanes = (0 until 3).map { i =>
-      Drafting.fitting(3, e => { errors += i -> e; () }) { k =>
+      SessionRoom.longest(3, e => { errors += i -> e; () }) { k =>
         if i == 1 then throw loss else k <= i + 1
       }
     }

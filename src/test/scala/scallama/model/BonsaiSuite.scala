@@ -2,7 +2,7 @@ package scallama.model
 
 import java.nio.file.{Files, Path}
 import scala.util.Using
-import scallama.{Fixtures, MadeUpGguf, PredictionDifference}
+import scallama.{CardSuite, Fixtures, MadeUpGguf, PredictionDifference}
 import scallama.backend.{Backend, CpuBackend, DeltaShape, KvCacheType, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
@@ -11,7 +11,7 @@ import scallama.gguf.GgufFile
   * read one token at a time, the second with the same weights expanded to F32 so that
   * the products keep all the bits of their inputs.
   */
-class BonsaiSuite extends munit.FunSuite:
+class BonsaiSuite extends CardSuite:
   private val folder = Path.of("src/test/resources/bonsai")
   private val file = folder.resolve("tiny.gguf")
   private final class Prompt(data: ujson.Value):

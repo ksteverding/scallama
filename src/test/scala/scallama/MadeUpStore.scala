@@ -8,7 +8,7 @@ import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** An Ollama store that a suite makes up: manifests, and files with a GGUF header and no weights. */
-trait MadeUpStore extends munit.FunSuite:
+trait MadeUpStore extends CardSuite:
   protected val store = FunFixture[Path](_ => Files.createTempDirectory("scallama-store"), dir => Using.resource(Files.walk(dir))(_.iterator.asScala.toList).reverse.foreach(Files.delete(_)))
 
   protected type Meta = String | Int | Boolean | Array[Boolean] | Seq[String]

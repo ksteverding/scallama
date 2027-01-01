@@ -4,13 +4,13 @@ import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
-import scallama.{Device, Engine, EngineOptions, ExpertFixture, Fixtures, MadeUpGguf, PredictionDifference, Prompt}
+import scallama.{CardSuite, Device, Engine, EngineOptions, ExpertFixture, Fixtures, MadeUpGguf, PredictionDifference, Prompt}
 import scallama.backend.{Backend, CpuBackend, EarlyLaunches, KvCacheType, KvPages, StartProgress}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{Dequant, GgmlType, GgufFile}
 
-class NemoCudaPassSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class NemoCudaPassSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private lazy val path =
     val copy = Files.createTempFile(Path.of("target"), "nemochonk", ".gguf")
     Using.resource(getClass.getResourceAsStream("/nemochonk/tiny.gguf"))(Files.copy(_, copy, StandardCopyOption.REPLACE_EXISTING))

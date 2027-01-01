@@ -239,6 +239,8 @@ class StyleSuite extends munit.FunSuite:
 
   test("absence is an Option: no null") { limit("null") }
 
+  test("a map that keeps its order is a VectorMap: a ListMap walks all its entries each time, and a model file has thousands") { limit("ListMap") }
+
   test("no casts and no type tests") {
     limit("asInstanceOf")
     limit("isInstanceOf")
@@ -341,6 +343,11 @@ class StyleSuite extends munit.FunSuite:
       "Lru.scala"                 -> 1, // evicting down to the budget
       "tokenizer/Tokenizer.scala" -> 1, // the queue of candidate pairs
     ))
+  }
+
+  // Workers that looked out for their next job for 50 µs before they slept cost a pass up to 15 % (4ba1e32e).
+  test("a wait sleeps: only that for an upload, which ends within microseconds, spins") {
+    limit("onSpinWait", Map("cuda/ExpertUploads.scala" -> 1))
   }
 
   test("a var is a decision") {
@@ -454,6 +461,19 @@ class StyleSuite extends munit.FunSuite:
     assert(files.length > 100, files.length)
     val offences = files.flatMap(path => placeholders(tests.relativize(path).toString, codeLines(path)))
     assert(offences.isEmpty, offences.mkString("docs/rules.md: placeholder tests\n", "\n", ""))
+  }
+
+  // Its limits are made for a real card, and mean nothing on the software card.
+  test("a suite that asks for a card is a CardSuite") {
+    val tests = Path.of("src/test/scala")
+    assume(Files.isDirectory(tests), "the test sources are not where the tests run")
+    val asks = Seq("Fixtures.hasCuda", "SoftCard.present")
+    val offences = Using.resource(Files.walk(tests))(_.iterator.asScala.filter(_.toString.endsWith("Suite.scala")).toList).sortBy(_.toString)
+      .filter { path =>
+        val code = codeLines(path)
+        code.exists(line => asks.exists(line.contains)) && code.exists(line => line.startsWith("class ") && line.contains(" extends munit.FunSuite"))
+      }
+    assert(offences.isEmpty, offences.mkString("docs/rules.md: a suite that asks for a card extends CardSuite\n", "\n", ""))
   }
 
   test("the placeholder check finds a skipped and an empty test and lets a skip after a catch be") {

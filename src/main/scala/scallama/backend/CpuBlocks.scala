@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import java.util.Arrays
 
@@ -28,7 +29,7 @@ private[backend] object CpuBlocks:
     // The blocks this range completes get their key: the mean of their rows, normalized and
     // rotated to the first row's position.
     if until > from then
-      val fresh = new Array[Float]((until - from) * dim)
+      val fresh = new Array[Float](Sizes.elements(until - from, dim))
       loop(until - from) { b =>
         val mean  = Array.tabulate(dim)(i => sumOf(block)(m => value(b * block + m, i).toDouble) / block)
         val scale = 1.0 / Math.sqrt(sumOf(dim)(i => mean(i) * mean(i)) / dim + eps)

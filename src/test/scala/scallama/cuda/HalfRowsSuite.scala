@@ -4,12 +4,12 @@ import java.lang.Float.{floatToFloat16, floatToRawIntBits}
 import java.lang.foreign.Arena
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.util.{Random, Using}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.gguf.GgmlType
 import scallama.gguf.TensorInfo
 
-class HalfRowsSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class HalfRowsSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   test("matmul_f16_rows matches matmul_f16 bit for bit") {
     assume(Fixtures.hasCuda, "needs CUDA")

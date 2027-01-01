@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.backend.Backend
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.Reading
@@ -106,8 +107,8 @@ private final class Idefics3VisionEncoder(model: Idefics3Vision, backend: Backen
   private val post = vit.Norm("v.post_ln")
   private val project = vit.weights.half("mm.model.fc.weight")
   private val dim = file.tensor("mm.model.fc.weight").rows
-  private val merged = backend.alloc(n * width)
-  private val result = backend.alloc(rows * dim)
+  private val merged = backend.alloc(Sizes.elements(n, width))
+  private val result = backend.alloc(Sizes.elements(rows, dim))
   private val cells = (0 until n).map(i => Cell(i % grid, i / grid))
 
   def encode(prepared: PreparedImage): Array[Float] =

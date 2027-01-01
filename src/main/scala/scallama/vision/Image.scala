@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.Sizes.rgbSize
 import scallama.{digest, loop, sumOf, traverse, MediaLimits, Preparation}
 import java.io.ByteArrayInputStream
@@ -211,7 +212,7 @@ object Image:
     val width  = Math.ceilDiv(size.width, step)
     val height = Math.ceilDiv(size.height, step)
     val out    = new Array[Byte](rgbSize(width, height))
-    val seen   = new Array[Byte](width * height)
+    val seen   = new Array[Byte](Sizes.elements(width, height))
     val offsets = for dx <- 0 until step.min(size.width); dy <- 0 until step.min(size.height) yield (dx, dy)
     offsets.traverse { (dx, dy) =>
       decodeAt(file, step, dx, dy).map { sample =>
@@ -239,7 +240,7 @@ object Image:
       Option(reader.read(0, param)).map { decoded =>
         val (w, h) = (decoded.getWidth, decoded.getHeight)
         val count  = rgbSize(w, h)
-        val argb   = new Array[Int](w * h)
+        val argb   = new Array[Int](Sizes.elements(w, h))
         decoded.getRGB(0, 0, w, h, argb, 0, w)
         // The bytes below the top byte are red, green and blue, in that order.
         Image(w, h, Array.tabulate(count)(i => (argb(i / 3) >> (16 - 8 * (i % 3))).toByte))

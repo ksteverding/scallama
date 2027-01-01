@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures, SoftCard}
 import scallama.backend.{Backend, BlockChoice, CpuBackend, KvCacheType, KvLayout, Span}
 import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
@@ -12,8 +12,8 @@ import scala.util.{Random, Using}
   * 256 (`attend_heads_*`) and 512 (`attend_chosen_*`), one row (8 or 32 parts and a merge) and
   * 17 rows (one part). Ordinary inputs must give what the float pass gave before, bit for bit.
   */
-class ChosenExtremeSuite extends munit.FunSuite:
-  override val munitTimeout: Duration = Duration(5, "min")
+class ChosenExtremeSuite extends CardSuite:
+  override val cardLimit: Duration = Duration(5, "min")
 
   private val (block, most) = (4, 512)
 
@@ -22,6 +22,9 @@ class ChosenExtremeSuite extends munit.FunSuite:
     */
   private case class Shape(heads: Int = 16, kvHeads: Int = 2, pos0: Int = 2051)
   private given Shape = Shape()
+
+  /** Sizes of a head and numbers of rows: one row at a time and several go different ways. */
+  private val shapes = SoftCard.spread(3, for headDim <- Seq(256, 512); rows <- Seq(17, 1) yield (headDim, rows))
 
   /** What `attendChosen` writes for the last `rows` rows of a sequence ending at pos0 + rows - 1,
     * every row reading blocks 0 to 511 and its own unfinished block.
@@ -76,7 +79,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
 
   test("a finite query whose scores pass the float range reads the processor's answer in every chosen kernel") {
     cards { (card, format, _) =>
-      for headDim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (headDim, rows) <- shapes do
         check(card, format, "large query", headDim, rows,
           cells(headDim, rows, 64f, 128f), cells(headDim, rows, 3f, 7f), queries(headDim, rows, Float.MaxValue))
     }
@@ -84,7 +87,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
 
   test("all scores can overflow negatively while the best key still has a finite value") {
     cards { (card, format, _) =>
-      for dim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (dim, rows) <- shapes do
         check(card, format, "negative scores", dim, rows, cells(dim, rows, -64f, -128f, -128f),
           cells(dim, rows, 3f, 7f), queries(dim, rows, Float.MaxValue))
     }
@@ -92,7 +95,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
 
   test("a dot that overflows negatively before cancellation can still win against finite scores") {
     cards { (card, format, _) =>
-      for dim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (dim, rows) <- shapes do
         // Keep the six products in one lane. Shared heads scale the query before the dot.
         val factor = if dim == 256 then 16f else 1f
         val k = cells(dim, rows, 0f, 0f)
@@ -171,7 +174,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
   test("a tiny probability times a large float value survives scoring, tile rescaling and merging") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(exact = true)) { card =>
-      for dim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (dim, rows) <- shapes do
         val high = 110f * Math.sqrt(dim.toDouble).toFloat
         val q = queries(dim, rows, 1f)
         val v = cells(dim, rows, 0f, Float.MaxValue)
@@ -189,7 +192,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(exact = true)) { card =>
       // exp(-100) is subnormal, 3.720e-44; rounding it to float gives about 1.7% error.
-      for dim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (dim, rows) <- shapes do
         val high = 100f * Math.sqrt(dim.toDouble).toFloat
         check(card, KvCacheType.Native, s"score gap of 100 at cell 0", dim, rows,
           cells(dim, rows, high, 0f), cells(dim, rows, 0f, Float.MaxValue), queries(dim, rows, 1f))
@@ -237,7 +240,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
     // A float16 or 8-bit cache cannot hold 10^36: only `--exact` stores it.
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(exact = true)) { card =>
-      for headDim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (headDim, rows) <- shapes do
         check(card, KvCacheType.Native, "large values", headDim, rows,
           new Array[Float]((2051 + rows) * 2 * headDim), cells(headDim, rows, 1e36f, 1e36f, 1e36f),
           new Array[Float]((2051 + rows) * 16 * headDim))
@@ -247,7 +250,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
   test("a query, key or value that is not finite keeps the float pass's result") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(exact = true)) { card =>
-      for headDim <- Seq(256, 512); rows <- Seq(1, 17) do
+      for (headDim, rows) <- shapes do
         val found = attend(card, headDim, rows, cells(headDim, rows, 64f, 128f), cells(headDim, rows, 3f, Float.NaN),
           queries(headDim, rows, 1f))
         assert(found.exists(_.isNaN), clues(headDim, rows))
@@ -266,6 +269,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
   private val before = Map((8, 6) -> ordinary, (8, 9) -> ordinary)
 
   test("ordinary inputs read the same bits as the float pass gave before") {
+    assume(!SoftCard.present, SoftCard.Reason)
     assume(Fixtures.hasCuda, "needs CUDA")
     val random = Random(2051)
     val inputs = for headDim <- Seq(256, 512); rows <- Seq(1, 17) yield
@@ -292,6 +296,7 @@ class ChosenExtremeSuite extends munit.FunSuite:
   private val tail = Map((8, 6) -> "e5a14945")
 
   test("ordinary input with a tail tile keeps the float pass's bits") {
+    assume(!SoftCard.present, SoftCard.Reason)
     assume(Fixtures.hasCuda, "needs CUDA")
     given Shape = Shape(pos0 = 2050)
     val dim = 256

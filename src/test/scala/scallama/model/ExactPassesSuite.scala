@@ -2,7 +2,7 @@ package scallama.model
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 
@@ -12,8 +12,8 @@ import scallama.gguf.GgufFile
   * blamed for it: a rented RTX 4090 computed a product of 8-bit weights in a thousand million differently, in the
   * engine's kernels and in `tools/rent/card-repeats.cu` alike, and any line here can then be the one that fails.
   */
-class ExactPassesSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class ExactPassesSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   private val vocabulary = Array(21003, 220, 18, 25, 1654, 13159, 4560, 22561, 8028, 6561, 54517, 3712, 13759, 14367, 2981, 13245, 6321, 12050, 3136, 32469)
   private def ids(n: Int, seed: Int): Array[Int] =

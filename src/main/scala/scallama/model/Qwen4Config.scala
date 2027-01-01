@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.MemorySize
 import scallama.gguf.{GgufError, GgufFile, MetaReader}
@@ -51,7 +52,7 @@ final case class IndexerShape(heads: Int, headDim: Int, budget: Int, block: Int)
   */
 final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int, kernel: Int, endToken: Int, imageToken: Int, videoToken: Int,
     multipliers: IArray[Long], offsets: IArray[Int], moduli: IArray[Int]):
-  def heads: Int = (size - 1) * headsPerSize
+  def heads: Int = Sizes.elements(size - 1, headsPerSize)
   /** The rows of history that the convolution needs for a sequence. */
   def history: Int = Math.multiplyExact(kernel - 1, size)
   /** Rows the table must have. */
@@ -82,7 +83,7 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     for longer <- 0 until size - 1 do
       val mixed = (0 until longer + 2).foldLeft(0L)((hash, place) => hash ^ (at(place).toLong * multipliers(place)))
       loop(headsPerSize) { i =>
-        val head = longer * headsPerSize + i
+        val head = Sizes.elements(longer, headsPerSize) + i
         rows(first + head) = (remainderUnsigned(mixed, moduli(head).toLong) + offsets(head)).toInt
       }
 
@@ -91,13 +92,13 @@ final case class NgramShape(layer: Int, size: Int, headsPerSize: Int, width: Int
     * video's. A row that a sequence never read counts as `endToken`.
     */
   def rowsOfPass(n: Int, sequences: Seq[NgramShape.Read]): Array[Int] =
-    val rows = new Array[Int](n * heads)
+    val rows = new Array[Int](Sizes.elements(n, heads))
     // llama.cpp stores the image token in the cache cell of a row that is not a token, and
     // reads predecessors from those cells.
     for read <- sequences; t <- read.inputs.indices do
       def counted(input: Input) = input.fold(identity)((source, _) => if read.video(source) then videoToken else imageToken)
       val window = Array.tabulate(size)(back => if back <= t then counted(read.inputs(t - back)) else read.earlier(back - t).fold(endToken)(counted))
-      choose(window, rows, (read.row0 + t) * heads)
+      choose(window, rows, Sizes.elements(read.row0 + t, heads))
     rows
 
 object NgramShape:
@@ -144,7 +145,7 @@ private[model] object Qwen4Config:
     val size = required[Int]("ple.ngram_size")
     val per  = required[Int]("ple.heads_per_ngram")
     require(size >= 2 && size <= 8 && per >= 1 && per <= 64, s"n-grams of up to $size tokens with $per heads each are not a table this engine reads")
-    val heads       = (size - 1) * per
+    val heads       = Sizes.elements(size - 1, per)
     val multipliers = required[IArray[Long]]("ple.layer_multipliers")
     val offsets     = required[IArray[Int]]("ple.head_offsets")
     val moduli      = required[IArray[Int]]("ple.head_vocab_sizes")

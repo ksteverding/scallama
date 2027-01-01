@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.CardSuite
 import scallama.withValue
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.io.Source
@@ -15,9 +16,9 @@ import scallama.gguf.GgufFile
   * and what llama.cpp's `llama-eval-callback` printed of each named tensor
   * (`tools/qwen4/dump_sums.py`): the sum and the first values.
   */
-class Qwen4PassSuite extends munit.FunSuite:
+class Qwen4PassSuite extends CardSuite:
   // The optional 35B comparison reads the mapped weights twice and can take over a minute.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private def read(resource: String) = Using.resource(Source.fromResource(resource))(s => ujson.read(s.mkString)).obj
   // The same of qwen4:35b-a3b (Q4_K_M) for one prompt: the state after each layer and the logits.

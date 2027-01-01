@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{chained, runs}
 import scallama.backend.{Activation, AxisPositions, Backend, CpuAttention, DeltaShape, Heads, ForeignRows, KvCacheType, KvLayout, KvOut, Rotation, Span}
 
@@ -393,7 +394,6 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
     val reading = runs.filter(run => KvOut.inside(run.span.n) && run.pages.exists(_.pools(l)))
     if reading.nonEmpty then chooseInside(a, l, reading)
     // A sequence that may outgrow what its attention reads whole reads the blocks an indexer chooses.
-    require(runs.forall(_.index.isDefined) || runs.forall(_.index.isEmpty), "sequences of one pass all read chosen blocks or none does: give them contexts on one side of what attention reads whole")
     // While each row still reads every block, it attends as any other; the indexer keeps its keys.
     val indexed = indexer(a, runs)
     val chosen  = indexed.filter((ix, _) => choosing(ix, runs))
@@ -538,7 +538,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
         backend.copy(joinedOutput, previous * dim, mixOut, span.row0 * dim, span.n * dim)
         (joinedInput, 0)
     val kept = ((kernel - 1) / 2).min(previous + span.n)
-    val tail = new Array[Float](kept * width)
+    val tail = new Array[Float](Sizes.elements(kept, width))
     backend.read(input, (first + previous + span.n - kept) * width, tail)
     tails.keep(c.slot, span.pos0 + span.n, tail)
 

@@ -1,11 +1,11 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{KvCacheType, KvLayout, KvPages}
 import java.lang.foreign.Arena
 import scala.util.Using
 
-class KvSlabMemorySuite extends munit.FunSuite:
+class KvSlabMemorySuite extends CardSuite:
   test("allocating shared Q8 pages stays within the rounded slab budget, including the last slab") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resources(CudaBackend(kvCacheType = KvCacheType.Q8), Arena.ofConfined()) { (gpu, scope) =>

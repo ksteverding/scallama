@@ -12,7 +12,7 @@ import scala.util.{Try, Using}
 /** Split models that are made up here: files as `gguf-split` writes them, and what may be wrong with them. */
 class SplitPartsSuite extends MadeUpStore:
   // The kernels of the model on the card may have to be compiled first.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   private def content(file: GgufFile) = file.tensors.toSeq.map((name, t) => (name, t.shape.toSeq, t.tpe, t.data.toArray(JAVA_BYTE).toSeq))
 

@@ -1,9 +1,10 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import scallama.backend.HostMemory
 
 /** How much host memory parked conversations take beside a model that goes on reading its files. */
-class PinnedPagesSuite extends munit.FunSuite:
+class PinnedPagesSuite extends CardSuite:
   import PinnedPages.{Room, chosen}
   private val gib = 1L << 30
 

@@ -4,13 +4,13 @@ import java.nio.file.{FileAlreadyExistsException, Files, Path}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
-import scallama.{Fixtures, Inkling2Fixtures}
+import scallama.{CardSuite, Fixtures, Inkling2Fixtures}
 import scallama.backend.CpuBackend
 
-class LayerTraceSuite extends munit.FunSuite:
+class LayerTraceSuite extends CardSuite:
   import LayerTrace.*
 
-  override val munitTimeout = 10.minutes
+  override val cardLimit = 10.minutes
 
   private def files(test: (Path, Path) => Unit): Unit =
     val dir = Files.createTempDirectory(Path.of("target"), "layer-trace")

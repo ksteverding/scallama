@@ -4,14 +4,14 @@ import java.lang.foreign.Arena
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scala.collection.mutable
 import scala.util.Using
-import scallama.{Command, CompletionRequest, Device, Encoded, EngineOptions, Fixtures, Job, Metrics, Prompt, Scheduler}
+import scallama.{CardSuite, Command, CompletionRequest, Device, Encoded, EngineOptions, Fixtures, Job, Metrics, Prompt, Scheduler}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, KvLayout, KvPages}
 import scallama.model.{Input, SlidingWindowFixture, Transformer}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 
-class PagePoolSuite extends munit.FunSuite:
+class PagePoolSuite extends CardSuite:
 
   private def arenaOf(b: CudaBackend): DeviceMemory = b.arena
 
@@ -278,6 +278,30 @@ class PagePoolSuite extends munit.FunSuite:
         assertEquals(pool.take(page.bytes), previous)
       }
     }
+
+  test("a state that fails gives back every page it took from a slab that others use, and so does one inside it") {
+    val arena = DeviceMemory(scallama.cuda.properties.PagePoolTarget.Blocks(1L << 30))
+    val pool  = arena.pagePool
+    val size  = 64L << 10
+    def vacant(): Set[DevPtr] =
+      val pages = Iterator.continually(pool.take(size)).takeWhile(_.isDefined).flatten.toSeq
+      pages.foreach(pool.give)
+      pages.toSet
+    def failing(work: => Unit): Unit =
+      intercept[IllegalStateException](arena.allocatingState { work; throw IllegalStateException("the state failed") }): Unit
+    // A page that stays in use: its slab is neither idle nor new to the states below.
+    val kept   = pool.acquire(size)
+    val before = vacant()
+    assert(before.size > 2 && !before(kept), clues(before.size))
+    failing(pool.acquire(size): Unit)
+    assertEquals(vacant(), before)
+    failing {
+      val outer = pool.acquire(size)
+      failing(pool.acquire(size): Unit)
+      assertEquals(vacant(), before - outer)
+    }
+    assertEquals(vacant(), before)
+  }
 
   test("a slab whose driver free succeeded after a failed synchronize is never handed out again") {
     // No card: the real arena and pool over the fake driver of the property suite, whose

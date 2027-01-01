@@ -3,13 +3,13 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment}
 import java.lang.foreign.ValueLayout.JAVA_FLOAT
 import java.util.concurrent.{ExecutionException, Executors}
-import scallama.{Engine, Fixtures, Sizes}
+import scallama.{CardSuite, Engine, Fixtures, Sizes}
 import scallama.backend.{Activation, Backend, Closing, CpuBackend, ExpertLoad, Footprint, KvLayout, StartProgress}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.collection.mutable
 import scala.util.Using
 
-class ExpertCacheSuite extends munit.FunSuite:
+class ExpertCacheSuite extends CardSuite:
   // The first CUDA probe compiles the backend's kernels. Keep it outside the timed tests.
   override def beforeAll(): Unit =
     val _ = Fixtures.hasCuda

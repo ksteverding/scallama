@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.StablePass
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.cuda.Products.Quantized
@@ -13,8 +13,8 @@ import scallama.model.Architecture
 import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
 
-class StableDecodeRowsSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(3, "min")
+class StableDecodeRowsSuite extends CardSuite:
+  override val cardLimit = Duration(3, "min")
   private val cols = 768
 
   test("a kept row plan rejects stacks beyond eight input rows") {

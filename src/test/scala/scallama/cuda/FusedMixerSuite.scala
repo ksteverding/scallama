@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend, StreamMixer, StreamSize}
 import scallama.gguf.GgmlType
@@ -12,8 +12,8 @@ import scala.util.{Random, Using}
   * same mixer apart, its norm, products, small, up product and join one after another, on random
   * weights. Compare each batched result to its single-row counterpart too.
   */
-class FusedMixerSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(3, "min")
+class FusedMixerSuite extends CardSuite:
+  override val cardLimit = Duration(3, "min")
 
   private def compare(count: Int, dim: Int, downType: GgmlType, shares: Boolean, wide: Boolean = false): Unit =
     assume(Fixtures.hasCuda, "needs CUDA")

@@ -1,14 +1,15 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import scallama.backend.Footprint
 import scala.util.Using
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.GgmlType
 
 /** The cache of decoded weights: what is kept, what makes room, and that it gives way. */
-class DecodedWeightsSuite extends munit.FunSuite with DeviceBlocksFixture:
+class DecodedWeightsSuite extends CardSuite with DeviceBlocksFixture:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val mb = 1L << 20
 
   test("G14-014 a failed cache release detaches its address in either failure order") {

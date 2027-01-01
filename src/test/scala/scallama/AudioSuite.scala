@@ -17,8 +17,8 @@ import scala.concurrent.duration.{Duration, DurationInt}
 import scala.util.Using
 
 /** Sound input: reading WAV files, changing their rate, and a model that listens. */
-class AudioSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+class AudioSuite extends CardSuite:
+  override val cardLimit = Duration(5, "min")
 
   /** A WAV file of `frames × channels` samples written by `put`. */
   private def wav(format: Int, bits: Int, channels: Int, rate: Int, frames: Int)(put: (ByteBuffer, Int, Int) => Unit): Array[Byte] =

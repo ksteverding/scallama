@@ -6,7 +6,7 @@ import scallama.sampling.SamplingParams
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import scala.util.Using
 
-class PrefixReuseSuite extends munit.FunSuite:
+class PrefixReuseSuite extends CardSuite:
   test("cold readers share pages, diverge independently, and survive a disconnected reader") {
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda)
     val model = "qwen3:0.6b"

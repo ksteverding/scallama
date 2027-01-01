@@ -2,7 +2,7 @@ package scallama.cuda
 
 import java.lang.foreign.Arena
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf, Qwen35MoeFixture}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf, Qwen35MoeFixture}
 import scallama.backend.{Activation, ExpertLoad, Footprint}
 import scallama.gguf.GgmlType
 import scallama.model.{Input, SessionCache, Transformer}
@@ -10,8 +10,8 @@ import scallama.model.{Input, SessionCache, Transformer}
 /** CUDA required. A backend with a small allowance, whose experts have slots in the memory that
   * its conversations and operands come to need.
   */
-class ExpertLendingCudaSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class ExpertLendingCudaSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   /** How many experts have a slot now. */
   private def slots(gpu: CudaBackend, slot: Long): Long = gpu.expertCache.get.cachedBytes / slot

@@ -1,15 +1,15 @@
 package scallama.server
 
-import scallama.{CompletionResult, FinishReason, Prompt, StrictToolFormat}
+import scallama.{CardSuite, CompletionResult, FinishReason, Prompt, StrictToolFormat}
 import scallama.tokenizer.{ChatTemplate, Message, ResponseReader, Role, SampledText, ToolCall, ToolChoice}
 import java.io.IOException
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable.ArrayBuffer
 
 /** Runs the production request parser and SSE writer with bounded native completions. */
-class AutomaticToolServerSuite extends munit.FunSuite:
+class AutomaticToolServerSuite extends CardSuite:
   // The default 30 s are too short on slow cards: 31 to 52 s on a GTX TITAN X (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val question = ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look it up"))
   private val literal = """</tool_call> <think> "Paris" ; {"""
   private def tool(name: String, key: String, value: String, strict: Boolean = true) =

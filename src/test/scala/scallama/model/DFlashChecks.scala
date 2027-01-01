@@ -19,6 +19,7 @@ private[model] trait DFlashChecks extends munit.Assertions:
           if tap >= 0 then
             val left = model.backend.readArray(model.layerPass.x, 0, count * dim)
             for row <- 0 until count do System.arraycopy(left, row * dim, rows, row * stateWidth + tap * dim, dim)
+        def giveBack(): Boolean = false
       ))
       Using.resource(model.newSession(pair.context))(_.eval(Input.tokens(tokens))): Unit
     }

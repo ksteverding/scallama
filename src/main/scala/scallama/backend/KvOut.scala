@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.sumOf
 
 /** The pages one sequence has out of its cache, per layer (docs/design.md, "Pages that come
@@ -171,7 +172,7 @@ object KvOut:
     val rows = KvPool.Rows / Eighths
     // The loop goes row after row and adds each element to its eighth's sum. Every sum takes
     // its rows in order, and the keys are read in the order they are stored.
-    val sums = new Array[Double](Eighths * width)
+    val sums = new Array[Double](Sizes.elements(Eighths, width))
     scallama.loop(KvPool.Rows) { r =>
       val (to, from) = (r / rows * width, r * width)
       scallama.loop(width)(e => sums(to + e) += keys(from + e))

@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend, KvLayout, RopePairing, Span}
 import scala.util.Using
 
-class ExactAttentionSuite extends munit.FunSuite:
+class ExactAttentionSuite extends CardSuite:
   // The first test compiles its kernels in a fresh checkout, which took 49 s on a rented host.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val (heads, kvHeads, d) = (6, 2, 40)
   private val width = kvHeads * d

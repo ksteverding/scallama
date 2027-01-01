@@ -36,7 +36,7 @@ private object EngineArgs:
       assistantAsComes = speculating && drafting == DraftChoice.AsFits,
       chooseSplitDraftWidth = !opts.flag(CliOption.DraftLength),
       chooseSplitDraftConfidence = !opts.flag(CliOption.DraftMinConfidence),
-      draftLength = opts.int(CliOption.DraftLength, EngineOptions.DefaultDraftLength),
+      draftLength = opts.int(CliOption.DraftLength, EngineOptions.DefaultDraftLength, least = 1),
       draftMinConfidence = opts.double(CliOption.DraftMinConfidence, EngineOptions.DefaultDraftConfidence),
       assistantMinConfidence = opts.double(CliOption.DraftMinConfidence, DefaultAssistantConfidence),
       projector = opts.get(CliOption.Projector),

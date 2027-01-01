@@ -17,8 +17,8 @@ import scala.util.Using
   * ffmpeg, and models that watch. The numbers expected of the layout are llama.cpp's for a
   * clip of ten seconds (240 frames of 720 × 358 at 24 per second).
   */
-class VideoSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(10, "min")
+class VideoSuite extends CardSuite:
+  override val cardLimit = Duration(10, "min")
 
   test("two frames per second are looked at, spread evenly, each pair with its time") {
     val numbers = Video.picked(240, 24.0, 768)

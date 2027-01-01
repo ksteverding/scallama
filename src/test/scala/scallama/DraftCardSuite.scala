@@ -4,9 +4,9 @@ import scallama.model.SlidingWindowFixture
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class DraftCardSuite extends munit.FunSuite:
+class DraftCardSuite extends CardSuite:
   // The first load on a card compiles its kernels, for the target alone and for the pair.
-  override def munitTimeout: Duration = 3.minutes
+  override def cardLimit: Duration = 3.minutes
 
   private def compare(device: Device, slots: Int): Unit =
     SlidingWindowFixture.modelFile(33, everywhere = true, trained = 512, assistant = true) { target =>

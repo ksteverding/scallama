@@ -2,7 +2,7 @@ package scallama.model
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 import scallama.sampling.Sampler
@@ -12,8 +12,8 @@ import scallama.tokenizer.Tokenizer
   * The references are single FP64 passes of `tools/reference/logits.py`, see docs/model-validation.md.
   * The processor backend would hold the 8B in 32 GB of floats, so the card alone is checked.
   */
-class DeepSeekLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class DeepSeekLogitsSuite extends CardSuite:
+  override val cardLimit = 10.minutes
 
   private val sentence = "The capital of France is"
   private val boxes    = (1 to 100).map(i => s"Box $i holds ${i * 7919 % 10007} coins.\n").mkString + "Box 34 holds "

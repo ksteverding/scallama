@@ -3,15 +3,15 @@ package scallama.cuda
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Fixtures, PredictionDifference}
+import scallama.{CardSuite, Fixtures, PredictionDifference}
 import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, StartProgress}
 import scallama.gguf.GgufFile
 import scallama.model.{Input, ModelConfig, ModelStore, Transformer}
 import scallama.sampling.Sampler
 
 /** The processor and both device paths read the recorded IDs even after a near tie. */
-class GptOssLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 90.minutes
+class GptOssLogitsSuite extends CardSuite:
+  override val cardLimit = 90.minutes
 
   test("four fixed prompts and every generated prefix agree with the processor") {
     assume(Fixtures.hasCuda, "requires CUDA")

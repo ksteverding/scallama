@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures, SoftCard}
 import scala.util.{Try, Using}
 
-class SignedDotSuite extends munit.FunSuite:
+class SignedDotSuite extends CardSuite:
   // The first compile of kernels.cu on a host takes the driver's whole translation of the PTX
   // when the card is newer than the toolkit (56 to 78 s on an RTX 5060 of a rented host), far
   // beyond munit's 30 s.
-  override val munitTimeout: scala.concurrent.duration.Duration = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit: scala.concurrent.duration.Duration = scala.concurrent.duration.Duration(5, "min")
 
   private val ScalarTarget = CompileTarget(6, 0)
   private lazy val supportsCompute60 = Try(Nvrtc.supportedArchs).toOption.flatten.exists(_.contains(60))
@@ -31,6 +31,7 @@ class SignedDotSuite extends munit.FunSuite:
   }
 
   test("NVRTC emits a signed byte instruction with no unresolved dot product on capable targets") {
+    assume(!SoftCard.present, SoftCard.Reason)
     val target = Try(Nvrtc.supportedArchs).toOption.flatten.flatMap(_.find(_ >= 61))
     assume(target.nonEmpty, "requires NVRTC with a DP4A target")
     val arch = target.get

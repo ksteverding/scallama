@@ -5,8 +5,8 @@ import scallama.tokenizer.{Message, Role}
 import scala.concurrent.duration.Duration
 
 /** One GPU engine of `qwen3:0.6b` for the suites that share it. Skipped without the model or a CUDA device. */
-trait GpuEngineFixture extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+trait GpuEngineFixture extends CardSuite:
+  override val cardLimit = Duration(5, "min")
 
   protected val Model  = "qwen3:0.6b"
   protected val prompt = Prompt.Chat(Seq(Message(Role.User, "What is the capital of France? Answer in one sentence.")))

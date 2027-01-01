@@ -1,11 +1,11 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{KvLayout, RopePairing, Span}
 import scala.util.Using
 
-class StableDecodeAttentionSuite extends munit.FunSuite:
+class StableDecodeAttentionSuite extends CardSuite:
   test("forced row attention writes both decode rows when only the batch kernel supports the head width") {
     assume(Fixtures.hasCuda, "needs CUDA")
     val (heads, kvHeads, dim) = (4, 2, 80)

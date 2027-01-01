@@ -1,15 +1,15 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{AttentionTemperature, CpuBackend, KvCacheType, KvLayout, RopePairing, Span}
 import scallama.model.{Mistral3Fixture, Transformer}
 import scala.util.Using
 
 /** Mistral 3 on a card: the query scale by position and the made-up model against the processor. */
-class Mistral3CudaSuite extends munit.FunSuite:
+class Mistral3CudaSuite extends CardSuite:
   // The first test compiles the kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(180, "s")
+  override val cardLimit = scala.concurrent.duration.Duration(180, "s")
 
   test("the card scales queries by position and runs the made-up mistral3 model like the processor") {
     assume(Fixtures.hasCuda, "requires CUDA")

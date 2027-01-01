@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Device, Engine, EngineOptions, Fixtures, LensCommand, Prompt, Rejection}
+import scallama.{CardSuite, Device, Engine, EngineOptions, Fixtures, LensCommand, Prompt, Rejection}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
@@ -12,8 +12,8 @@ import scala.util.Using
   * bit, on every family it reads that is here; that the answer to a plain question rises in the
   * late layers; which families it refuses; and the shape of what it puts out.
   */
-class LensSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(10, "min")
+class LensSuite extends CardSuite:
+  override val cardLimit = Duration(10, "min")
 
   private val text = "The capital of France is"
 

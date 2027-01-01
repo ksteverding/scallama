@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.loop
 import scallama.model.DeviceNeeds
@@ -24,8 +25,8 @@ final class StoredProducts[B <: Backend](val backend: B, file: GgufFile, strip: 
 
   private val weights = WeightLoader[backend.type](backend, file)
   private val offsetted = file.tensors.valuesIterator.filter(t => t.tpe == GgmlType.Q4_1 && t.shape.length == 2).toVector
-  private lazy val sums  = backend.alloc(strip * offsetted.map(_.cols).max / Block)
-  private lazy val share = backend.alloc(strip * offsetted.map(_.rows).max)
+  private lazy val sums  = backend.alloc(Sizes.elements(strip, offsetted.map(_.cols).max) / Block)
+  private lazy val share = backend.alloc(Sizes.elements(strip, offsetted.map(_.rows).max))
   /** For each width of an input, the matrix that sums the input in each block. */
   private lazy val ones = offsetted.map(_.cols).distinct.map { cols =>
     val blocks = cols / Block

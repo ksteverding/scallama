@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.Sizes
 import scallama.backend.{Activation, Routes}
 import scallama.backend.CpuBackend.ExpertSet
 import java.util.Arrays
@@ -40,13 +41,13 @@ private[scallama] final class ExpertSplit(val picks: Routes, val rows: Int, isRe
     * as much as a slot, so the few slots that the rows of a decode pass miss are one job.
     */
   def compute(kernel: ExpertKernel, set: ExpertSet, input: Array[Float], act: Activation): Array[Float] =
-    val out = new Array[Float](rows * set.dim)
+    val out = new Array[Float](Sizes.elements(rows, set.dim))
     for slots <- batches(kernel) do
       val first = slots.head / used / kernel.maxRows * kernel.maxRows
       val count = kernel.maxRows.min(rows - first)
       val whole = count == rows
       val x = if whole then input else Arrays.copyOfRange(input, first * set.dim, (first + count) * set.dim)
-      val sum = if whole then out else new Array[Float](count * set.dim)
+      val sum = if whole then out else new Array[Float](Sizes.elements(count, set.dim))
       // A direct backend caller may register the weights before it knows the router width.
       for part <- slots.grouped(kernel.maxRows * kernel.maxUsed) do
         kernel.slots(set, x, count, Routes(part.map(picks.experts), part.map(picks.weights)), part.map(_ / used - first), act, sum)

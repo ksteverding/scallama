@@ -16,9 +16,7 @@ private[sampling] object Lfm2MoeToolGrammarValue:
     case JsonShape.Text(text)          => StringStart(text, next, allowDouble = true)
     case JsonShape.Bool                => BoolStart(next)
     case JsonShape.NullValue           => NullStart(next)
-    case JsonShape.Integer | JsonShape.Decimal | JsonShape.Literal(_) =>
-      Number(JsonState.initial(shape), next)
-    case JsonShape.Items(_) | JsonShape.Record(_) | JsonShape.Dictionary(_) =>
+    case JsonShape.Integer | JsonShape.Decimal | JsonShape.Literal(_) | JsonShape.Items(_) | JsonShape.Record(_) | JsonShape.Dictionary(_) =>
       JsonValue(JsonState.initial(shape), next)
     case JsonShape.Choice(options)     => Several(options.map(value(_, next)))
     case JsonShape.AnyValue(levels) =>
@@ -70,15 +68,10 @@ private[sampling] object Lfm2MoeToolGrammarValue:
       case 'N' => Some(Literal("one", 0, next))
       case _   => None
 
-  final case class Number(json: JsonState, next: Lfm2MoePosition) extends Lfm2MoePosition:
-    def byte(b: Int): Option[Lfm2MoePosition] =
-      if b == ',' || b == ')' || b == ']' || b == '}' || jsonSpace(b) then
-        Option.when(json.complete)(next).flatMap(_.byte(b))
-      else json.byte(b).map(Number(_, next))
-
+  /** What follows a value also ends it: a number is complete long before it is closed. */
   final case class JsonValue(json: JsonState, next: Lfm2MoePosition) extends Lfm2MoePosition:
     def byte(b: Int): Option[Lfm2MoePosition] =
-      if json.closed && (b == ',' || b == ')' || b == ']' || b == '}' || jsonSpace(b)) then next.byte(b)
+      if json.complete && (b == ',' || b == ')' || b == ']' || b == '}' || jsonSpace(b)) then next.byte(b)
       else json.byte(b).map(JsonValue(_, next))
 
   final case class Several(readings: Vector[Lfm2MoePosition]) extends Lfm2MoePosition:

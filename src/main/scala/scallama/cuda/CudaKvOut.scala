@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{Closing, CpuQ8Kv, HostPageBlocks, KvCacheType, KvLayout, KvLost, KvOut, KvPool}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import java.util.concurrent.atomic.AtomicReference
@@ -186,7 +187,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
   def scored(): Option[IArray[Array[Float]]] =
     checkUsable()
     Option.when(scoredLayers.nonEmpty) {
-      val all = new Array[Float](layout.layers.length * sumPages)
+      val all = new Array[Float](Sizes.elements(layout.layers.length, sumPages))
       driver.download(scoring(sums), all)
       driver.zero(scoring(sums), scoringBytes(sums))
       val read = IArray.tabulate(layout.layers.length) { l =>
@@ -323,7 +324,7 @@ private[cuda] final class CudaKvOut(driver: Driver, arena: DeviceMemory, kernels
     require(marks.indices.contains(layer) && marks(layer).pages(page), s"page $page of layer $layer has no fingerprint")
     val width = layout.layers(layer).width
     val at = marks(layer).block + page.toLong * KvOut.Eighths * width * elem
-    val got = new Array[Float](KvOut.Eighths * width)
+    val got = new Array[Float](Sizes.elements(KvOut.Eighths, width))
     if exact then driver.download(at, got)
     else Using.resource(Arena.ofConfined()) { scope =>
       // The driver copies half floats only into native memory; a heap array is for floats.

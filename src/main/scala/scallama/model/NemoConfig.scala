@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.backend.{DeltaShape, ExpertGating, ExpertRouting, RouterBiasSpace}
 import scallama.gguf.{GgufFile, MetaReader, MetaValue}
 
@@ -99,7 +100,7 @@ object NemoConfig:
     val valueWidth = 64
     val taps = 4
     expect("ssm.state_size", keyWidth)
-    expect("ssm.inner_size", valueWidth * groups)
+    expect("ssm.inner_size", Sizes.elements(valueWidth, groups))
     expect("ssm.conv_kernel", taps)
     val minimum = g.metadata.get(key("ssm.decay_min")) match
       case Some(MetaValue.Real(value)) =>

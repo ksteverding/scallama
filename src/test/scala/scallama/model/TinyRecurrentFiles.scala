@@ -1,11 +1,12 @@
 package scallama.model
 
+import scallama.CardSuite
 import java.nio.file.{Files, Path, StandardCopyOption}
 import scala.util.Using
 import scallama.gguf.GgufFile
 
 /** Small models with recurrent state for a suite: Qwen4 with every part it has (`qwen4/tiny.gguf`), and one of each other kind. */
-trait TinyRecurrentFiles extends munit.FunSuite:
+trait TinyRecurrentFiles extends CardSuite:
   protected lazy val tiny: Path =
     val copy = Files.createTempFile("qwen4-tiny", ".gguf")
     Using.resource(getClass.getResourceAsStream("/qwen4/tiny.gguf"))(Files.copy(_, copy, StandardCopyOption.REPLACE_EXISTING))

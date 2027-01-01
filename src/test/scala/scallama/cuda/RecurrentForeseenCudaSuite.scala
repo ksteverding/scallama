@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.EarlyLaunches
 import scallama.gguf.GgufFile
 import scallama.model.{Fork, Input, LogitRows, RecurrentModelFile, Sources, Transformer}
@@ -11,8 +11,8 @@ import scallama.model.{Fork, Input, LogitRows, RecurrentModelFile, Sources, Tran
   * remembers the last inputs of its short convolutions: for one and several conversations, and
   * across marks, rewinds, forks, draft checks, the end of a conversation and a missed prediction.
   */
-class RecurrentForeseenCudaSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class RecurrentForeseenCudaSuite extends CardSuite:
+  override val cardLimit = 10.minutes
 
   private def assertBitEqual(actual: Array[Float], expected: Array[Float], label: String): Unit =
     assertEquals(actual.length, expected.length, label)

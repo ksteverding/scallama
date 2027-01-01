@@ -4,9 +4,10 @@ import scallama.{CompletionRequest, Device, Engine, EngineOptions, PredictionFix
 import scallama.Fixtures.ok
 import scallama.backend.{CheckingCpu, CpuBackend}
 import scallama.cpu.{DenseProducts, ExpertArithmetic}
+import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
 import scallama.sampling.SamplingParams
-import scala.util.Using
+import scala.util.{Failure, Try, Using}
 
 class SplitPredictionSuite extends munit.FunSuite:
   // Both sides of the boundary have layers of linear attention and layers with a KV cache.
@@ -57,6 +58,44 @@ class SplitPredictionSuite extends munit.FunSuite:
             assertEquals(session.truncate(prompt + 1), prompt)
             assertEquals(session.eval(Array(Input.token(tokens(prompt)))).toVector, expected(prompt))
           }
+      }.get
+    }
+  }
+
+  test("a split check that finds no memory leaves the sequence on both devices where it was, wherever it stops") {
+    model { file =>
+      Using.Manager { use =>
+        // The rows that go from one device to the other and the logits that come back: each of these is refused once.
+        var until = Option.empty[Int]
+        def crossing(): Unit =
+          until = until.map(_ - 1)
+          if until.contains(0) then throw CudaError("refused", outOfMemory = true)
+        val whole = Transformer(use(CpuBackend()), file, maxBatch = 8)
+        val split = DensePlacement(3, use(CpuBackend()), None, "split Qwen")
+        val card  = new CheckingCpu:
+          override private[scallama] def splitting: Boolean = true
+          override private[scallama] def densePlacement(file: GgufFile): Option[DensePlacement] = Some(split)
+          override def write(dst: Buf, src: Array[Float], elems: Int): Unit = { crossing(); super.write(dst, src, elems) }
+          override def read(b: Buf, offset: Int, out: Array[Float]): Unit   = { crossing(); super.read(b, offset, out) }
+        val target = Transformer(use(card), file, maxBatch = 8)
+        val tokens = Array.tabulate(12)(i => (i * 13 + 5) % 64)
+        val reference = use(whole.newSession(64))
+        val expected = tokens.map(id => reference.eval(Array(Input.token(id))).toVector)
+        def refusedAt(place: Int): Boolean = Using.resource(target.newSession(64)) { session =>
+          session.eval(Input.tokens(tokens.take(6))): Unit
+          session.mark()
+          until = Some(place)
+          val seen = Try(target.evalTogetherEach(Seq(session -> Input.tokens(Array(7, 9))), Sources.none, Seq(2), None, () => (), retryable = true))
+          until = None
+          seen match
+            case Failure(_: VerificationShortage) =>
+              for i <- 6 until tokens.length do assertEquals(session.eval(Array(Input.token(tokens(i)))).toVector, expected(i), clues(place, i))
+              true
+            case other =>
+              other.get: Unit
+              false
+        }
+        assert(Iterator.from(1).takeWhile(refusedAt).size >= 2)
       }.get
     }
   }

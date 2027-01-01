@@ -1,5 +1,6 @@
 package scallama.model.latent
 
+import scallama.Sizes
 import scallama.backend.{KvPages, RopePairing, ApplyRotation}
 import scallama.loop
 import java.util.Arrays
@@ -76,7 +77,7 @@ private[model] final class GlmCache(val config: GlmConfig, val capacity: Int):
   def cut(keep: Int, drop: Int): Unit =
     require(cursor.pending == 0 && keep >= 0 && drop > 0 && keep <= length - drop, "invalid GLM cache cut")
     val remaining = length - drop
-    val tails = new Array[Float](keep.min(BlockSize) * config.rotary)
+    val tails = new Array[Float](Sizes.elements(keep.min(BlockSize), config.rotary))
     val frequencies = config.frequencies
     // Both the rotation and the move write rows. Copy any shared destination pages first.
     table.prepare(0, remaining)

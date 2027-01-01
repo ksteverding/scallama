@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.{Activation, AxisPositions, Backend, EncoderSpans, Span}
 import scallama.gguf.Dequant
@@ -70,7 +71,7 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     val span    = Span(0, n, 0, causal = false)
     // One span needs no index table. Its table argument can borrow the idle input buffer.
     val spans   = EncoderSpans(Vector(span), h)
-    val at      = new Array[Int](n * 3)
+    val at      = new Array[Int](Sizes.elements(n, 3))
     loop(n) { i =>
       at(i * 3) = i / columns
       at(i * 3 + 1) = i % columns

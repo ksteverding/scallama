@@ -1,15 +1,15 @@
 package scallama.model
 
-import scallama.{Fixtures, argMax}
+import scallama.{argMax, CardSuite, Fixtures}
 import scallama.backend.CpuBackend
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 import scala.concurrent.duration.DurationInt
 import scala.util.Using
 
-class DFlashTrialSuite extends munit.FunSuite:
+class DFlashTrialSuite extends CardSuite:
   // Inkling's activation has kernels of its own, and the first run on a machine compiles them.
-  override val munitTimeout = 2.minutes
+  override val cardLimit = 2.minutes
 
   private val targets: Seq[(String, (GgufFile => Unit) => Unit)] = Seq(
     "full attention" -> (run => SlidingWindowFixture.modelFile(37, everywhere = true, family = "qwen3")(run)),

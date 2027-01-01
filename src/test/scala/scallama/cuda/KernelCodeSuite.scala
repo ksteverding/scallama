@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import scallama.backend.Closing
-import scallama.Fixtures
+import scallama.{Fixtures, SoftCard}
 import java.nio.file.Files
 import scala.util.{Try, Using}
 
@@ -9,6 +9,8 @@ import scala.util.{Try, Using}
   * own, PTX elsewhere and wherever the driver refuses device code.
   */
 class KernelCodeSuite extends DriverLifetimeTests:
+  override def byTheClock = true
+
   private val folder = FunFixture[java.nio.file.Path](_ => Files.createTempDirectory("kept"), dir => Files.walk(dir).sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_)))
 
   folder.test("saved decoder product trials follow cuBLAS availability in both cache formats") { dir =>
@@ -62,7 +64,7 @@ class KernelCodeSuite extends DriverLifetimeTests:
   }
 
   // The test of the row kernel below compiles the kernels first.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   test("a row-attention launch given fewer slices than its positions need keeps each head's scores apart") {
     assume(Fixtures.hasCuda, "requires CUDA")
@@ -300,6 +302,7 @@ class KernelCodeSuite extends DriverLifetimeTests:
   }
 
   test("on the card, device code for its own target loads, that of another major version is refused, and the PTX of both loads") {
+    assume(!SoftCard.present, SoftCard.Reason)
     assume(Fixtures.hasCuda, "needs CUDA")
     val source = """extern "C" __global__ void twice(float* x) { x[threadIdx.x] *= 2.0f; }"""
     Using.resource(Driver()) { driver =>

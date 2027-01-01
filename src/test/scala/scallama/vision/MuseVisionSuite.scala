@@ -1,6 +1,6 @@
 package scallama.vision
 
-import scallama.{Fixtures, MadeUpGguf}
+import scallama.{CardSuite, Fixtures, MadeUpGguf}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import scala.util.Using
@@ -9,9 +9,9 @@ import scala.util.Using
   * recorded from the publisher's own classes (Transformers, pull request 52262) with the
   * matrices rounded to half precision, as the engine holds them.
   */
-class MuseVisionSuite extends munit.FunSuite:
+class MuseVisionSuite extends CardSuite:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val dim = 12
   private val tensors = MuseVisionFixture.tensors(dim)
   private def metadata(kind: String = MuseVision.Kind) = MuseVisionFixture.metadata(dim, kind)

@@ -1,10 +1,10 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{KvLayout, KvPages, Span}
 import scala.util.Using
 
-class PagedScoreSuite extends munit.FunSuite:
+class PagedScoreSuite extends CardSuite:
   // A graph can start on the first upload. Even if a later stride check would
   // reject the prediction, every score it writes must already fit (memcheck).
   for exact <- Seq(true, false); pages <- Seq(1, 2) do

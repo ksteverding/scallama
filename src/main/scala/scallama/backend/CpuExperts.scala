@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.{loop, Lru}
 import scallama.cpu.ExpertKernel
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
@@ -46,7 +47,7 @@ private[backend] final class CpuExperts extends AutoCloseable:
     decoded.get(key).getOrElse {
       // `rows` rows of one of the expert's matrices, starting at `row`, as floats.
       def slice(t: TensorInfo, row: Long, rows: Int): Array[Float] =
-        val out = new Array[Float](rows * t.cols)
+        val out = new Array[Float](Sizes.elements(rows, t.cols))
         Dequant.range(t, row * t.cols, out.length, out, 0)
         out
       import set.{dim, hidden}
@@ -93,7 +94,7 @@ private[backend] final class CpuExperts extends AutoCloseable:
   def routed(x: Array[Float], n: Int, router: Matrix, experts: ExpertSet, used: Int, activation: Activation,
       routing: ExpertRouting, out: Array[Float], cpu: CpuBackend): Unit =
     require(router.rows == experts.count && router.cols == experts.dim, s"expert router must be ${experts.count}×${experts.dim}")
-    val scores = new Array[Float](n * experts.count)
+    val scores = new Array[Float](Sizes.elements(n, experts.count))
     cpu.matmul(x, n)(router -> scores)
     experts.bias.foreach(b => cpu.addBias(scores, b.router, n, experts.count))
     apply(x, n, experts, Routing.select(scores, n, experts.count, used, routing, experts.choice), used, activation, out)

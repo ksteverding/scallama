@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
-import scallama.{Bench, Fixtures, PredictionDifference}
+import scallama.{Bench, CardSuite, Fixtures, PredictionDifference}
 import scallama.backend.{Backend, CpuBackend, ExpertLoad, KvCacheType, StartProgress}
 import scallama.gguf.GgufFile
 import scallama.model.{DenseRequest, Input, ModelConfig, Transformer}
@@ -13,8 +13,8 @@ import scallama.sampling.Sampler
 import scallama.tokenizer.{Lfm2MoeFiles, Tokenizer}
 
 /** LFM2.5 on real weights. Each extra prefix comes from tools/reference/logits.py --fixture. */
-class Lfm2MoeLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 90.minutes
+class Lfm2MoeLogitsSuite extends CardSuite:
+  override val cardLimit = 90.minutes
 
   private final case class Prefix(ids: Array[Int], top: Seq[(Int, Double)])
 

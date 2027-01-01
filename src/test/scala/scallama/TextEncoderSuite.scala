@@ -12,8 +12,8 @@ import scallama.model.{Architecture, ModelConfig, ModelStore, Pooling, TextEncod
 import scallama.server.EmbeddingEndpoint
 import scallama.tokenizer.Tokenizer
 
-class TextEncoderSuite extends munit.FunSuite with EncoderChecks with TinyEncoderFixture:
-  override val munitTimeout = 10.minutes
+class TextEncoderSuite extends CardSuite with EncoderChecks with TinyEncoderFixture:
+  override val cardLimit = 10.minutes
 
   test("with stable batching the first embeddings of a short text on the card are the same to the bit") {
     assume(Fixtures.hasCuda, "requires CUDA")

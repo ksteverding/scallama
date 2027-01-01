@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.{Engine, EngineOptions, Fixtures}
+import scallama.{CardSuite, Engine, EngineOptions, Fixtures}
 import scallama.model.SessionCache
 import scala.concurrent.duration.*
 import scala.util.Using
 
 /** Run with a local MoE whose full weights and initial KV fit the available card. */
-class ResidentContextCudaSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class ResidentContextCudaSuite extends CardSuite:
+  override val cardLimit = 15.minutes
 
   test("the default keeps full residency wherever the initial context can do so") {
     val model = sys.env.get("SCALLAMA_TEST_MOE")

@@ -3,11 +3,11 @@ package scallama.cuda
 import scallama.backend.Footprint
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Bench, Fixtures, PredictionDifference, Prompt}
+import scallama.{Bench, CardSuite, Fixtures, PredictionDifference, Prompt}
 import scallama.gguf.GgufFile
 
-class Qwen4LogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class Qwen4LogitsSuite extends CardSuite:
+  override val cardLimit = 15.minutes
 
   test("Qwen4 with resident experts stays within the expert bound on short and release prompts") {
     val path = Fixtures.qwen4Model

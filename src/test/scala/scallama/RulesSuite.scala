@@ -181,8 +181,14 @@ class RulesSuite extends RulesHolds:
   // A hosted workflow runs GitHub's own actions only
 
   test("a hosted workflow uses GitHub's own actions only, each named by a commit") {
-    val foreign = RulesFiles.linesOf(_.startsWith(".github/workflows/")).flatMap(line => RulesPatterns.foreignActions(line.text).map(found => s"${line.where}: $found"))
+    val foreign = RulesFiles.linesOf(_.startsWith(".github/")).flatMap(line => RulesPatterns.foreignActions(line.text).map(found => s"${line.where}: $found"))
     holds("docs/rules.md: a workflow runs `actions/NAME@COMMIT` only, since a moved tag or another publisher's action changes what runs; install another program in a step and check it against a digest", foreign)
+  }
+
+  test("a hosted workflow starts sbt in the foreground") {
+    val lingering = RulesFiles.linesOf(_.startsWith(".github/")).flatMap(line => RulesPatterns.lingeringSbt(line.text).map(found => s"${line.where}: $found"))
+    holds("docs/rules.md: without --server the sbt of an earlier step answers, with the environment of that step: no card, and not the part of the tests that is asked for", lingering)
+    assertEquals(RulesPatterns.lingeringSbt("  run: CUDA_HOME=x sbt -batch testFull\n  sbt --server -batch testFull\n  name: sbt\n  # sbt -batch"), Seq("run: CUDA_HOME=x sbt -batch testFull"))
   }
 
   test("the check of a workflow's actions finds a tag and another publisher, and lets a commit of GitHub's be") {
@@ -272,7 +278,7 @@ class RulesSuite extends RulesHolds:
 
   /** The test classes by their qualified names, and the tracked Scala sources by file name. */
   private lazy val suiteClasses: Set[String] =
-    val declared = "(?m)^\\s*(?:(?:final|abstract)\\s+)*class\\s+([A-Za-z0-9_]+)".r
+    val declared = "(?m)^\\s*(?:(?:final|abstract)\\s+)*(?:class|trait)\\s+([A-Za-z0-9_]+)".r
     val inPackage = "(?m)^package\\s+([A-Za-z0-9_.]+)".r
     tracked.filter(file => file.startsWith("src/test/") && isScala(file)).flatMap { file =>
       val source = RulesFiles.text(file).getOrElse("")

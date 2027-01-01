@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Args, CliOption, Device, Engine, EngineOptions, Fixtures, LensCommand, MadeUpGguf, Prompt, Rejection, UsageError}
+import scallama.{Args, CardSuite, CliOption, Device, Engine, EngineOptions, Fixtures, LensCommand, MadeUpGguf, Prompt, Rejection, UsageError}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{CpuBackend, ExpertCacheUse}
 import scallama.cuda.CudaBackend
@@ -16,8 +16,8 @@ import scala.util.Using
   * early CLI checks, CPU parity against the NumPy reference on Qwen3.5-0.8B, and conditional
   * CUDA tests using the existing matrix products.
   */
-class JacobianLensSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(10, "min")
+class JacobianLensSuite extends CardSuite:
+  override val cardLimit = Duration(10, "min")
 
   private val jlensFile = Path.of("target/jlens.gguf")
   private val promptsFile = Path.of("tools/jacobian/prompts.txt")

@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 
@@ -8,7 +8,7 @@ import scala.util.Using
   * out of its middle, and the keys of its first rows are turned on to stand before what is
   * left. Each is held against a cache that was filled that way from the first.
   */
-abstract class CutKvTests(format: KvCacheType) extends munit.FunSuite:
+abstract class CutKvTests(format: KvCacheType) extends CardSuite:
   // The first CUDA probe compiles the backend's kernels. Keep it outside the timed tests.
   override def beforeAll(): Unit =
     val _ = Fixtures.hasCuda

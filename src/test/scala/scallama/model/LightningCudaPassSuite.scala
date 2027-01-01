@@ -1,12 +1,12 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.{Fixtures, PredictionDifference, Top}
+import scallama.{CardSuite, Fixtures, PredictionDifference, Top}
 import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType, KvPages}
 import scallama.cuda.CudaBackend
 
-class LightningCudaPassSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class LightningCudaPassSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val ids = Array(1, 7, 11, 23, 5, 41, 13, 7)
   private val prompt = Input.tokens(ids)
   private val context = 96

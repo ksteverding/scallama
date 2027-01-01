@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.{Fixtures, sumOf}
+import scallama.{CardSuite, Fixtures, sumOf}
 import scallama.cuda.CudaBackend
 import scallama.model.{Input, SlidingWindowFixture, Transformer}
 import scala.util.Using
@@ -28,7 +28,7 @@ private[scallama] object KvOutFixture:
   * the pages the slots hold — bit for bit the same as over a plain cache that holds the
   * same rows in the same order.
   */
-abstract class KvOutTests(format: KvCacheType) extends munit.FunSuite:
+abstract class KvOutTests(format: KvCacheType) extends CardSuite:
   import KvOutFixture.*
 
   /** A pool in place, made anew for each use: its tables change as pages come and go. */

@@ -19,6 +19,19 @@ def commitOf(dir: File): Option[String] =
     if changed then s"$commit+changes" else commit
   }
 
+/** The parts of the tests to run and how many there are: `SCALLAMA_TEST_PART` is `2/4` or `4-6/12`. */
+val testParts: Option[(Range, Int)] = sys.env.get("SCALLAMA_TEST_PART").map {
+  case s"$first-$last/$of" => (first.toInt to last.toInt, of.toInt)
+  case s"$part/$of"        => (part.toInt to part.toInt, of.toInt)
+}.map { case chosen @ (parts, of) =>
+  require(parts.nonEmpty && parts.head >= 1 && parts.last <= of, "SCALLAMA_TEST_PART")
+  chosen
+}
+
+// sbt starts one test JVM at a time unless it is told of more.
+Global / concurrentRestrictions := testParts.filter(_._1.size > 1).fold((Global / concurrentRestrictions).value)((parts, _) =>
+  Seq(Tags.limitAll(java.lang.Runtime.getRuntime.availableProcessors.max(parts.size + 1)), Tags.limit(Tags.ForkedTestGroup, parts.size)))
+
 lazy val cpuExpertClasspath = taskKey[File]("Writes the CPU benchmark classpath for independent JVM measurements")
 
 lazy val dist = taskKey[File]("Packs bin/scallama, the jars, install.sh, LICENSE, NOTICE, README.md and the public docs/ into target/scallama-<version>.tar.gz")
@@ -32,10 +45,16 @@ lazy val root = project
     libraryDependencies ++= Seq(
       "com.lihaoyi"   %% "upickle" % "4.4.3",
       "org.scalameta" %% "munit"   % "1.3.6" % Test,
+      // Reads the typed trees of the engine for the rules of TypedRulesSuite.
+      "org.scala-lang" %% "scala3-tasty-inspector" % scalaVersion.value % Test,
     ),
     fork               := true,
     // Suites load models of several gigabytes onto one GPU; they must not do so at the same time.
-    Test / parallelExecution := false,
+    // Only parts of the software card run side by side, each of them a card of its own.
+    Test / parallelExecution := testParts.exists(_._1.size > 1),
+    // Parts run side by side, the suites of one part one after the other: in a JVM they share the card, its
+    // size on the software card and the clock. Without this line sbt 2 also runs the suites of a JVM at once.
+    Test / testForkedParallel := false,
     run / connectInput := true,
     javaOptions       ++= jvmFlags,
     // One test JVM runs every suite. After about 200 recompiles of a method (half the cutoff of
@@ -44,6 +63,9 @@ lazy val root = project
     // in the whole run the gpt-oss and qwen3:30b comparisons took 300 and 227 s instead of
     // about 65 (docs/performance.md).
     Test / javaOptions += "-XX:PerMethodRecompilationCutoff=-1",
+    // A hot method throws the JVM's own exceptions without message and trace, and a test that reads the
+    // message then fails for the speed of the machine.
+    Test / javaOptions += "-XX:-OmitStackTraceInFastThrow",
     // Two 8K FP32 host histories for the 70B split and its scratch need
     // 5.71 GB, just above the usable heap of the ordinary 6 GiB test JVM.
     Test / javaOptions ++= sys.env.get("SCALLAMA_TEST_DENSE_TARGET").toSeq.map(_ => "-Xmx8g"),
@@ -52,11 +74,37 @@ lazy val root = project
     // collection or a growing number of threads (docs/performance.md). It runs in a JVM of its
     // own, after the others; sbt runs one forked group at a time. The property lets the suite
     // check that it is alone.
+    //
+    // SCALLAMA_TEST_PART=2/4 runs the second of four parts, 4-6/12 three of twelve at the same time,
+    // each in a JVM of its own. The part is taken from the suite's name, so a new suite is in one of
+    // them by itself. The long ones are in all of them and divide their tests or cases
+    // (simulation/Family, HostedTestsSuite). Of the others the longest are dealt out one by one, so
+    // that no part has several: in this order the parts took 33 to 55 minutes on the software card,
+    // and by their names alone 13 to 78.
     Test / testGrouping := Def.uncached {
       val options = (Test / forkOptions).value
-      val (alone, together) = (Test / definedTests).value.partition(_.name == "scallama.cpu.ExpertKernelSuite")
-      Seq(Tests.Group("<default>", together, Tests.SubProcess(options))) ++ alone.map(suite =>
-        Tests.Group(suite.name, Seq(suite), Tests.SubProcess(options.withRunJVMOptions(options.runJVMOptions :+ s"-Dscallama.test.group=${suite.name}"))))
+      val divided = Set("SimulationSuite", "SmallestCardSuite", "DrawnLayersSuite", "DrawnProductsSuite", "DrawnBlocksSuite", "DrawnSessionsSuite", "CacheFormatsSuite", "StartsSuite").map("scallama.simulation." + _)
+      val longest = Seq("NemoCudaPassSuite", "ChosenExtremeSuite", "ExpertLendingCudaSuite", "LoopPassCudaSuite", "LoopAttentionCudaSuite", "NemoExpertsSuite",
+        "ExpertRouteSuite", "PredictionServingSuite", "RememberingLookupSuite", "WideBatchAttentionSuite", "FlintCudaSuite", "SampledDraftsSuite")
+      def place(suite: TestDefinition) = longest.indexOf(suite.name.split('.').last) match {
+        case -1 => scala.util.hashing.MurmurHash3.stringHash(suite.name)
+        case at => at
+      }
+      val suites = (Test / definedTests).value
+      def alone(suite: TestDefinition, of: ForkOptions) =
+        Tests.Group(suite.name, Seq(suite), Tests.SubProcess(of.withRunJVMOptions(of.runJVMOptions :+ s"-Dscallama.test.group=${suite.name}")))
+      def byItself(suite: TestDefinition) = suite.name == "scallama.cpu.ExpertKernelSuite"
+      testParts match {
+        case None => Tests.Group("<default>", suites.filterNot(byItself), Tests.SubProcess(options)) +: suites.filter(byItself).map(alone(_, options))
+        case Some((parts, of)) => parts.flatMap { part =>
+          val mine = suites.filter(suite => divided(suite.name) || Math.floorMod(place(suite), of) == part - 1)
+          val kept = options.envVars.get("SCALLAMA_CACHE_DIR").filter(_ => parts.size > 1).map(dir => "SCALLAMA_CACHE_DIR" -> s"$dir-$part")
+          val own = options.withEnvVars(options.envVars ++ kept + ("SCALLAMA_TEST_PART" -> s"$part/$of"))
+          // Several of them have to fit the memory of a hosted runner.
+          val sized = if (parts.size > 1) own.withRunJVMOptions(own.runJVMOptions :+ "-Xmx3g") else own
+          Tests.Group(s"part $part of $of", mine.filterNot(byItself), Tests.SubProcess(sized)) +: mine.filter(byItself).map(alone(_, sized))
+        }
+      }
     },
     // What a backend keeps between runs (compiled kernels, measurements) stays with the build.
     // Uncached: sbt 2 keeps a task's value in a disk cache that all checkouts of the host share,

@@ -98,7 +98,7 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
           locked -= page
         done
       })
-    catch case _: CudaError => false
+    catch case error: CudaError if !error.terminal => false
 
   /** Locks the files' pages for as many layers as the host has memory to spare for, all of these
     * or none.
@@ -129,26 +129,27 @@ private[cuda] final class PinnedExperts(layers: Seq[DevExperts], private[cuda] v
 
   @nowarn("msg=Catching Throwable") // File read and thread start errors are reported as driver errors.
   private def run(): Unit =
-    val locks = lockable
-    if locks then loaded.await()
+    def said[A](work: => A) = try Right(work) catch case error: Throwable => Left(scallama.Messages.text(error))
+    val locks = said(lockable)
+    if locks.contains(true) then loaded.await()
     val start = System.nanoTime()
     // A driver that refuses to pin beyond some amount, as WSL2's does, is not a failure: the rest
     // stays in the file, as it does after any other failure.
-    val refused =
-      try
-        val here = if locks && !stopped.get() then lock() else Nil
+    val refused = locks.flatMap { able =>
+      said {
+        val here = if able && !stopped.get() then lock() else Nil
         here.foreach(_.pin(data => if data.isMapped then data else duplicate(data)))
         if here.isEmpty then copy(layers.toList, 0L)
-        None
-      catch case error: Throwable => Some(scallama.Messages.text(error))
+      }
+    }.left.toOption
     host.reading(Some(layers.filter(_.isPinned).map(bytes).sum).filter(_ > 0))
+    done.set(layers.exists(_.isPinned) && !stopped.get()) // before it is said, since who hears it may ask at once
     val (copied, pages) = (held.map(_.byteSize()).sum, locked.map(_.byteSize()).sum)
     if !stopped.get() then
       val left   = layers.count(!_.isPinned)
       val reason = refused.getOrElse("the host keeps the rest of its memory for the model's files and other programs, or the card its own")
       report(f"experts: ${(copied + pages) / 1e9}%.1f GB of host memory locked for uploads (${pages / 1e9}%.1f GB of it the file's own pages), " +
         f"${(System.nanoTime() - start) / 1e9}%.1f s" + (if left == 0 then "" else s"; $left of ${layers.size} layers are gathered from the file: $reason"))
-    done.set(layers.exists(_.isPinned) && !stopped.get())
 
   private val thread = Thread.ofPlatform().daemon().name("expert-pinning").start(() => run())
 
@@ -190,7 +191,7 @@ private[cuda] object PinnedExperts:
     val resident = layers.iterator.filter(_.expands).foldLeft(onCard) { (least, layer) =>
       least.min(onCard / layer.slotBytes * (layer.storedBytes / layer.count))
     }
-    Read(files, layers.map(_.storedBytes).sum, resident)
+    Read(FileBytes(files), FileBytes(layers.map(_.storedBytes).sum), FileBytes(resident))
 
   private val Lately = 1_000_000_000L // nanoseconds within which passes count as still under way
   private val Rest   = 4L             // the thread rests for this multiple of the time that pinning a piece took
@@ -203,10 +204,10 @@ private[cuda] object PinnedExperts:
   /** What a model reads from its files while it serves: everything except the experts that are on
     * the card and those that are pinned.
     */
-  final case class Read(files: Long, experts: Long, onCard: Long):
+  final case class Read(files: FileBytes, experts: FileBytes, onCard: FileBytes):
     def after(pinned: Long): Long =
-      val resident = onCard.min(experts)
-      files - resident - (pinned * (1.0 - resident.toDouble / experts)).toLong
+      val resident = onCard.count.min(experts.count)
+      files.count - resident - (pinned * (1.0 - resident.toDouble / experts.count)).toLong
 
   /** What the host and its driver do for this. */
   trait Host:

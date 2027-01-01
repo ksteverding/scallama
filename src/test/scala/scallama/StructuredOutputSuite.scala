@@ -7,9 +7,9 @@ import scallama.tokenizer.templates.{Qwen3Coder, Qwen3CoderXml}
 import Fixtures.ok
 import java.nio.charset.StandardCharsets.UTF_8
 
-class StructuredOutputSuite extends munit.FunSuite:
+class StructuredOutputSuite extends CardSuite:
   // The first test on the card compiles its kernels in a fresh checkout, which took 70 s on an RTX A4000.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val parser = new RequestParser("fixture", true, false, false, toolFormat = StrictToolFormat.LlamaJson)
   private val question = ujson.Obj("role" -> "user", "content" -> "Where?")
   private val choice = ujson.Obj("type" -> "string", "enum" -> ujson.Arr("Paris"))

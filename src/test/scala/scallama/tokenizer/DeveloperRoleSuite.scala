@@ -59,6 +59,7 @@ class DeveloperRoleSuite extends munit.FunSuite:
       val system = Seq(Message(Role.System, "Be brief."), Message(Role.User, "Hi"))
       val developer = Seq(Message(Role.Developer, "Be brief."), Message(Role.User, "Hi"))
       assertEquals(template.render(developer, thinking, tools), template.render(system, thinking, tools), s"$name thinking=$thinking tools=${tools.nonEmpty}")
+      assertEquals(template.unfit(developer, tools), template.unfit(system, tools), s"$name tools=${tools.nonEmpty}")
 
   test("a late system or developer message changes no token before it in each format that keeps the prefix"):
     val prefix = Seq(Message(Role.System, "Lead."), Message(Role.User, "First."), Message(Role.Assistant, "Done. PREFIX-END"))

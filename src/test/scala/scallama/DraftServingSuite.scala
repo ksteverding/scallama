@@ -14,7 +14,7 @@ import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
 
 /** A small model named with `--draft`, in an engine with several slots. */
-class DraftServingSuite extends munit.FunSuite:
+class DraftServingSuite extends CardSuite:
   import SlidingWindowFixture.{modelFile, vocab}
 
   private val plain    = EngineOptions(contextSize = 400, parallel = 4)

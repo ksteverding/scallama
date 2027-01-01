@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, Span}
 import scala.util.Using
 
@@ -9,7 +9,7 @@ import scala.util.Using
   * over the stored values (scale times code, as the CPU reads them), and against the CPU
   * backend's 8-bit cache.
   */
-class Q8KeyHeadSuite extends munit.FunSuite:
+class Q8KeyHeadSuite extends CardSuite:
   private val (positions, window) = (3100, 2600)
   // One slice to the most the device takes come along these ends (on the way the slices double),
   // and the ends of a chunk of every width (16, 32, 64 and 128 positions); the ring has 2,663

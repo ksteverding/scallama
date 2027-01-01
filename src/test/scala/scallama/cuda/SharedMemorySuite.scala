@@ -1,6 +1,10 @@
 package scallama.cuda
 
-class SharedMemorySuite extends munit.FunSuite:
+import scala.util.Using
+import scallama.{CardSuite, SoftCard}
+import scallama.backend.MemoryUse
+
+class SharedMemorySuite extends CardSuite:
   private val gb = 1L << 30
 
   test("a device that shares the host's memory refuses what would leave the host less than it keeps") {
@@ -9,6 +13,15 @@ class SharedMemorySuite extends munit.FunSuite:
     assert(!SharedMemory.allows(105 * gb + 1, Some(117 * gb), 12 * gb))
     assert(!SharedMemory.allows(1, Some(10 * gb), 12 * gb))
     assert(SharedMemory.allows(500 * gb, None, 12 * gb), "the host's memory unknown: the driver decides")
+  }
+
+  test("on a card that is part of the host free is what the host can give, not what its driver calls free") {
+    assume(SoftCard.present, "asks the software card to be one")
+    val small = 256L << 20
+    SoftCard.of(small)(SoftCard.as(SoftCard.Kind.Shared)(Using.resource(Driver()) { driver =>
+      // The driver counts half of it as free there, and the files that the host keeps in memory as taken.
+      assertEquals(driver.memory, MemoryUse(small, small))
+    }))
   }
 
   test("what the host keeps is a sixteenth of its memory and the heap this JVM may still commit") {

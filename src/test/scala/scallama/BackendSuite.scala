@@ -5,7 +5,7 @@ import scallama.gguf.{GgmlType, TensorInfo}
 import Fixtures.*
 
 /** Checks every CUDA operation against the CPU reference on the same inputs. */
-class BackendSuite extends munit.FunSuite:
+class BackendSuite extends CardSuite:
   /** The two layouts in which every pair rotates. */
   private val everyPairTurns = Seq(RopePairing.SplitHalf, RopePairing.Adjacent)
 
@@ -341,6 +341,8 @@ class BackendSuite extends munit.FunSuite:
     (heads, kvHeads, headDim) <- Seq((16, 8, 128), (40, 8, 128), (16, 1, 512), (8, 4, 256), (10, 2, 64), (6, 2, 40))
     (pos0, n)                 <- Seq((9, 4), (500, 2), (700, 2), (5000, 3), (5000, 8), (9, 20), (300, 40))
     window                    <- Seq(Int.MaxValue, 100, 1) ++ (if pos0 > 4096 then Seq(4500) else if pos0 == 700 then Seq(300) else Nil)
+    // The software card takes minutes for the long contexts: one shape stands for all there.
+    if !SoftCard.present || pos0 < 5000 || (heads == 16 && headDim == 128 && n == 3)
   do
     test(s"attention, $heads heads on $kvHeads of $headDim, $n rows after $pos0 cached positions, window $window") {
       val positions = if pos0 > 1000 then 8192 else 1024

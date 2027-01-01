@@ -1,7 +1,7 @@
 package scallama.model
 
 import java.util.concurrent.LinkedBlockingQueue
-import scallama.{Command, CompletionRequest, Device, Encoded, EngineOptions, Fixtures, Job, Metrics, Prepared, Prompt, PromptEncoder, Scheduler}
+import scallama.{CardSuite, Command, CompletionRequest, Device, Encoded, EngineOptions, Fixtures, Job, Metrics, Prepared, Prompt, PromptEncoder, Scheduler}
 import scallama.Fixtures.ok
 import scallama.backend.{CpuBackend, Span}
 import scallama.cuda.CudaBackend
@@ -12,7 +12,7 @@ import scallama.vision.{Image, ImageEncoder, PreparedImage}
 import scala.collection.mutable.ArrayBuffer
 import scala.util.{Failure, Success, Try, Using}
 
-class ExactCudaBatchSuite extends munit.FunSuite:
+class ExactCudaBatchSuite extends CardSuite:
   test("G12-022 a failed second chunk resets the session after overwriting wrapped keys") {
     import SlidingWindowFixture.{batch, context, modelFile, tokens}
     val prefix = Input.tokens(tokens(13, 8))

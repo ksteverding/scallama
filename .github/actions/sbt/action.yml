@@ -1,0 +1,35 @@
+# Java, the sbt runner and the libraries, for every job of the workflow.
+name: sbt
+description: Installs Java and sbt and fetches the libraries
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+      with:
+        distribution: temurin
+        java-version: "25"
+        cache: sbt
+    # sbt's runner comes from sbt's own release and is checked against the digest written here, so
+    # no action from outside GitHub runs in this workflow. project/build.properties names the sbt
+    # that builds; the runner only starts it.
+    - name: Install the sbt runner
+      env:
+        SBT_RUNNER: "2.0.12"
+        SBT_SHA256: a797e1d940260c9d6e8a0a434ff8fc3247c1b711d2cf302bae62ae243293fe55
+      shell: bash
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/sbt.tgz" "https://github.com/sbt/sbt/releases/download/v$SBT_RUNNER/sbt-$SBT_RUNNER.tgz"
+        echo "$SBT_SHA256  $RUNNER_TEMP/sbt.tgz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/sbt.tgz" -C "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+    # The library server turns runners away at times (429). Only fetching is tried again, never a test.
+    # Every call of sbt says `--server`. Without it sbt leaves a process behind that the next step is answered by, with the
+    # environment of this one: no card and no part of the tests (RulesSuite).
+    - name: Fetch sbt and the libraries
+      shell: bash
+      run: |
+        for pause in 0 30 90 180; do
+          sleep "$pause"
+          sbt --server -batch update && exit 0
+        done
+        exit 1

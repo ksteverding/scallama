@@ -2,11 +2,13 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.Activation
 import scallama.gguf.GgmlType
 
-class ExpertTilesSuite extends munit.FunSuite:
+class ExpertTilesSuite extends CardSuite:
+  override def byTheClock = true
+
   test("resident tiles preserve both permutations with skewed, empty and full groups") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resources(CudaBackend(), Arena.ofConfined()) { (b, host) =>

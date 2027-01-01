@@ -28,11 +28,12 @@ final class Args private (values: Map[CliOption, String]):
     if values.get(key).exists(_.isEmpty) then throw UsageError(s"${key.flag} needs a number")
     else get(key).fold(default)(v => parse(v).getOrElse(throw UsageError(s"${key.flag}: '$v' is not a valid number")))
   def long(key: CliOption): Option[Long] = Option.when(flag(key))(number(key, 0L)(_.toLongOption))
-  def int(key: CliOption, default: Int): Int       = number(key, default)(_.toIntOption)
 
-  /** The whole number given for `key`, which must be between `least` and `most` inclusive. */
+  /** The whole number given for `key`, which must be between `least` and `most` inclusive. Whoever reads one says what its
+    * least is: a count below zero was taken once, and failed later far from here.
+    */
   def int(key: CliOption, default: Int, least: Int, most: Int = Int.MaxValue): Int =
-    val n = int(key, default)
+    val n = number(key, default)(_.toIntOption)
     if n >= least && n <= most then n
     else throw UsageError(s"${key.flag} must be ${if most == Int.MaxValue then s"$least or more" else s"$least to $most"}, and $n was given")
   def double(key: CliOption, default: Double): Double = number(key, default)(_.toDoubleOption)

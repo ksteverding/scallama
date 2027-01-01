@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
 import java.lang.foreign.Arena
 import java.nio.ByteOrder
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.StablePass
 import scallama.cuda.Calibration.{Measured, Route, Sample}
 import scallama.cuda.CudaBackend.DevWeight
@@ -11,8 +11,8 @@ import scallama.gguf.GgmlType
 import scala.concurrent.duration.Duration
 import scala.util.{Try, Using}
 
-class PrefillResidencyCudaSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(3, "min")
+class PrefillResidencyCudaSuite extends CardSuite:
+  override val cardLimit = Duration(3, "min")
 
   test("the fresh plan applies when decoded-weight caching is disabled") {
     assume(Fixtures.hasCuda, "needs CUDA")

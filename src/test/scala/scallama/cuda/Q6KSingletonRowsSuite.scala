@@ -3,14 +3,14 @@ package scallama.cuda
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.nio.{ByteBuffer, ByteOrder}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
 
-class Q6KSingletonRowsSuite extends munit.FunSuite:
+class Q6KSingletonRowsSuite extends CardSuite:
   // A first start can spend over 30 seconds compiling kernels on a rental host.
-  override val munitTimeout = Duration(3, "min")
+  override val cardLimit = Duration(3, "min")
 
   private val format = GgmlType.Q6_K
   private val rows = 9 // One live row in the final CTA whenever a CTA holds multiple rows.

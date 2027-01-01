@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.cuda.CudaBackend
 import scallama.model.{Input, SlidingWindowFixture, Transformer}
@@ -11,9 +11,9 @@ import scala.util.{Try, Using}
   * rule of `KvOut.pageScores` for those fingerprints, they add up until they are read and begin
   * anew when they are, and a page whose keys match the queries best scores most.
   */
-abstract class PoolScoringTests(format: KvCacheType) extends munit.FunSuite:
+abstract class PoolScoringTests(format: KvCacheType) extends CardSuite:
   // The default 30 s are too short on slow cards: 34 to 48 s on a GTX 1650 and a Tesla P100 (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val (heads, kvHeads, headDim) = (4, 2, 8)
   private val width                     = kvHeads * headDim
   private val positions                 = 400

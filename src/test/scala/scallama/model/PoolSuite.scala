@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.CardSuite
 import scallama.backend.{Backend, CpuBackend, KvCacheType}
 import scallama.cuda.CudaBackend
 import scala.util.Using
@@ -8,7 +9,7 @@ import scala.util.Using
   * newest: the pool is made in place, given up only where that loses nothing, and the
   * sequence computes what it computes without one.
   */
-abstract class PoolTests(format: KvCacheType) extends munit.FunSuite:
+abstract class PoolTests(format: KvCacheType) extends CardSuite:
   import SlidingWindowFixture.*
 
   /** A session of `context` positions that goes on, its first four rows what stays. */

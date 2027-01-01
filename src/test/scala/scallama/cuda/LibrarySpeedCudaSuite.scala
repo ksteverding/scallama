@@ -1,12 +1,13 @@
 package scallama.cuda
 
-import scallama.{Fixtures, loop}
+import scallama.{CardSuite, Fixtures, SoftCard, loop}
 import scallama.cuda.Cublas.Precision
 import scala.util.{Try, Using}
 
-class LibrarySpeedCudaSuite extends munit.FunSuite:
+class LibrarySpeedCudaSuite extends CardSuite:
   test("warm cuBLAS products with the default and bound workspaces") {
     assume(Fixtures.hasCuda, "needs CUDA")
+    assume(!SoftCard.present, SoftCard.Reason)
     Using.resource(Driver()) { driver =>
       val library = Try(Cublas(driver)).toOption
       assume(library.isDefined, "needs cuBLAS")

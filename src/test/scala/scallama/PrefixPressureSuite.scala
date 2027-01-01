@@ -12,7 +12,7 @@ import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scala.collection.mutable.ArrayBuffer
 import scala.util.Using
 
-class PrefixPressureSuite extends munit.FunSuite:
+class PrefixPressureSuite extends CardSuite:
   // Observe calls after the real backend has performed them, including its driver allocations.
   private def observe(gpu: CudaBackend, slots: ArrayBuffer[CudaBackend.DevKv])(after: (String, AnyRef) => Unit): Backend =
     Proxy.newProxyInstance(classOf[Backend].getClassLoader, Array(classOf[Backend]), (_, method, args) =>

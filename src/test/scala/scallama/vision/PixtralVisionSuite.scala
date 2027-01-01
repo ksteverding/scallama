@@ -2,7 +2,7 @@ package scallama.vision
 
 import java.lang.foreign.Arena
 import scala.util.Using
-import scallama.{Encoded, ExpertFixture, Fixtures, MadeUpGguf, NemoPictureSuite, Prepared, Prompt, PromptEncoder, SourceRows}
+import scallama.{CardSuite, Encoded, ExpertFixture, Fixtures, MadeUpGguf, NemoPictureSuite, Prepared, Prompt, PromptEncoder, SourceRows}
 import scallama.Fixtures.ok
 import scallama.backend.{Backend, CpuBackend, KvCacheType, StartProgress}
 import scallama.cuda.CudaBackend
@@ -10,9 +10,9 @@ import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{Architecture, Input, Reading, Transformer}
 import scallama.tokenizer.{Media, Message, Role}
 
-class PixtralVisionSuite extends munit.FunSuite:
+class PixtralVisionSuite extends CardSuite:
   import PixtralFixture.*
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val stages = Vector("pixels", "patches", "normalized", "q", "k", "block0", "block1", "merged", "projected", "rows")
   private val tolerance = 1e-5f

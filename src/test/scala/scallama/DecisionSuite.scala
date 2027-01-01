@@ -15,8 +15,8 @@ import scala.util.Using
   * what Ollama answered to the same request. Those tests are skipped without the models
   * (`kev:0.8b-q8_0`, `tev1:0.8b`) or a CUDA device.
   */
-class DecisionSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+class DecisionSuite extends CardSuite:
+  override val cardLimit = Duration(5, "min")
 
   private val returns = """{
     "state": "Returns are allowed within 30 days. This item was bought 12 days ago. It arrived undamaged.",

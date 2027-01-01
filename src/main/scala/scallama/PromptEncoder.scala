@@ -262,10 +262,16 @@ final class PromptEncoder(
   private def started(tokens: Array[Int]): Array[Int] =
     if tokenizer.bos.exists(tokens.headOption.contains) then tokens else tokenizer.bos.toArray ++ tokens
 
+  /** The prompt of a whole request, to be read as well as to be counted. */
+  def encode(native: CompletionRequest): Either[Rejection, Encoded] = encode(native.prompt, native.automaticNativeTools, native.jsonAnswer)
+
+  /** A prompt that no request with tools or a grammar stands behind. */
+  def encode(prompt: Prompt): Either[Rejection, Encoded] = encode(prompt, autoTools = false, json = None)
+
   /** @param autoTools whether a grammar holds the calls that the model may choose to make
     * @param json      the grammar of the JSON answer, after any required reasoning
     */
-  def encode(prompt: Prompt, autoTools: Boolean = false, json: Option[JsonGrammar] = None): Either[Rejection, Encoded] = prompt match
+  def encode(prompt: Prompt, autoTools: Boolean, json: Option[JsonGrammar]): Either[Rejection, Encoded] = prompt match
     case Prompt.Raw(text) => Preparation.prompt(text.length).map(_ => Encoded(Input.tokens(tokenizer.bos.toArray ++ tokenizer.encode(text)), Nil))
     case _: Prompt.Chat if format.isEmpty =>
       Left(Rejection.Unsupported(s"the chat format of $modelName is not one this engine knows; it can only continue raw text"))

@@ -10,7 +10,7 @@ import scallama.gguf.GgufFile
 import scallama.model.{Input, ModelConfig, ModelStore, SlidingWindowFixture, Transformer}
 
 class GemmaEmbeddingSuite extends MadeUpStore:
-  override val munitTimeout = 30.minutes
+  override val cardLimit = 30.minutes
   private val model = "embeddinggemma-2:740m"
   private val filename = model.replace(':', '-') + ".json"
 

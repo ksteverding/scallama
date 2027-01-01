@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.backend.{KvLost, MemoryFault}
+import scallama.backend.MemoryFault
 import scallama.model.{DraftRound, Input, Proposer, SpeculativeGenerator, Transformer}
 import scallama.sampling.{Distribution, Sampler, SamplingParams}
 import scala.collection.mutable
@@ -183,11 +183,9 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     // A length that no answer has room for would never be timed, and then be asked for again and again.
     val room = if noted.isEmpty then 0 else asked.min(assisting.most).min(spare / noted.length).min(noted.map(unwritten).max)
     val copied = noted.headOption.filter(_ => noted.sizeIs == 1).exists(copies(_, work, spare, unwritten, boundary))
-    val most = if copied then 0 else length.choose(work, room, assisting.whole)
+    val most = if copied then 0 else if !options.adapting then room else length.choose(work, room, assisting.whole)
     val lanes = noted.flatMap { seed =>
-      val left = most.min(unwritten(seed))
-      val room = seed.session.capacity.draftRoom
-      fitting(left, seed.job.fail)(k => room(1 + k) && seed.session.history.takesBack(1 + k)).map(DraftJob(seed, _))
+      seed.session.capacity.draft(most.min(unwritten(seed)), seed.job.fail).map(DraftJob(seed, _))
     }
     if lanes.nonEmpty then
       val least  = if sure > 0 then Weighed else 1
@@ -231,8 +229,7 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
   private def copies(seed: Seed, work: DraftLength.Work, spare: Int, unwritten: Seed => Int, start: Long): Boolean =
     val copy = for
       own  <- copying if work.lanes == 1 && work.others == 0
-      fits  = seed.session.capacity.draftRoom
-      room <- fitting(Copying.MostCopied.min(spare).min(unwritten(seed)), seed.job.fail)(k => fits(1 + k) && seed.session.history.takesBack(1 + k))
+      room <- seed.session.capacity.draft(Copying.MostCopied.min(spare).min(unwritten(seed)), seed.job.fail)
       copy <- own.choose(seed.job, seed.session, room, start, length.best(work))
     yield
       seed.job.drafts.drafted += copy.tokens.length
@@ -251,13 +248,6 @@ private final class Drafting[M <: Transformer & Singleton](val assisting: Propos
     def first: Int = job.pending.head.fold(identity)((_, _) => throw IllegalStateException("a draft follows a token"))
 
 private object Drafting:
-  /** Growing one speculative suffix can lose that slot's cache. The other sequences can still run. */
-  def fitting(limit: Int, lost: KvLost => Unit)(fits: Int => Boolean): Option[Int] =
-    try (limit to 1 by -1).find(fits)
-    catch case e: KvLost =>
-      lost(e)
-      None
-
   /** A drafted token and the distribution the assistant drew it from. A copied one has none. */
   final case class Drafted(token: Int, from: Option[Distribution])
 

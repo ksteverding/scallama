@@ -19,7 +19,7 @@ private final class Predicting(model: Transformer, draft: NextToken[?], metrics:
   // A different shortlist or a seeded answer can take another target path.
   private val measurements = scala.collection.mutable.Map.empty[(Int, Boolean), DraftLength]
   private def times(job: Job): Option[DraftLength] =
-    job.few.filter(_ => options.assistantAsComes && options.assistantModel.isEmpty).map { width =>
+    job.few.filter(_ => options.adapting && options.assistantAsComes && options.assistantModel.isEmpty).map { width =>
       measurements.getOrElseUpdate((width, job.request.sampling.seed.isDefined), DraftLength())
     }
   private val work = DraftLength.Work(1, 0, dense = false)

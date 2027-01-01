@@ -62,7 +62,8 @@ private object StructuredOutput:
       Some(HttpError.invalid("Llama 3 writes a tool call as plain JSON, which cannot be told from an answer held to a schema: send response_format or tools, not both"))
     case StrictToolFormat.Unsupported | StrictToolFormat.Inkling =>
       Some(HttpError.invalid("this model's template cannot combine an output schema with tools; Qwen3, Qwen3.5, Qwen3-Coder, Granite 4, Gemma 4, Muse Glimmer 1.5, Mistral 3 and NemoChonk can"))
-    case _ => None
+    case StrictToolFormat.QwenJson | StrictToolFormat.Mistral | StrictToolFormat.MistralCall | StrictToolFormat.CoderXml | StrictToolFormat.GraniteXml |
+        StrictToolFormat.Gemma | StrictToolFormat.Muse | StrictToolFormat.Lfm2Moe => None
 
   private final case class NamedFunction(name: String, definition: ujson.Value)
 

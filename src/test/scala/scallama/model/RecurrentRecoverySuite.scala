@@ -1,13 +1,13 @@
 package scallama.model
 
 import java.lang.reflect.{InvocationTargetException, Proxy}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import RecurrentModelFile.file
 import scala.util.Using
 
-class RecurrentRecoverySuite extends munit.FunSuite:
+class RecurrentRecoverySuite extends CardSuite:
   /** Delegate every operation to the real backend, then fail the selected call once.
     * A CUDA update is already on the stream when control returns to the host.
     */

@@ -2,7 +2,7 @@ package scallama.model
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cpu.DenseProducts
 import scallama.cuda.CudaBackend
@@ -12,8 +12,8 @@ import scallama.sampling.Sampler
 /** The same prediction after a whole pass and after resuming a sequence.
   * The reference uses a single FP64 update per token, see docs/model-validation.md.
   */
-class Qwen35LogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class Qwen35LogitsSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   private val ids = Array(
     21003, 220, 18, 25, 1654, 13159, 4560, 22561, 4560, 8028, 22561, 8028, 6561, 54517, 3712, 13759, 22561,

@@ -3,11 +3,13 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.collection.mutable
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, dot}
+import scallama.{CardSuite, dot, ExpertFixture, Fixtures}
 import scallama.gguf.{Dequant, GgmlType}
 
-class TileSplitSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class TileSplitSuite extends CardSuite:
+  override def byTheClock = true
+
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   import TileSplit.TileParts
 
   test("the tiles left over on a card's blocks go in parts, whole tiles of weight rows for all inputs") {

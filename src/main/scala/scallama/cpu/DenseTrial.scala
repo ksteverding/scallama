@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.Sizes
 import scallama.median
 import java.lang.foreign.Arena
 import scala.util.Using
@@ -62,7 +63,7 @@ private[scallama] object DenseTrial:
     val all = layers.flatten
     val widest = all.map(_.cols).max
     private val x = Array.tabulate(widest * Batch)(i => (Math.sin(i + 1) / Math.sqrt(widest)).toFloat)
-    private val out = new Array[Float](all.map(_.rows).max * Batch)
+    private val out = new Array[Float](Sizes.elements(all.map(_.rows).max, Batch))
     val bytes = all.map(_.data.byteSize()).sum
     // The schedule sweep and width curve each pass over whole layers. Spread their sample
     // over the prefix and keep common and exceptional layer kinds.

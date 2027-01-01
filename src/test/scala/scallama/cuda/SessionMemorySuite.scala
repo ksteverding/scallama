@@ -1,12 +1,12 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.MemorySize
 import java.lang.foreign.Arena
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_LONG}
 import scala.util.Using
 
-class SessionMemorySuite extends munit.FunSuite:
+class SessionMemorySuite extends CardSuite:
   private final class Allocations(arena: Arena) extends Bindings(Libraries.load(arena, "libcuda.so.1", "libcuda.so")):
     private val addressRange = fn("cuMemGetAddressRange_v2", ADDRESS, ADDRESS, JAVA_LONG)
     private val base = arena.allocate(JAVA_LONG)

@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{CompletionRequest, Device, Engine, EngineOptions, Fixtures, Prompt}
+import scallama.{CardSuite, CompletionRequest, Device, Engine, EngineOptions, Fixtures, Prompt}
 import scallama.Fixtures.ok
 import scallama.backend.{KvCacheType, StartProgress}
 import scallama.model.ModelStore
@@ -9,8 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class PagedStartupSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class PagedStartupSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   for format <- Seq(KvCacheType.Native, KvCacheType.Q8) do
     test(s"a shared $format cache needs no kernel module on its first request") {

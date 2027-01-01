@@ -1,11 +1,11 @@
 package scallama.cuda
 
 import scala.util.Using
-import scallama.{Fixtures, argMax}
+import scallama.{argMax, CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend, KvPages}
 import scallama.model.{Input, LayerSplit, SlidingWindowFixture, Transformer}
 
-class LayerSplitCudaSuite extends munit.FunSuite:
+class LayerSplitCudaSuite extends CardSuite:
   import SlidingWindowFixture.{batch, context, modelFile, tokens}
 
   test("a CPU prefix followed by a CUDA suffix preserves the CPU decoder's greedy answers"):

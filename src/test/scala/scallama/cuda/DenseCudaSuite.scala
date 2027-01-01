@@ -3,7 +3,7 @@ package scallama.cuda
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Engine, EngineOptions, ExpertFixture, Fixtures, LoadParts, MadeUpGguf, argMax, withValue}
+import scallama.{argMax, CardSuite, Engine, EngineOptions, ExpertFixture, Fixtures, LoadParts, MadeUpGguf, withValue}
 import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType, KvFormatNeeds}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, ModelStore, SessionCache, SlidingWindowFixture, SpeculativeGenerator, Transformer}
@@ -14,8 +14,8 @@ import scallama.sampling.{Sampler, SamplingParams}
 /** Set SCALLAMA_TEST_MODEL to require the card and that checkpoint. Keep the three
   * placements in separate CUDA lifetimes so the reference has the whole device.
   */
-class DenseCudaSuite extends munit.FunSuite:
-  override val munitTimeout = 30.minutes
+class DenseCudaSuite extends CardSuite:
+  override val cardLimit = 30.minutes
 
   /** Whether a split of `count` processor layers can stream: the layers it stages have a card
     * product for every stored type. A model without is a skip, not a failure, where streaming

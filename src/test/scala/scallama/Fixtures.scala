@@ -42,7 +42,7 @@ object Fixtures:
     * skip: a kernel that does not compile would otherwise pass every test by running none.
     */
   lazy val hasCuda: Boolean =
-    scallama.cuda.CudaDevices.present && { scallama.cuda.CudaBackend().close(); true }
+    (SoftCard.present || scallama.cuda.CudaDevices.present) && { scallama.cuda.CudaBackend().close(); true }
 
   /** Why a test that fills the device or compares its free memory exactly skips where the
     * device shares the host's memory: there free memory moves with everything on the host.

@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.backend.{Backend, KvWrites, MemoryFault}
+import scallama.backend.{Backend, KvLost, KvWrites, MemoryFault}
 
 /** Capacity for a pass belongs to its session. The cache on the card can grow or cut
   * rows, and a split model acquires its host pages while the scheduler considers this
@@ -88,8 +88,16 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
       case None => true
       case Some(state) => state.room(end, written))
 
+  /** The most tokens up to `limit` that may be drafted behind the next one: the cache holds them all and can
+    * take them back. Making room can lose the cache of this sequence. Then `lost` ends its request, and the
+    * other sequences of the pass go on.
+    */
+  def draft(limit: Int, lost: KvLost => Unit): Option[Int] =
+    val fits = draftRoom
+    SessionRoom.longest(limit, lost)(k => fits(1 + k) && history.takesBack(1 + k))
+
   /** Several candidate draft lengths share one reading of free host memory. */
-  def draftRoom: Int => Boolean =
+  private def draftRoom: Int => Boolean =
     val written = position
     val checkHost = host.map(_.room)
     n =>
@@ -140,6 +148,13 @@ private[scallama] final class SessionRoom private[model](keys: SessionCache[?], 
     ContextOverflow((end - keys.cutAway).toInt, keys.reach(end).min(limit))
 
 private[scallama] object SessionRoom:
+  /** The largest number up to `limit` that fits, or none where asking lost the cache. */
+  private[scallama] def longest(limit: Int, lost: KvLost => Unit)(fits: Int => Boolean): Option[Int] =
+    try (limit to 1 by -1).find(fits)
+    catch case e: KvLost =>
+      lost(e)
+      None
+
   /** The least amount a cache grows by once it is no longer doubled. The cache grows by
     * this amount, or by an eighth of its size if that is larger. This applies while all
     * experts of a model are on the card, partly through memory that conversations have not

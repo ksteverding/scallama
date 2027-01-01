@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend, CpuQ8Kv, KvCacheType}
 import scallama.cuda.CudaBackend
 import scala.util.Using
@@ -8,7 +8,7 @@ import scala.util.Using
 /** A sequence that outgrows its cache goes on: the oldest rows behind its first ones are
   * taken out, and the first ones turned on to stand before what is left.
   */
-abstract class GoingOnTests(format: KvCacheType) extends munit.FunSuite:
+abstract class GoingOnTests(format: KvCacheType) extends CardSuite:
   import SlidingWindowFixture.*
   private val room = 24 // positions held at once, of which the first four are what stays
   private val steps = Seq(1, 3, 1, 1, 4, 2, 1, 1, 1, 4, 1, 3, 1, 1, 2, 1, 4, 1, 1, 1, 3, 1, 1, 4, 1, 2, 1, 1, 4, 1, 1, 3, 1, 2, 4, 1, 1, 1, 2, 1)

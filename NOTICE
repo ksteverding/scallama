@@ -361,6 +361,12 @@ templates are from Qwen2.5, Qwen3, Qwen3.5, Qwen3.6 and Qwen3.8 (Alibaba Cloud, 
 Ornith 1.5 (Ornith AI, MIT License) and DeepSeek R1 0528 (Copyright (c) 2023 DeepSeek, MIT License).
 The file names the source of each.
 
+src/test/resources/templates holds the chat templates of Gemma 4 (Google), Granite 3.3 and 4.2 (IBM),
+Ministral 3 and Mistral Small 2501 (Mistral AI), GPT-OSS (OpenAI), Inkling 2
+(Thinking Machines), Qwen3-Coder (Alibaba Cloud) and SmolVLM2 (Hugging Face), all under the Apache License
+2.0, and those of Phi-4 and Phi-4-mini (Copyright (c) Microsoft Corporation) and GLM-4.7-Flash (Z.ai), all
+under the MIT License. Each file names its source.
+
 src/test/resources/big-headers holds the settings and the names, shapes and formats of the tensors of
 33 published model files, without weights, vocabularies and templates. Its sources.tsv names the
 address and the license of each.

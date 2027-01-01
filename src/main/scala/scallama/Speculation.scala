@@ -65,7 +65,7 @@ object Speculation:
     if !together && options.parallel != 1 then Some("this decoder needs one slot")
     else if options.device == Device.Cpu then Some("paired decoding needs CUDA")
     else if options.exact then Some("paired decoding is unavailable with exact inference")
-    else if options.kvCacheType == KvCacheType.Q8 then Some("the decoder needs a native KV cache")
+    else if options.kvCacheType == KvCacheType.Q8 then Some("the decoder needs a native KV cache: leave --kv-cache q8 out")
     else if sharing then Some("the decoder needs a private prefix")
     else Option.when(options.stableBatching)("paired decoding is unavailable with stable batching")
 

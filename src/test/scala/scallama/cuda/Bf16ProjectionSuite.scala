@@ -2,12 +2,12 @@ package scallama.cuda
 
 import java.lang.foreign.Arena
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend}
 import scallama.gguf.{Dequant, GgmlType}
 
-class Bf16ProjectionSuite extends munit.FunSuite:
+class Bf16ProjectionSuite extends CardSuite:
   test("biased QKV and output with residual match the processor and the separate device operations") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resources(Arena.ofShared(), CpuBackend(), CudaBackend()) { (arena, cpu, gpu) =>

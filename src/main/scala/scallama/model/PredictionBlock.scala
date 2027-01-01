@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.backend.{Backend, StreamSize, WeightLoader}
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.{loop, Top}
@@ -50,13 +51,13 @@ private[model] final class PredictionBlock[B <: Backend & Singleton](val target:
     val need = if streamed then inputs.max(vocabSize) else inputs
     if streamed && config.delta.exists(d => target.maxBatch.toLong * d.mixedDim >= need) then target.mixed
     else backend.alloc(need)
-  private val host    = new Array[Float](rows * dim)
+  private val host    = new Array[Float](Sizes.elements(rows, dim))
   private val lastRow = if streamed then layer.h else backend.alloc(dim)
   private val logits  = if streamed then joined else backend.alloc(vocabSize)
   private lazy val distribution = new Array[Float](vocabSize)
 
   /** The states of the last pass, from which the next token would be read: rows of the model's width. */
-  val states: Buf = if streamed && rows <= target.maxBatch then target.h else backend.alloc(rows * dim)
+  val states: Buf = if streamed && rows <= target.maxBatch then target.h else backend.alloc(Sizes.elements(rows, dim))
 
   /** Runs the layer over the rows of `run`: row `i` joins `state`'s row `first + i` with `token(i)`. */
   def apply(run: layer.Run, state: Buf, first: Int)(token: Int => Int): Unit =

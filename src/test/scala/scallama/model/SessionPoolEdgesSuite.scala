@@ -1,12 +1,12 @@
 package scallama.model
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, KvPool, Span}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 
 /** Edge cases for SessionCache KV pooling: pinned host budgets and attach/detach failures. */
-class SessionPoolEdgesSuite extends munit.FunSuite:
+class SessionPoolEdgesSuite extends CardSuite:
   private val context = 320
   private val width = 16
   private def layout(n: Int): KvLayout = KvLayout.dense(n, Seq(width))

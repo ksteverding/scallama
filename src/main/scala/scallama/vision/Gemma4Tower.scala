@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import scallama.backend.{Activation, AxisPositions, Backend, Clamped, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
@@ -171,9 +172,9 @@ final class Gemma4TowerEncoder(val model: Gemma4Tower, val backend: Backend) ext
       backend.residual(x, h, n, width, Some(b.ffnAfter), eps)
 
     // The patches of an input row averaged, scaled by the root of the width and normalized.
-    val states = new Array[Float](n * width)
+    val states = new Array[Float](Sizes.elements(n, width))
     backend.read(x, 0, states)
-    val pooled = new Array[Float](rows * width)
+    val pooled = new Array[Float](Sizes.elements(rows, width))
     loop(rows)(row => pool(states, row, pooled))
     backend.write(h, pooled, rows * width)
     backend.matmul(h, rows)(project -> result)

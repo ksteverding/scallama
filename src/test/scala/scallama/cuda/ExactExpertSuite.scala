@@ -2,14 +2,14 @@ package scallama.cuda
 
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout.JAVA_SHORT_UNALIGNED
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Activation, Backend, CpuBackend, ExpertBias, ExpertLoad, Routes, Routing}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.util.{Random, Using}
 
-class ExactExpertSuite extends munit.FunSuite:
+class ExactExpertSuite extends CardSuite:
   // The first test compiles its kernels in a fresh checkout, which took 43 s on an RTX A4000.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val dim = 32
   private val groups = 9

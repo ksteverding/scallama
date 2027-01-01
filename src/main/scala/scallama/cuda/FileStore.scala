@@ -118,7 +118,8 @@ private final class MeasureStore(kept: FileStore, device: String, val persist: B
     },
   )
 
-  private val known = records(kept.text("measured", name))
+  private val lasting = persist && Trials.dealt.get.isEmpty
+  private val known   = records(if Trials.dealt.get.isEmpty then kept.text("measured", name) else None)
 
   // (Synchronized: the store of a card with a model is written on two threads: by the watcher
   // of its power limit and by the comparison of its choices while serving.)
@@ -129,7 +130,7 @@ private final class MeasureStore(kept: FileStore, device: String, val persist: B
   def updateAll(entries: Seq[(String, String)]): Unit = synchronized {
     known ++= entries
     kept.preparing.advanced(StartProgress.Step.Trials, 1)
-    if persist then kept.merge("measured", name) { current =>
+    if lasting then kept.merge("measured", name) { current =>
       val merged = records(current)
       // Keep local measurements from an earlier failed write. Disk wins for every
       // key published before, except the entries this writer is changing now.

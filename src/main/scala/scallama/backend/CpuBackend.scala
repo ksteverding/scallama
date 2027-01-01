@@ -1,6 +1,6 @@
 package scallama.backend
 
-import scallama.{loop, softmax, sumOf, VectorModule}
+import scallama.{loop, softmax, sumOf, Sizes, VectorModule}
 import scallama.cpu.DenseProducts
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.annotation.unroll
@@ -49,7 +49,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   override def kvCache(layout: KvLayout): KvCache = kvFormat match
     case KvCacheType.Q8 => Kv(IArray.empty, IArray.empty, layout, Some(CpuQ8Kv(layout)))
-    case _ =>
+    case KvCacheType.Auto | KvCacheType.Native =>
       def layers = IArray.from(layout.layers.map(l => new Array[Float](Math.multiplyExact(l.width, l.capacity))))
       Kv(layers, layers, layout)
 
@@ -77,7 +77,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   override def kvCacheBytes(layout: KvLayout): Long = kvFormat match
     case KvCacheType.Q8 => layout.layers.foldLeft(0L)((sum, l) => Math.addExact(sum, Math.multiplyExact(2L, CpuQ8Kv.layerBytes(l))))
-    case _ => Math.multiplyExact(layout.elements, 8L)
+    case KvCacheType.Auto | KvCacheType.Native => Math.multiplyExact(layout.elements, 8L)
 
   override def supportsPagedKv: Boolean = true
 
@@ -173,7 +173,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override private[scallama] def squaredExperts(up: TensorInfo, down: TensorInfo, choice: TensorInfo, used: Int, routing: ExpertRouting): SquaredExperts[Buf, Weight] =
     val bias = weight(choice)
     (x, by, router, n, out) =>
-      val scores = new Array[Float](n * router.rows)
+      val scores = new Array[Float](Sizes.elements(n, router.rows))
       matmul(by, n)(router -> scores)
       nemoOps.get.experts(x, scores, n, up, down, bias, used, routing, out, minimum = 0.0, activate = ExpertSet.squaredRelu)
 
@@ -183,7 +183,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
   override private[scallama] def pairStreams(x: Buf, streams: Buf, embedding: Weight, hidden: Weight, first: Int, n: Int,
       size: StreamSize, eps: Float, out: Buf): Unit =
     import size.{dim, width, count}
-    val e = new Array[Float](n * dim)
+    val e = new Array[Float](Sizes.elements(n, dim))
     val h = streams.slice(first * width, (first + n) * width)
     rmsNorm(x, embedding, n, dim, eps, e)
     rmsNorm(h, hidden, n, width, eps, h)
@@ -422,7 +422,7 @@ open class CpuBackend(@unroll kvCacheType: KvCacheType = KvCacheType.Auto, @unro
 
   def expertFfn(x: Buf, n: Int, router: Weight, experts: Experts, used: Int, activation: Activation, out: Buf): Unit =
     require(router.rows == experts.count && router.cols == experts.dim, s"expert router must be ${experts.count}×${experts.dim}")
-    val scores = new Array[Float](n * experts.count)
+    val scores = new Array[Float](Sizes.elements(n, experts.count))
     matmul(x, n)(router -> scores)
     experts.bias.foreach(b => addBias(scores, b.router, n, experts.count))
     mixtures(x, n, experts, Routing.select(scores, n, experts.count, used), used, activation, out)

@@ -312,8 +312,7 @@ class DenseLifecycleSuite extends munit.FunSuite:
       try
         val initial = readings
         available = false
-        val room = slot.capacity.draftRoom
-        assertEquals(Drafting.fitting(72, _ => fail("lost cache"))(k => room(64 + k)), None)
+        assert(slot.capacity.draft(135, _ => fail("lost cache")).forall(_ < 64))
         assertEquals(readings - initial, 1)
         available = true
         assert(slot.room(136))

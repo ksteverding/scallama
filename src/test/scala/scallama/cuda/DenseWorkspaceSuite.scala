@@ -12,7 +12,7 @@ import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import scallama.model.*
 
-class DenseWorkspaceSuite extends munit.FunSuite with DeviceBlocksFixture:
+class DenseWorkspaceSuite extends CardSuite with DeviceBlocksFixture:
   import DenseWorkspace.Operand.*
 
   test("reading a ring checks the size of one plane"):

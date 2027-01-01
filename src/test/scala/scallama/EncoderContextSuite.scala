@@ -8,8 +8,8 @@ import scala.util.Using
 import scallama.model.ModelStore
 
 /** Opt-in because a full BGE attention span on the processor evaluates 8192² pairs per head. */
-class EncoderContextSuite extends munit.FunSuite:
-  override val munitTimeout = 90.minutes
+class EncoderContextSuite extends CardSuite:
+  override val cardLimit = 90.minutes
 
   test("bge-m3 truncates at 8192 positions and matches the runner at its last learned position") {
     assume(sys.env.get("SCALLAMA_ENCODER_LONG").contains("1"), "set SCALLAMA_ENCODER_LONG=1 for the full-context processor pass")

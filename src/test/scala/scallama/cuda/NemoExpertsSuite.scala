@@ -4,13 +4,13 @@ import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.channels.FileChannel
 import java.nio.file.{Files, Path}
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.{ExpertGating, ExpertRouting, FlashMath, NemoOps, StartProgress, RouterBiasSpace, Routes, Routing}
 import scallama.cpu.{ExpertKernel, ExpertSplit}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 
-class NemoExpertsSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class NemoExpertsSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   private def activated(x: Double): Double =
     val positive = Math.max(0.0, 16 * Math.tanh(x / 16))

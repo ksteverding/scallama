@@ -1,7 +1,7 @@
 package scallama.model
 
-import scallama.{Fixtures, Inkling2Fixtures, Top}
-import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayout}
+import scallama.{CardSuite, Fixtures, Inkling2Fixtures, Top}
+import scallama.backend.{Backend, CheckingCpu, GrownKv, KvLayout}
 import scallama.cuda.{CudaError, DeviceBudget}
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.inkling2.{Inkling2Ops, Inkling2Weights}
@@ -13,9 +13,9 @@ import scala.util.Using
 /** Inkling 2 Mini's `DSparkDrafter` wired to real `Inkling2Fixtures.tiny` passes, checked against
   * `DSparkReference` using independent ground-truth taps from `Inkling2Visit`.
   */
-class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
+class DSparkDrafterSuite extends CardSuite, DSparkChecks:
   // The first run on a card can also compile the kernels.
-  override val munitTimeout = 2.minutes
+  override val cardLimit = 2.minutes
 
   private val pair    = TinyDSpark()
   private val longest = pair.blockSize - 1
@@ -137,7 +137,7 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
       if within <= PublishedRounding then
         assertEquals(picked.toVector, expected.tokens, s"rows $from..$end, length $length")
 
-  private def beside(made: TinyDSpark = pair, backend: => Backend = CpuBackend(), within: Double = Rounding,
+  private def beside(made: TinyDSpark = pair, backend: => Backend = CheckingCpu(), within: Double = Rounding,
       initialPositions: Int = SessionCache.First, path: Path = Inkling2Fixtures.tiny)(run: Beside => Unit): Unit =
     made.draft.withFile { draft =>
       Using.resources(GgufFile.open(path), backend) { (target, b) =>
@@ -195,7 +195,7 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
   test("every rejection point rewinds recurrent state and keeps target logits and later drafts exact") {
     beside() { on =>
       pair.withFiles { (target, _) =>
-        Using.resource(CpuBackend()) { plainCpu =>
+        Using.resource(CheckingCpu()) { plainCpu =>
           val plain = Transformer(plainCpu, target, maxBatch = 16)
           for (checkRows, kept) <- Seq(5 -> 1, 5 -> 2, 5 -> 3, 5 -> 4, 8 -> 1, 8 -> 4, 8 -> 7) do
             on.session { session =>
@@ -274,6 +274,7 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
             override def singleSequenceOnly: Boolean = true
             override def before(layer: Int, rows: Int): Unit = calls += 1
             override def after(layer: Int, rows: Int): Unit  = calls += 1
+            override def giveBack(): Boolean = false
           ))
           on.model.evalTogether(Seq(one -> Input.tokens(Array(text(18))), two -> Input.tokens(Array(other(4))))): Unit
           assertEquals(calls, 0, "multi-sequence pass must not invoke singleSequenceOnly LayerReader")
@@ -311,11 +312,11 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
   }
 
   test("failing to grow the draft cache releases the drafter cleanly and leaves the target intact") {
-    val noGrow = new CpuBackend():
+    val noGrow = new CheckingCpu():
       override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = GrownKv(cache, None)
     beside(backend = noGrow, initialPositions = 16) { on =>
       pair.withFiles { (target, _) =>
-        Using.resource(CpuBackend()) { plainCpu =>
+        Using.resource(CheckingCpu()) { plainCpu =>
           val plain = Transformer(plainCpu, target, maxBatch = 16)
           Using.resource(plain.newSession(pair.context)) { ref =>
             on.session { session =>
@@ -358,7 +359,7 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
   }
 
   /** A processor backend that fails with OOM when the draft's `takeAfter` normalizes `output_norm`. */
-  private final class Short extends CpuBackend():
+  private final class Short extends CheckingCpu():
     var short = false
     private var outNorm: Option[Weight] = None
     override def weight(t: TensorInfo): Weight =
@@ -374,7 +375,7 @@ class DSparkDrafterSuite extends munit.FunSuite, DSparkChecks:
       val scarce = Short()
       beside(backend = scarce) { on =>
         pair.withFiles { (target, _) =>
-          Using.resource(CpuBackend()) { plainCpu =>
+          Using.resource(CheckingCpu()) { plainCpu =>
             val plain = Transformer(plainCpu, target, maxBatch = 16)
             Using.resource(plain.newSession(pair.context)) { ref =>
               on.session { session =>

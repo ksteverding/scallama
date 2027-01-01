@@ -1,7 +1,6 @@
 package scallama.model
 
 import scallama.Top
-import scallama.backend.MemoryFault
 import scallama.gguf.GgufFile
 
 /** Drafts for the sequences of a Muse Glimmer with its DFlash2 file (`DFlashBlock`). The draft reads
@@ -68,12 +67,7 @@ private[scallama] final class DFlashDrafter[M <: Transformer & Singleton](
   // The block has as many rows whatever is asked of it. Only the scores are made for the rows asked for.
   override def whole: Boolean = true
 
-  /** The draft only reads what the target's pass has computed. Where it finds no memory to do so, it goes
-    * and the pass goes on.
-    */
-  def after(layer: Int, rows: Int): Unit =
-    try loaded.use(_.block.take(layer, rows))
-    catch case error if MemoryFault.allocationFailed(error) && giveBack() => ()
+  def after(layer: Int, rows: Int): Unit = loaded.use(_.block.take(layer, rows))
 
   override def follows(session: model.Session): Boolean =
     loaded.held.flatMap(_.of(session)).exists { h =>

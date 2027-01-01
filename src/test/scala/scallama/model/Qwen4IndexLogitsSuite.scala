@@ -2,13 +2,13 @@ package scallama.model
 
 import java.lang.foreign.ValueLayout.JAVA_BYTE
 import scala.util.Using
-import scallama.{Fixtures, MadeUpGguf, withValue}
+import scallama.{CardSuite, Fixtures, MadeUpGguf, withValue}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 
-class Qwen4IndexLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class Qwen4IndexLogitsSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val context = 4096
 
   private def extended(run: GgufFile => Unit): Unit = Qwen4File { base =>

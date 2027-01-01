@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import java.lang.foreign.Arena
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
@@ -9,9 +10,9 @@ import scallama.backend.{EarlyLaunches, KvCacheType, KvLayout, MemorySize, Span}
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What a pass given to the card ahead saves of a model's memory comes back only where it was saved (`Driver.withForesight`). */
-class ForeseenGuardCudaSuite extends munit.FunSuite:
+class ForeseenGuardCudaSuite extends CardSuite:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   test("a pass that ends before the card was given anything takes nothing back, and one that missed takes back what it saved") {
     assume(scallama.Fixtures.hasCuda, "requires CUDA")

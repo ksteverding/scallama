@@ -35,7 +35,7 @@ private[tokenizer] object JsonToolStream:
   def readHeader(format: Pattern, text: CharSequence): Header =
     val m = format.matcher(text)
     if m.lookingAt() then
-      Try(ujson.read(m.group(1)).str).toOption.fold(Header.Other)(Header.Named(_, m.end() - 1))
+      Try(ujson.read(m.group(1)).str).toOption.filter(_.nonEmpty).fold(Header.Other)(Header.Named(_, m.end() - 1))
     else if m.hitEnd() then Header.Pending
     else Header.Other
 

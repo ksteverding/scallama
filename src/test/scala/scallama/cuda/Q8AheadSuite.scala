@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{EarlyLaunches, KvCacheType, KvLayout, KvPages, RopePairing, Span}
 
 /** Steps of sequences whose caches are 8 bits, given to the device ahead of the host's walk
@@ -9,7 +9,7 @@ import scallama.backend.{EarlyLaunches, KvCacheType, KvLayout, KvPages, RopePair
   * into scratch, which grows with them, is never given ahead. The same for 8-bit caches in
   * shared pages, including page changes with and without physical page addresses.
   */
-class Q8AheadSuite extends munit.FunSuite:
+class Q8AheadSuite extends CardSuite:
   private val positions = 512
 
   /** What attention returns at each of `steps` steps of sequences that begin with `lengths`

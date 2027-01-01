@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.{argMax, loop}
 import scallama.gguf.GgmlType.Q8ScaleBytes
 import java.lang.Float.{float16ToFloat, floatToFloat16}
@@ -54,7 +55,7 @@ private[scallama] object CpuQ8Kv:
     */
   def floats(data: Array[Byte], slot: Int, rows: Int, width: Int): Array[Float] =
     val stride = Math.toIntExact(KvCacheType.q8RowBytes(width))
-    val got = new Array[Float](rows * width)
+    val got = new Array[Float](Sizes.elements(rows, width))
     loop(rows)(row => loop(width)(col => got(row * width + col) = value(data, (slot + row) * stride, col)))
     got
 

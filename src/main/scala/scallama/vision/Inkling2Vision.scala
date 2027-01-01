@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.{Activation, AxisPositions, Backend, KvLayout, RopePairing}
 import scallama.gguf.{Dequant, GgufFile}
@@ -101,7 +102,7 @@ final class Inkling2VisionEncoder(val model: Inkling2Vision, val backend: Backen
   /** The learned positions of `cells`, and after them the row for the whole picture. */
   private def learned(cells: IndexedSeq[Cell], columns: Int, rows: Int): Array[Float] =
     val (across, down) = (Inkling2VisionEncoder.shares(columns, tableSide), Inkling2VisionEncoder.shares(rows, tableSide))
-    val out            = new Array[Float]((cells.length + 1) * width)
+    val out            = new Array[Float](Sizes.elements(cells.length + 1, width))
     for (cell, i) <- cells.zipWithIndex; y <- down(cell.row); x <- across(cell.column) do
       val from  = (y.entry * tableSide + x.entry) * width
       val share = y.share * x.share

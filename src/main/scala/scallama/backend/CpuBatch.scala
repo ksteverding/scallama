@@ -3,6 +3,7 @@ package scallama.backend
 import java.util.Arrays
 import java.util.concurrent.{ArrayBlockingQueue, ForkJoinPool}
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+import scallama.Sizes
 import scallama.{VectorModule, loop, softmax}
 import scala.annotation.tailrec
 
@@ -86,8 +87,8 @@ private[scallama] object CpuBatch:
     if dim % 4 == 0 && vector && n >= BatchVectors.lanes then BatchVectors.lanes else 1
 
   private final class Columns(val capacity: Int, width: Int):
-    private val inputs = new Array[Float](capacity * width)
-    private val dots = new Array[Float](2 * width)
+    private val inputs = new Array[Float](Sizes.elements(capacity, width))
+    private val dots = new Array[Float](Sizes.elements(2, width))
 
     /** Transposes a few queries once. A partial group can ignore the unused vector lanes. For
       * an odd number of rows, the last row is read twice.
@@ -141,7 +142,7 @@ private[scallama] object CpuBatch:
       val columns = Option.when(width > 1)(Columns(dim, width))
       val scores = Array.ofDim[Double](block, n)
       val mixed = Array.ofDim[Double](block, dim)
-      val values = new Array[Double](dim * keys)
+      val values = new Array[Double](Sizes.elements(dim, keys))
       blocks(thread) { task =>
         val t = task / heads * block
         val count = block.min(n - t)

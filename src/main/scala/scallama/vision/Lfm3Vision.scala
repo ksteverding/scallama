@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile}
@@ -164,10 +165,10 @@ final class Lfm3VisionEncoder(val model: Lfm3Vision, val backend: Backend) exten
       backend.add(x, h, n * width)
 
     // Normalized, two by two patches side by side, and through the projector.
-    val states = new Array[Float](n * width)
+    val states = new Array[Float](Sizes.elements(n, width))
     backend.read(x, 0, states)
     loop(n)(cell => normalize(states, cell * width))
-    val side = new Array[Float](rows * group * width)
+    val side = new Array[Float](Sizes.elements(rows, group, width))
     for ty <- 0 until prepared.rows; tx <- 0 until prepared.columns; dy <- 0 until merge; dx <- 0 until merge do
       val from = (ty * merge + dy) * columns + tx * merge + dx
       System.arraycopy(states, from * width, side, ((ty * prepared.columns + tx) * group + dy * merge + dx) * width, width)

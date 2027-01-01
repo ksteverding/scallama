@@ -89,24 +89,36 @@ class TextSuite extends munit.FunSuite:
   // the others, and neither has a bound: a line of many different words must not take
   // time by the square of its length (80,000 characters once took 48 seconds).
   test("a long line of many different words is tokenized in the time its length asks for") {
-    val random = new scala.util.Random(11)
-    def word() = String(Array.fill(2 + random.nextInt(9))(('a' + random.nextInt(26)).toChar))
-    val line   = Iterator.continually(word()).take(12000).mkString(" ")
-    val gemma  = scallama.model.ModelStore.resolve("gemma4:12b").toOption.map(GgufFile.open).map(Tokenizer.fromGguf)
-    assume(gemma.isDefined || Fixtures.quantized.isDefined, "no local model")
-    for subject <- gemma.toSeq ++ Fixtures.quantized.map(_ => tokenizer) do
+    def inTime(subject: Tokenizer, text: String): Unit =
       val began  = System.nanoTime()
-      val tokens = subject.encode(line)
+      val tokens = subject.encode(text)
       val took   = (System.nanoTime() - began) / 1e9
-      assertEquals(subject.decode(tokens), line)
-      assert(took < 5.0, f"$took%.1f s for ${line.length} characters")
+      assertEquals(subject.decode(tokens), text)
+      assert(took < 5.0, f"$took%.1f s for ${text.length} characters")
+    val gemma = scallama.model.ModelStore.resolve("gemma4:12b").toOption.map(GgufFile.open).map(Tokenizer.fromGguf)
+    val many  = differentWords(12000)
+    (gemma ++ Fixtures.quantized.map(_ => tokenizer)).foreach(inTime(_, many.mkString(" ")))
     // And one word of that length, which the byte-level vocabularies take whole.
-    val long = Iterator.continually(word()).take(12000).mkString
-    for subject <- Fixtures.quantized.map(_ => tokenizer) do
-      val began = System.nanoTime()
-      assertEquals(subject.decode(subject.encode(long)), long)
-      assert((System.nanoTime() - began) / 1e9 < 5.0, s"a word of ${long.length} letters")
+    Fixtures.quantized.foreach(_ => inTime(tokenizer, many.mkString))
+    // A small vocabulary with a rule for every step of these words asks for as much work with fewer of them.
+    val words = differentWords(8000)
+    inTime(learned("gemma4", '\u2581', words), words.mkString(" "))
+    inTime(learned("gpt2", 'Ġ', words), words.mkString)
   }
+
+  private def differentWords(count: Int): Seq[String] =
+    val random = scala.util.Random(11)
+    Seq.fill(count)(String(Array.fill(2 + random.nextInt(9))(('a' + random.nextInt(26)).toChar)))
+
+  /** A tokenizer that joins the letters of `words` one by one until each of them is one token. */
+  private def learned(model: String, space: Char, words: Seq[String]): Tokenizer =
+    import MadeUpGguf.Meta
+    val starts  = words.flatMap(w => (2 to w.length).map(w.take)).distinct
+    val entries = Seq("<eos>") ++ (('a' to 'z') :+ space).map(_.toString) ++ starts
+    val metadata = Seq("tokenizer.ggml.model" -> Meta.Str(model), "tokenizer.ggml.eos_token_id" -> Meta.Num(0), "tokenizer.ggml.bos_token_id" -> Meta.Num(0),
+      "tokenizer.ggml.tokens" -> Meta.Strings(entries), "tokenizer.ggml.token_type" -> Meta.Ints(3 +: Seq.fill(entries.size - 1)(1)),
+      "tokenizer.ggml.merges" -> Meta.Strings(starts.map(s => s"${s.init} ${s.last}")))
+    MadeUpGguf.withFile(metadata, Nil)(Tokenizer.fromGguf)
 
   private val weatherTool = ujson.read(
     """{"type":"function","function":{"name":"get_weather","description":"Weather for a city.","parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},"required":["city"]}}}"""

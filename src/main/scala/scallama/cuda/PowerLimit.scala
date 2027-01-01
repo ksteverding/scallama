@@ -466,7 +466,7 @@ private object Nvml:
   private val Memory = 2
 
   def meter(driver: Driver): Option[Nvml] =
-    if driver.integrated then None else Try(Nvml(driver.pciBusId)).toOption
+    if driver.integrated then None else CudaError.optional(Nvml(driver.pciBusId))
 
   /** Of the policies that can throttle a clock, the one that is the power limit. */
   private val PowerPolicy = 0

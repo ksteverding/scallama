@@ -2,13 +2,13 @@ package scallama.cuda
 
 import java.lang.foreign.Arena
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.{Activation, ExpertBias, ExpertLoad}
 import scallama.gguf.{GgmlType, TensorInfo}
 import scallama.model.{Architecture, SlidingWindowFixture}
 
-class PartialExpertTilesSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class PartialExpertTilesSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
 
   private final case class Layer(gate: TensorInfo, up: TensorInfo, down: TensorInfo, router: TensorInfo, bytes: Long)
 

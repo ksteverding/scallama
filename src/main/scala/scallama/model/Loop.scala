@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.backend.{Backend, LoopControl, LoopHeard, OwnTaps, Span, Within}
 import scallama.backend.LoopFusion.RunSteps
 import scallama.model.inkling2.Inkling2Config
@@ -43,9 +44,9 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
   private val inputs   = IndexedSeq.fill(3)(scratch(dim))
   private val messages = IndexedSeq.fill(4)(scratch(dim))
   private val (q, gate, attended)        = (scratch(qDim), scratch(qDim), scratch(qDim))
-  private val (relative, sinks)          = (scratch(nHead * nRelative), scratch(nHead))
+  private val (relative, sinks)          = (scratch(Sizes.elements(nHead, nRelative)), scratch(nHead))
   private val (k, v, keys, values)       = (scratch(kvDim), scratch(kvDim), scratch(kvDim), scratch(kvDim))
-  private val (keyTaps, valueTaps)       = (scratch(nHeadKv * nConv), scratch(nHeadKv * nConv))
+  private val (keyTaps, valueTaps)       = (scratch(Sizes.elements(nHeadKv, nConv)), scratch(Sizes.elements(nHeadKv, nConv)))
   private val (projected, out, fed)      = (scratch(dim), scratch(dim), scratch(dim))
   // Projection groups precomputed for each physical layer: all on one input for windowed calls that do not
   // listen, or split across the three inputs (q/rel/sinks/gate, k/+taps, v/+taps) for full and listening calls.

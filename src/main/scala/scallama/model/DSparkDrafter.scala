@@ -123,17 +123,13 @@ private[scallama] final class DSparkDrafter[M <: Transformer & Singleton](
       state = Some(s.copy(buffered = 0))
 
   override def before(layer: Int, rows: Int): Unit =
-    try
-      if loaded.held.exists(_.block.passRows < rows) then giveBack(): Unit
-      else loaded.use { on =>
-        if layer == 0 && rows > 1 then state.foreach(flush(on, _))
-        on.block.takeBefore(layer, rows, state.fold(0)(_.buffered))
-      }
-    catch case error if MemoryFault.allocationFailed(error) && giveBack() => ()
+    if loaded.held.exists(_.block.passRows < rows) then giveBack(): Unit
+    else loaded.use { on =>
+      if layer == 0 && rows > 1 then state.foreach(flush(on, _))
+      on.block.takeBefore(layer, rows, state.fold(0)(_.buffered))
+    }
 
-  override def after(layer: Int, rows: Int): Unit =
-    try loaded.use(on => on.block.takeAfter(layer, rows, state.fold(0)(_.buffered)))
-    catch case error if MemoryFault.allocationFailed(error) && giveBack() => ()
+  override def after(layer: Int, rows: Int): Unit = loaded.use(on => on.block.takeAfter(layer, rows, state.fold(0)(_.buffered)))
 
   override def follows(session: model.Session): Boolean =
     loaded.held.isDefined && state.exists { s =>

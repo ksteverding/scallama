@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{loop, Top}
 import scallama.backend.{Backend, KvLayout, Span}
 import scallama.gguf.GgufFile
@@ -40,7 +41,7 @@ private[scallama] final class PredictionLayer[M <: Transformer & Singleton](val 
     val block = PredictionBlock[backend.type](model.stack, model.gguf, model.config, shape, Rows, context)
     val cache = backend.kvCache(ring)
     /** The states of the rows that wait to be read. */
-    val waiting = backend.alloc(Rows * dim)
+    val waiting = backend.alloc(Sizes.elements(Rows, dim))
 
   // The decoder worker owns the layer. Other threads ask only `most`, which reads this field.
   private val loaded = AtomicReference(Option(backend.releasable(Loaded())))

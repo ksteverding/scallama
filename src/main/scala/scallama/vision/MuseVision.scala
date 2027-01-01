@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.{loop, unitRms}
 import scallama.backend.{Activation, AxisPositions, Backend, KvLayout, RopePairing, Span}
 import scallama.gguf.{Dequant, GgufFile}
@@ -111,7 +112,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
     */
   private def learned(cells: Seq[Cell], columns: Int, rows: Int): Array[Float] =
     val (across, down) = (MuseVisionEncoder.shares(columns, tableSide), MuseVisionEncoder.shares(rows, tableSide))
-    val out            = new Array[Float](cells.length * width)
+    val out            = new Array[Float](Sizes.elements(cells.length, width))
     for (cell, i) <- cells.zipWithIndex; y <- down(cell.row); x <- across(cell.column) do
       val from  = (y.entry * tableSide + x.entry) * width
       val share = y.share * x.share
@@ -150,7 +151,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
 
   /** Puts two by two patches in one row, with the four values of a channel next to each other. */
   private def merged(states: Array[Float], cells: Seq[Cell], columns: Int, rows: Int): Array[Float] =
-    val beside = new Array[Float](rows * group * width)
+    val beside = new Array[Float](Sizes.elements(rows, group, width))
     for (at, i) <- cells.zipWithIndex do
       val row  = at.row / merge * columns + at.column / merge
       val part = at.row % merge * merge + at.column % merge
@@ -164,7 +165,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
     second(intermediate, rows, joined)
     backend.activate(joined, rows * projector(1).rows, Activation.GeluErf)
     third(joined, rows, projected)
-    val out = new Array[Float](rows * dim)
+    val out = new Array[Float](Sizes.elements(rows, dim))
     backend.read(projected, 0, out)
     // The language model's own embeddings are brought to unit size too before its first layer.
     loop(rows)(row => unitRms(out, row * dim, dim, MuseVisionEncoder.RowEps))

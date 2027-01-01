@@ -4,7 +4,7 @@ import java.lang.foreign.Arena
 import java.util.concurrent.atomic.LongAdder
 import scala.io.Source
 import scala.util.{Random, Using}
-import scallama.{ExpertFixture, Fixtures, PredictionDifference}
+import scallama.{CardSuite, ExpertFixture, Fixtures, PredictionDifference}
 import scallama.MadeUpGguf.{Meta, Tensor, withFile}
 import scallama.backend.{Backend, CpuBackend, ExpertGating, ExpertRouting, KvCacheType, KvLayout, StartProgress, Routes, Routing, Span, SquaredExperts}
 import scallama.cuda.CudaBackend
@@ -13,8 +13,8 @@ import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 /** Independent reference, tiny model and CUDA parity checks for Nemotron-H latent MoE
   * (Nemotron 3 Super, 3.5 Super VL and 3 Ultra).
   */
-class LightningLatentSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class LightningLatentSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val prefix = "nemotron_h_moe."
   private val tokens = Array(1, 7, 11, 23, 5, 41, 13, 7)

@@ -5,13 +5,13 @@ import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 import scala.util.{Random, Using}
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.MeasureMode
 import scallama.gguf.GgmlType
 
-class SingletonPassSuite extends munit.FunSuite:
+class SingletonPassSuite extends CardSuite:
   // The default 30 s are too short on slow cards: 34 to 48 s on a GTX 1650 and a Tesla P100 (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val directory = FunFixture[Path](_ => Files.createTempDirectory("scallama-singleton"),
     root => Using.resource(Files.walk(root))(_.iterator.asScala.toList.reverse.foreach(Files.delete)))
 

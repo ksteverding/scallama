@@ -7,7 +7,7 @@ import scallama.sampling.{GrammarVocabulary, Sampler, SamplingParams}
 import scallama.tokenizer.{ChatTemplate, PromptText, SampledText, Tokenizer}
 
 /** NemoChonk behind the three chat protocols, with a Tekken vocabulary of single characters and controls. */
-class NemoChonkFlowSuite extends munit.FunSuite:
+class NemoChonkFlowSuite extends CardSuite:
   import Fixtures.ok
 
   private val vocabulary =

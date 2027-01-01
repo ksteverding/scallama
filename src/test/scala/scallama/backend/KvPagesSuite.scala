@@ -1,11 +1,11 @@
 package scallama.backend
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.cuda.CudaBackend
 import scala.collection.mutable
 import scala.util.Using
 
-class KvPagesSuite extends munit.FunSuite:
+class KvPagesSuite extends CardSuite:
   private val block = KvPages.BlockSize
 
   // MUnit intercept only catches non-fatal exceptions.

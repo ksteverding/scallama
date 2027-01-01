@@ -34,7 +34,11 @@ object RulesPatterns:
 
   /** What the lines of a workflow use, where that is not one of GitHub's own actions named by a commit. */
   def foreignActions(text: String): Seq[String] =
-    text.linesIterator.flatMap(used.findFirstMatchIn).map(_.group(1)).filterNot(ownByCommit.matches).toSeq
+    text.linesIterator.flatMap(used.findFirstMatchIn).map(_.group(1)).filterNot(name => ownByCommit.matches(name) || name.startsWith("./")).toSeq
+
+  /** The lines of a workflow that start sbt and may be answered by the process that an earlier step left behind. */
+  def lingeringSbt(text: String): Seq[String] =
+    text.linesIterator.map(_.trim).filter(line => "(?:^|[\\s;&|])sbt\\s+(?!.*--server\\b)(?=-|\")".r.findFirstIn(line).isDefined && !line.startsWith("#")).toSeq
 
   // An address in a private network (the three private ranges of RFC 1918)
 

@@ -1,7 +1,7 @@
 package scallama.model
 
 import java.lang.foreign.{MemorySegment, ValueLayout}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, KvPages, KvParking, Span}
 import scallama.cuda.CudaBackend
 import scala.util.Using
@@ -12,7 +12,7 @@ import scala.util.Using
   * read the whole prompt in the same passes. In float16 and in 8 bits, in a cache in one piece
   * and in shared pages, and from one of those into the other.
   */
-class ParkedKvSuite extends munit.FunSuite:
+class ParkedKvSuite extends CardSuite:
   // Three whole pages and a part of a fourth; the rest of the prompt ends in the fourth.
   private val head  = Input.tokens(Array.tabulate(3 * KvPages.BlockSize)(i => 11 + (i * 7) % 97))
   private val rest  = Input.tokens(Array.tabulate(41)(i => 30 + (i * 5) % 61))

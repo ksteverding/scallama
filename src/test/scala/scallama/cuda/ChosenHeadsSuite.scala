@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{BlockChoice, CpuBackend, CpuQ8Kv, KvCacheType, KvLayout, Span}
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.util.{Random, Using}
@@ -12,8 +12,8 @@ import scala.util.{Random, Using}
   * `attend_chosen_f32` on the same values unpacked; and `attend_heads_f32` against
   * `attend_chosen_f32` on a cache of floats (`--exact`).
   */
-class ChosenHeadsSuite extends munit.FunSuite:
-  override val munitTimeout: scala.concurrent.duration.Duration = scala.concurrent.duration.Duration(5, "min")
+class ChosenHeadsSuite extends CardSuite:
+  override val cardLimit: scala.concurrent.duration.Duration = scala.concurrent.duration.Duration(5, "min")
 
   /** The processor's attention over the cells the kernels read, with keys and values rounded to
     * halves as the cache stores them.

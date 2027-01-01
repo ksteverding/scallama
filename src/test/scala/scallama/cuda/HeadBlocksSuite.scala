@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures, SoftCard}
 import scallama.backend.{Closing, Heads, KvLayout, Span}
 import scala.util.Using
 
@@ -15,9 +15,9 @@ import scala.util.Using
   *
   * That the kernel is right is `BackendSuite`'s to hold, against the processor.
   */
-class HeadBlocksSuite extends munit.FunSuite:
+class HeadBlocksSuite extends CardSuite:
   // The kernels may have to be compiled first.
-  override val munitTimeout = scala.concurrent.duration.Duration(2, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(2, "min")
   test("blocks of one head: where they exist") {
     def block(tiles: Int, wide: Boolean = false, most: Int = 12, rowTiles: Int = 64, heads: Int = 40, multiprocessors: Int = 48) =
       Attention.headBlock(tiles, wide, most, rowTiles, heads, multiprocessors)
@@ -116,7 +116,8 @@ class HeadBlocksSuite extends munit.FunSuite:
       val memory  = DeviceMemory(driver)
       val kernels = Kernels(driver, exact = false, FileStore.byDefault, memory)
       try
-        val (dim, rows, positions) = (128, 1024, 4160)
+        // The software card has so few multiprocessors that half the rows fill them, and takes a minute for each pass.
+        val (dim, rows, positions) = if SoftCard.present then (128, 512, 1088) else (128, 1024, 4160)
         val most = kernels.attendBatch(dim).kernel.maxBlockThreads / Kernels.Warp
         // The shapes these heads have on this card: 40 heads on 8 those of one head, 32 on 2 the usual rows with fewer heads.
         val usual = Attention.fusedBlock(wide = false, heads / kvHeads, most, rows / 16, heads, driver.multiprocessors)
@@ -145,7 +146,7 @@ class HeadBlocksSuite extends munit.FunSuite:
         val out = upload(new Array[Float](rows * heads * dim))
         val store = MeasureStore(FileStore(None), "test device")
         // No window, one that cuts every batch but the first, and one that cuts the later ones only.
-        for window <- Seq(Int.MaxValue, 700, 1024) do
+        for (window, among) <- Seq(Int.MaxValue, rows * 11 / 16, rows).zipWithIndex do
           val shape = Heads(heads, kvHeads, dim, window)
           def result(tiles: Int, cache: CudaBackend.DevKv, span: Span): Array[Float] =
             store(AttentionPlan.key(shape, positions, rows)) = s"$rows:$positions:kernel" + (if tiles != 0 then s",tiles:1:$tiles" else "")
@@ -159,7 +160,9 @@ class HeadBlocksSuite extends munit.FunSuite:
             driver.download(out.ptr, a)
             a
           // The first rows of a prompt, a later batch, rows that fill their blocks, and rows that keep the usual blocks.
-          for span <- Seq(Span(0, 1024, 0), Span(0, 1024, 3072), Span(0, 960, 3100), Span(0, 200, 3900)); cache <- Seq(whole, paged) do
+          val late  = positions - rows - 64
+          val spans = for span <- Seq(Span(0, rows, 0), Span(0, rows, late), Span(0, rows - 64, late + 28), Span(0, 200, positions - 260)); cache <- Seq(whole, paged) yield (span, cache)
+          for (span, cache) <- SoftCard.spread(5, spans.drop(if SoftCard.present then among else 0)) do
             val usual = result(0, cache, span)
             assert(usual.forall(_.isFinite) && usual.count(_ != 0f) > usual.length / 2, clues(window, span))
             for tiles <- shapes do

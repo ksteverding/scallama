@@ -1,12 +1,15 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import java.nio.file.Files
 
 /** Whether a card is throttled by its power limit at work: what is taken before it was seen,
   * what counts as work, what the driver's readings and its count say, and when there is
   * enough of it to say. (The readings themselves are the driver's and need a device.)
   */
-class PowerLimitSuite extends munit.FunSuite:
+class PowerLimitSuite extends CardSuite:
+  override def byTheClock = true
+
   import PowerLimit.*
 
   private val second = 1_000_000_000L

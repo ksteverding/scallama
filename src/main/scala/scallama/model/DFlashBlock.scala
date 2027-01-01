@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.Top
 import scallama.backend.{Activation, KvLayout, Rotation, Span}
 import scallama.gguf.GgufFile
@@ -29,7 +30,7 @@ private[scallama] final class DFlashBlock[M <: Transformer & Singleton](
   private val convolution = DFlashConvolution[backend.type](backend, config, blocks)
   private val work = Workspace[backend.Buf](config, blocks, proposals)(backend.alloc)
   private val target = TappedRows[backend.type](backend, dim, passRows, DFlashBlock.TargetRows)
-  private val tokens = Array.fill(blocks * blockSize)(config.mask)
+  private val tokens = Array.fill(Sizes.elements(blocks, blockSize))(config.mask)
   private val scale = (1.0 / Math.sqrt(headDim)).toFloat
   private val shape = AttentionShape(headDim, kvHeads, window, config.theta, ropeFactors = false)
   private val rotation = Rotation(shape.frequencies(None, None), Architecture.Dflash.ropePairing)

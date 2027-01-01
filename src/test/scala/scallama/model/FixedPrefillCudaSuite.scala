@@ -1,11 +1,11 @@
 package scallama.model
 
-import scallama.{Fixtures, PromptBlocks, Top}
+import scallama.{CardSuite, Fixtures, PromptBlocks, Top}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 
 /** Compare the whole prompt score row so that a stable first sampled token cannot hide a difference. */
-class FixedPrefillCudaSuite extends munit.FunSuite:
+class FixedPrefillCudaSuite extends CardSuite:
   test("packed lanes and a sibling replay have the same prompt scores as isolated fixed blocks") {
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda)
     Using.resource(CudaBackend()) { gpu =>

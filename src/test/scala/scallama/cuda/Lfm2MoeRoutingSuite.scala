@@ -2,13 +2,13 @@ package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{ExpertGating, ExpertRouting, Routing}
 
 /** The sigmoid router shared by LFM2.5 and Inkling. Each row has candidates in two warps. */
-class Lfm2MoeRoutingSuite extends munit.FunSuite:
+class Lfm2MoeRoutingSuite extends CardSuite:
   // The first card of a run compiles every kernel.
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   private val width = 64
   private val used = 3
   private val scale = 1.75f

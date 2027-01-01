@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{loop, Top}
 import scallama.backend.{Activation, Backend, KvLayout, Rotation, Span}
 import scallama.gguf.{Dequant, GgufFile}
@@ -35,8 +36,8 @@ private[scallama] final class DSparkBlock[M <: Transformer & Singleton](
   private val masks    = decodeMasks()
   private val anchor   = new Array[Int](1)
   private val rnnState = new Array[Float](rank)
-  private val pairBuf  = new Array[Float](2 * rank)
-  private val jointRaw = new Array[Float](2 * rank)
+  private val pairBuf  = new Array[Float](Sizes.elements(2, rank))
+  private val jointRaw = new Array[Float](Sizes.elements(2, rank))
   private val scale    = (1.0 / Math.sqrt(headDim)).toFloat
   private val shape    = AttentionShape(headDim, kvHeads, config.window, config.theta, ropeFactors = false)
   private val rotation = Rotation(shape.frequencies(None, None), Architecture.Dflash.ropePairing)
@@ -67,7 +68,7 @@ private[scallama] final class DSparkBlock[M <: Transformer & Singleton](
 
   private def decodeMasks(): backend.Buf =
     val rows = blockSize - 1
-    val flat = new Array[Float](rows * dim)
+    val flat = new Array[Float](Sizes.elements(rows, dim))
     loop(rows)(r => Dequant.row(weights.maskEmbd, r, flat, r * dim))
     val buf = backend.alloc(flat.length)
     backend.write(buf, flat, flat.length)

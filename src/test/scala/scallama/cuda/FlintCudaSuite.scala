@@ -2,7 +2,7 @@ package scallama.cuda
 
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.util.{Random, Try, Using}
-import scallama.{Device, EngineOptions, Fixtures, LoadParts, MadeUpGguf}
+import scallama.{CardSuite, Device, EngineOptions, Fixtures, LoadParts, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Activation, Backend, CpuBackend, ExpertGating, ExpertRouting, Routing}
 import scallama.cpu.{ExpertArithmetic, ExpertTrial}
@@ -82,10 +82,10 @@ private[scallama] object FlintFixture:
 
   def withFile(run: GgufFile => Unit): Unit = MadeUpGguf.withFile(metadata, tensors)(run)
 
-class FlintCudaSuite extends munit.FunSuite:
+class FlintCudaSuite extends CardSuite:
   import FlintFixture.{dim, metadata, used, window}
 
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private lazy val tensors = FlintFixture.tensors
 
   for normalize <- Seq(true, false) do

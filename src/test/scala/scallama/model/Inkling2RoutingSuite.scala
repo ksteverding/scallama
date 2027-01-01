@@ -1,13 +1,13 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.{Inkling2Fixtures, MadeUpGguf}
+import scallama.{CardSuite, Inkling2Fixtures, MadeUpGguf}
 import scallama.backend.{CpuBackend, Routing}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.inkling2.Inkling2Ops
 
-class Inkling2RoutingSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class Inkling2RoutingSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   test("Inkling 2 breaks a tie in sigmoid shares by expert index even without a selection bias"):
     Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { tiny =>

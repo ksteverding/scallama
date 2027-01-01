@@ -12,9 +12,9 @@ import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
 import scala.util.Using
 
-class GemmaAssistantServingSuite extends munit.FunSuite:
+class GemmaAssistantServingSuite extends CardSuite:
   // The default 30 s are too short on slow cards: 31 to 52 s on a GTX TITAN X (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val model = "gemma4:e2b"
   private val context = 48
   private val shortAnswer = Prompt.Chat(Seq(Message(Role.User, "What is 2+2? Reply with the digit only.")))

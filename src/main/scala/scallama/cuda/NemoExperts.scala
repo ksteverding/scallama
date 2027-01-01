@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{ExpertGating, ExpertRouting, NemoOps, RouterBiasSpace, Routes, Routing}
 import Kernels.{blocks, MaxGridY, PairInputs, Warp}
 
@@ -68,12 +69,12 @@ private[cuda] final class NemoExperts(kernels: Kernels, memory: DeviceMemory, st
       if store.partial then store.read(from, to) else driver.download(from, to)
 
     private def read(): Routes =
-      val both = new Array[Int](slots * 2)
+      val both = new Array[Int](Sizes.elements(slots, 2))
       fetch(shares, both)
       Routes(both.drop(slots), Array.tabulate(slots)(i => java.lang.Float.intBitsToFloat(both(i))))
 
     private def select(scores: DevPtr, bias: DevPtr, policy: ExpertRouting): Routes =
-      val raw = new Array[Float](rows * set.count)
+      val raw = new Array[Float](Sizes.elements(rows, set.count))
       val pick = new Array[Float](set.count)
       fetch(scores, raw)
       fetch(bias, pick)

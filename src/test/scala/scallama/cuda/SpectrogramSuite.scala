@@ -1,10 +1,10 @@
 package scallama.cuda
 
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend, Loudness}
 
-class SpectrogramSuite extends munit.FunSuite:
+class SpectrogramSuite extends CardSuite:
   // An identity filter exposes each frequency before any two bins can
   // cancel in a comparison. Include silence, DC and the Nyquist bin.
   private def check(b: Backend, size: Int): Unit =

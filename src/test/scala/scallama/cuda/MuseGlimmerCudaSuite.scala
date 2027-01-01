@@ -1,15 +1,15 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.model.{Input, MuseGlimmerFixture, Transformer}
 import scala.concurrent.duration.*
 import scala.util.Using
 
 /** The card suite for Muse Glimmer: named here and skipped where there is no card. */
-class MuseGlimmerCudaSuite extends munit.FunSuite:
+class MuseGlimmerCudaSuite extends CardSuite:
   import MuseGlimmerFixture.*
   // The first run on a card compiles its kernels.
-  override val munitTimeout = 5.minutes
+  override val cardLimit = 5.minutes
 
   // Without exact mode weights and products are in half precision.
   for (exact, tolerance) <- Seq(true -> 1e-3, false -> 2e-2) do test(s"the card computes the made-up Muse Glimmer model like the reference, exact: $exact") {

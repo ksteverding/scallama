@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Fixtures, Inkling2Fixtures, Top}
+import scallama.{CardSuite, Fixtures, Inkling2Fixtures, Top}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.model.inkling2.{Inkling2Ops, Inkling2Weights}
 import scala.collection.mutable.ArrayBuffer
@@ -8,9 +8,9 @@ import scala.concurrent.duration.DurationInt
 import scala.util.Using
 
 /** Inkling 2 Mini's DSpark block and recurrent Markov head against `DSparkReference` (Double). */
-class DSparkBlockSuite extends munit.FunSuite, DSparkChecks:
+class DSparkBlockSuite extends CardSuite, DSparkChecks:
   // The first run on a card can also compile the kernels.
-  override val munitTimeout = 2.minutes
+  override val cardLimit = 2.minutes
 
   private val pair      = TinyDSpark()
   private val published = TinyDSpark(published = true)

@@ -3,6 +3,7 @@ package scallama.cuda
 import java.lang.foreign.MemorySegment
 import scala.annotation.threadUnsafe
 import scallama.Run
+import scallama.Sizes
 import scallama.backend.Routes
 import scallama.gguf.{GgmlType, TensorInfo}
 import ExpertFfn.{afterAddresses, afterGroups, afterIndices, form}
@@ -261,7 +262,7 @@ private[cuda] object GroupedExperts:
   def packTables(longs: Array[Long], slotRow: Array[Int], slotOf: Array[Int], weights: Array[Float], all: Int): Array[Int] =
     val slots = slotRow.length
     val words = longs.length * 2
-    val packed = new Array[Int](words + slots + 2 * all)
+    val packed = new Array[Int](words + slots + Sizes.elements(2, all))
     val dst = MemorySegment.ofArray(packed)
     if longs.nonEmpty then MemorySegment.copy(MemorySegment.ofArray(longs), 0L, dst, 0L, longs.length * 8L)
     if slots > 0 then System.arraycopy(slotRow, 0, packed, words, slots)

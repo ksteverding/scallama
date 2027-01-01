@@ -3,7 +3,7 @@ package scallama.model
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{AxisPositions, CpuBackend, KvLayout, RopePairing, Span}
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
@@ -176,7 +176,7 @@ private[scallama] object SlidingWindowFixture:
       Using.resource(GgufFile.open(path))(run)
     finally Files.delete(path)
 
-class SlidingWindowSuite extends munit.FunSuite:
+class SlidingWindowSuite extends CardSuite:
   import SlidingWindowFixture.*
 
   test("physical cache allocation and reads across each seam match dense storage") {

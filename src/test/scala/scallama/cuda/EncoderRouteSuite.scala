@@ -2,11 +2,11 @@ package scallama.cuda
 
 import scallama.backend.Closing
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.model.{ModelConfig, ModelStore}
 
-class EncoderRouteSuite extends munit.FunSuite:
+class EncoderRouteSuite extends CardSuite:
   test("Gemma is refused at load if a noncausal head has no CUDA route") {
     val path = ModelStore.resolve("embeddinggemma-2:740m").toOption
     assume(path.isDefined, "EmbeddingGemma 2 is absent")

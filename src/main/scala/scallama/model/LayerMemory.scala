@@ -353,7 +353,7 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
 
   private val plain = config.memory
   private lazy val indexed = Indexing.state(config, Int.MaxValue)
-  private def shape(context: Int) = if config.indexer.exists(context > _.exactUntil) then indexed else plain
+  private def shape(context: Int) = if config.choosesBlocks(context) then indexed else plain
 
   /** Takes their memory now, so that no check has to find it. */
   def prepare(): Vector[backend.Memory] = take(plain).value
@@ -390,6 +390,10 @@ private[model] final class CheckStates[B <: Backend & Singleton](val backend: B,
     val rows = Vector(1, 1 + (n + 1) / 2).filter(_ <= n).map(known + _)
     if rows.isEmpty then Vector.empty
     else
+      // A second check would write over the states that the first may still go back to.
+      held match
+        case Held.Lent(_, _) => throw IllegalStateException("a check of proposals begins while the last one is not decided")
+        case _ => ()
       val size = shape(context)
       val states = take(size)
       held = Held.Lent(states, size)

@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{Fixtures, PredictionDifference}
+import scallama.{CardSuite, Fixtures, PredictionDifference}
 import scallama.gguf.GgufFile
 import scallama.model.{ModelStore, MoePrecision}
 import scallama.sampling.Sampler
@@ -11,8 +11,8 @@ import scallama.sampling.Sampler
   * every position and the experts' KL ceiling, on any card. `SCALLAMA_TEST_STRICT_KL=1` holds it
   * to the dense ceiling instead, to see where a router's near tie moves the prediction.
   */
-class Qwen3MoeLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 90.minutes
+class Qwen3MoeLogitsSuite extends CardSuite:
+  override val cardLimit = 90.minutes
 
   // The July Thinking checkpoint has a rotary base of 10,000,000.
   // See docs/model-validation.md for the FP64 computation and token IDs.

@@ -11,8 +11,8 @@ import scallama.server.{EmbeddingEndpoint, OpenAiServer}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 
-class EncoderParitySuite extends munit.FunSuite with EncoderChecks:
-  override val munitTimeout = 10.minutes
+class EncoderParitySuite extends CardSuite with EncoderChecks:
+  override val cardLimit = 10.minutes
 
   private val card = sys.env.get("SCALLAMA_ENCODER_CUDA").contains("1")
   private val device = if card then Device.Auto else Device.Cpu

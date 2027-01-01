@@ -17,9 +17,9 @@ object SmolVLMSuite:
   def textWeights(size: String): Path = models.resolve(s"SmolVLM-${size}-Instruct-Q8_0.gguf")
   def projectorWeights(size: String): Path = models.resolve(s"mmproj-SmolVLM-${size}-Instruct-f16.gguf")
 
-class SmolVLMSuite extends munit.FunSuite:
+class SmolVLMSuite extends CardSuite:
   import SmolVLMSuite.{projectorWeights, textWeights}
-  override val munitTimeout = Duration(5, "min")
+  override val cardLimit = Duration(5, "min")
 
   private val model = textWeights("256M")
   private val projector = projectorWeights("256M")

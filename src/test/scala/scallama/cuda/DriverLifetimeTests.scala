@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import java.lang.foreign.{Arena, FunctionDescriptor, Linker, MemorySegment, ValueLayout}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
 import java.nio.file.Files
@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 import scala.util.{Try, Using}
 
-private[cuda] abstract class DriverLifetimeTests extends munit.FunSuite:
+private[cuda] abstract class DriverLifetimeTests extends CardSuite:
   private def lifetimeProbe(test: String, recording: Boolean = true): List[String] =
     val root = Files.createTempDirectory("driver-lifetime")
     try
@@ -271,7 +271,7 @@ object DriverLifetimeProbe:
           val matrix = scallama.gguf.TensorInfo("expert", IArray(2, 1, 1), scallama.gguf.GgmlType.F32, MemorySegment.ofArray(Array(1f, 2f)))
           val _ = cache.register(matrix, matrix, matrix, used = 1)
           val gb = 1_000_000_000L
-          val host = PinnedExperts.Host(driver, PinnedExperts.Read(9 * gb, 9 * gb, 0L))
+          val host = PinnedExperts.Host(driver, PinnedExperts.Read(FileBytes(9 * gb), FileBytes(9 * gb), FileBytes(0L)))
           cache.pinning.set(Some(PinnedExperts(Nil, host)))
           require(cache.prepareServing())
           // In this child JVM give the host room for the whole file, regardless of other jobs.

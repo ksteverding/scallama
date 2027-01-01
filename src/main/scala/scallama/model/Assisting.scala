@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.Top
 import scallama.gguf.GgufFile
 import scala.annotation.tailrec
@@ -14,8 +15,8 @@ private[scallama] final class Assisting[M <: Transformer & Singleton](val model:
 
   private val graph      = GemmaAssistant[backend.type](backend, file, model.config, paired, lanes)
   private val dim        = model.config.dim
-  private val embeddings = backend.alloc(lanes * dim)
-  private val host       = new Array[Float](lanes * dim)
+  private val embeddings = backend.alloc(Sizes.elements(lanes, dim))
+  private val host       = new Array[Float](Sizes.elements(lanes, dim))
 
   /** The scaled target embeddings of `tokens`, one row for each token, on the device. */
   private def inputs(tokens: Seq[Int]): backend.Buf =

@@ -1,9 +1,10 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import java.lang.foreign.{MemorySegment, ValueLayout}
 import scala.util.Using
 
-class PageGatherSuite extends munit.FunSuite:
+class PageGatherSuite extends CardSuite:
   test("gather preserves stored row bytes across partial, reordered and shared pages") {
     assume(scallama.Fixtures.hasCuda, "needs CUDA")
     Using.resource(Driver()) { driver =>

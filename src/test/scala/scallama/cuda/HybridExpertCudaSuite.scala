@@ -3,7 +3,7 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.{Activation, ExpertCacheUse, ExpertLoad, Footprint, HostMemory, Routes}
 import scallama.cpu.ExpertSplit
 import scallama.gguf.{GgmlType, GgufFile}
@@ -13,8 +13,8 @@ import scallama.tokenizer.Tokenizer
 /** CUDA required. The full-model comparison also needs a cached Qwen3 MoE that fits on
   * the card. Both arms use the same tokens, in independent, sequential backend lifetimes.
   */
-class HybridExpertCudaSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class HybridExpertCudaSuite extends CardSuite:
+  override val cardLimit = 15.minutes
 
   test("a partial pool handles hot, cold and split rows, including aliased output and residual addition") {
     assume(Fixtures.hasCuda, "requires CUDA")
@@ -147,7 +147,7 @@ class HybridExpertCudaSuite extends munit.FunSuite:
           case other => fail(s"no partial pool but $other")
         sets.foreach(set => assertEquals(staged(set), Seq(true, true)))
         val direct = sets.map(_.direct.map(_.data.byteSize()).sum)
-        val read = PinnedExperts.Read(file.byteSize, sets.map(_.storedBytes).sum, gpu.expertCache.fold(0L)(_.cachedBytes))
+        val read = PinnedExperts.Read(FileBytes(file.byteSize), FileBytes(sets.map(_.storedBytes).sum), FileBytes(gpu.expertCache.fold(0L)(_.cachedBytes)))
         val hostRoom = HostMemory.besidesCache.zip(HostMemory.total).exists { (available, total) =>
           direct.foldLeft(Option(0L)) { (freed, bytes) =>
             freed.filter(n => PinnedExperts.spare(bytes, read.after(n), Some(available), Some(total))).map(_ + bytes)

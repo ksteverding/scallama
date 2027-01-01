@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{Fixtures, Inkling2Fixtures, MadeUpGguf}
-import scallama.backend.CpuBackend
+import scallama.backend.{CheckingCpu, CpuBackend}
 import scallama.gguf.{Dequant, GgufFile}
 import scallama.model.inkling2.Inkling2Ops
 import scala.util.Using
@@ -85,7 +85,7 @@ class LoopPassSuite extends munit.FunSuite:
   }
 
   test("a checked pass on the processor restores the convolution state at each saved prefix") {
-    Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CpuBackend()) { (file, cpu) =>
+    Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CheckingCpu()) { (file, cpu) =>
       val model  = Transformer(cpu, file, maxBatch = 16)
       val prefix = Array(10, 20, 30, 40, 50)
       val draft  = Array(60, 70, 80, 90, 100)
@@ -122,7 +122,7 @@ object LoopPassSuite:
   private def tensors(file: GgufFile) = file.tensors.values.toSeq.map(t => MadeUpGguf.Tensor(t.name, t.shape, t.tpe, raw = t.data.toArray(ValueLayout.JAVA_BYTE).toIndexedSeq))
 
   /** A copy of `file` whose settings `change` says anew. */
-  def changed(file: GgufFile)(change: PartialFunction[(String, MadeUpGguf.Meta), (String, MadeUpGguf.Meta)])(run: GgufFile => Unit): Unit =
+  def changed[A](file: GgufFile)(change: PartialFunction[(String, MadeUpGguf.Meta), (String, MadeUpGguf.Meta)])(run: GgufFile => A): A =
     MadeUpGguf.withFile(settings(file).map(setting => change.applyOrElse(setting, identity)), tensors(file))(run)
 
   /** A window of the tiny model is 8 positions and its weights by distance reach 16: 40 rows go beyond both. */

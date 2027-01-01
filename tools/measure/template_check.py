@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Compare the engine's prompts with the chat templates that come with the models.
 
-template_check.py [--cases N] [--seed S] [--show K] [--classes PATH] MODEL... [FILE.json...]
+template_check.py [--cases N] [--seed S] [--show K] [--classes PATH] [--published] [MODEL...] [FILE.json...]
 
 Makes random conversations, renders each with the model's own Jinja template as Transformers
 does, and has scallama.tokenizer.TemplateProbe render the same request as the server does.
 A conversation that comes out differently is made smaller until nothing can be left out,
-and the smallest ones are printed. A FILE.json holds the "architecture", "template", "bos" and
+and the smallest ones are printed. --published takes the templates of src/test/resources, as the
+hosted workflow does. A FILE.json holds the "architecture", "template", "bos" and
 "eos" of a model that is not here. Needs Jinja2 and the class path that `sbt cpuExpertClasspath` writes
 (or --classes), and no graphics card.
 """
-import argparse, collections, datetime, json, pathlib, random, re, subprocess, sys, threading
+import argparse, collections, datetime, json, pathlib, random, re, subprocess, sys, tempfile, threading
 
 from jinja2.exceptions import TemplateError, TemplateSyntaxError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
@@ -24,6 +25,8 @@ VALUES = ["Bern", "", " a ", "a\nb", "\na\n", 'x "y"', "it's", "'a' \"b\"", "東
 
 RESULTS = TEXTS + ['{"a": 1}', "[1, 2]", "12", "true", "null", '{"b": "x", "a": [1.0]}']
 EFFORTS = ["low", "medium", "high"]
+# DeepSeek's start token.
+START = "<｜begin▁of▁sentence｜>"
 
 
 def before_call(request, _):
@@ -55,6 +58,39 @@ def spaced(_, template):
     return "[INST] " in template
 
 
+def listed(request, _):
+    return bool(request.get("tools"))
+
+
+def low_effort(request, _):
+    return request.get("reasoning_effort") == "low"
+
+
+def described_by(request):
+    return [json.loads(t) for t in re.findall(r'"description": ("(?:[^"\\]|\\.)*")', json.dumps(request.get("tools", [])))]
+
+
+def odd_description(request, _):
+    """Whether a tool or one of its values is described by blanks or by several lines."""
+    return any(not t.strip() or "\n" in t or "\r" in t for t in described_by(request))
+
+
+def wordless(request, _):
+    return any(m["role"] == "assistant" and not (m["content"] or "").strip() and not m.get("tool_calls") for m in request["messages"])
+
+
+def beside_calls(request, _):
+    return any(m.get("tool_calls") and ((m["content"] or "").strip() or len(m["tool_calls"]) > 1) for m in request["messages"])
+
+
+def nullable(request, _):
+    return '"nullable"' in json.dumps(request.get("tools", []))
+
+
+def called_with(request, _):
+    return any(c["function"]["arguments"] for m in request["messages"] for c in m.get("tool_calls") or [])
+
+
 def questions_in_a_row(request, _):
     roles = [m["role"] for m in request["messages"] if m["role"] != "system"]
     return roles[0] == "assistant" or any(a == b == "user" for a, b in zip(roles, roles[1:]))
@@ -79,11 +115,19 @@ ON_PURPOSE = [
     ("Qwen35", "a blank system message has its turn, as with the publisher; some repackaged files leave it out", blank_system, None),
     ("Mistral", "no default system message", no_system, None),
     ("Mistral", "questions in a row become one, as Mistral's own library has them", questions_in_a_row, None),
-    ("Mistral", "the space after a mark is the tokenizer's", spaced, (r"(\[INST\]) | (\[/INST\])", r"\1\2")),
+    ("Mistral", "the space after a mark is the tokenizer's", spaced, (r"(\[INST\]) | (\[/INST\])|(\[AVAILABLE_TOOLS\]) |(\[TOOL_RESULTS\]) |(\[TOOL_CALLS\]) ", r"\1\2\3\4\5")),
+    ("Mistral", "an answer ends without blanks, as Mistral's own library writes it", None, (r" +</s>", "</s>")),
+    ("Granite4", "the engine has no lower effort for this format", low_effort, None),
+    ("Harmony", "every line of a description is a comment, and one without a word is left out", odd_description, None),
+    ("Harmony", "a past answer without a word is left out", wordless, None),
+    ("Granite3", "the default system message has the blanks of an earlier template (GraniteChatSuite)", no_system, None),
+    ("Harmony", "every call of a turn is kept, and a text beside it is an answer", beside_calls, None),
+    ("Harmony", "a value that may be null says so", nullable, None),
+    ("Harmony", "the arguments of a past call have no blanks between them", called_with, None),
     ("ReasonedChatMl.*lfm3-audio", "a closed thought keeps the model from reasoning unasked", unthinking, (r"(assistant\n)$", r"\1<think></think>")),
     ("Turns.*(phi3:medium|Phi-3-medium)", "a system message opens the first question; the template drops it", lambda r, _: not no_system(r, _), None),
-    ("Turns.*(phi3|Phi-3|phi4-mini)", "these marks take away the blanks that follow them", None, (r"(<\|(?:system|user|assistant|end)\|>)\s+", r"\1")),
-    ("Turns.*phi4(?!-mini)", "these marks take away the blanks around them", None, (r"\s*(<\|im_(?:start|sep|end)\|>)\s*", r"\1")),
+    ("Turns.*(phi3|Phi-3|phi-?4-mini)", "these marks take away the blanks that follow them", None, (r"(<\|(?:system|user|assistant|end)\|>)\s+", r"\1")),
+    ("Turns.*phi-?4(?!-mini)", "these marks take away the blanks around them", None, (r"\s*(<\|im_(?:start|sep|end)\|>)\s*", r"\1")),
     ("Turns", "every answer has its mark, and only answers have one", questions_in_a_row, None),
 ]
 
@@ -327,7 +371,8 @@ class Checker:
             m = dict(m)
             if "reasoning_content" in m:
                 m["thinking"] = m["reasoning"] = m["reasoning_content"]
-            if in_parts and m["content"] is not None:
+            # What a tool gave stays a text, as clients send it.
+            if in_parts and m["content"] is not None and m["role"] != "tool":
                 m["content"] = [{"type": "text", "text": m["content"]}]
             messages.append(m)
         switches = {k: request["enable_thinking"] for k in ("enable_thinking", "thinking") if "enable_thinking" in request}
@@ -418,11 +463,26 @@ def main():
     options.add_argument("--show", type=int, default=8, help="how many smallest cases to print for each model")
     options.add_argument("--shrink", type=int, default=40, help="how many differing conversations to make smaller for each model")
     options.add_argument("--classes", help="class path of the compiled test tree, instead of target/cpu-expert-classpath")
-    options.add_argument("model", nargs="+")
+    options.add_argument("--published", action="store_true", help="also the templates that the repository holds")
+    options.add_argument("model", nargs="*")
     a = options.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        return compare(a, a.model + (published(pathlib.Path(folder)) if a.published else []))
+
+
+def published(folder):
+    """The templates of src/test/resources, each in a file of its own."""
+    resources = ROOT / "src/test/resources"
+    for name, f in json.loads((resources / "published-templates.json").read_text())["files"].items():
+        start = START if "<｜User｜>" in f["template"] else ""
+        (folder / f"{name}.json").write_text(json.dumps({**{k: f[k] for k in ("architecture", "template")}, "bos": start, "eos": ""}))
+    return [str(p) for p in sorted([*folder.glob("*.json"), *(resources / "templates").glob("*.json")])]
+
+
+def compare(a, models):
     classes = a.classes or (ROOT / "target/cpu-expert-classpath").read_text()
     command = ["java", "-Xmx2g", "--add-modules=jdk.incubator.vector", "--enable-native-access=ALL-UNNAMED", "-cp", classes, "scallama.tokenizer.TemplateProbe"]
-    check = Checker(command, a.model)
+    check = Checker(command, models)
     differing = 0
     for number, f in enumerate(check.formats):
         if not f["jinja"]:

@@ -1,7 +1,8 @@
 package scallama.backend
 
-/** The processor with what a check of proposals needs. As on a card, a pass leaves the states of linear
-  * attention, Mamba and Qwen4's history after the rows it is asked for.
+/** The processor with what a check of proposals needs. As on a card, a pass leaves the states of Mamba, LFM's
+  * convolutions and Qwen4's history after the rows it is asked for. Those of linear attention and of
+  * Inkling's convolutions the processor leaves itself.
   *
   * @param pause how long each pass of a layer of Mamba waits. A pass of the target is then long beside one
   *              of the prediction layer, as in a real model.
@@ -9,13 +10,21 @@ package scallama.backend
 private[scallama] open class CheckingCpu(pause: Int = 0) extends CpuBackend:
   private val wanted = java.util.IdentityHashMap[Memory, Vector[KeptAfter[Memory]]]()
 
+  // No cache can be made larger while it is set, as on a card without memory.
+  private var full = false
+  def refusing[A](body: => A): A =
+    full = true
+    try body
+    finally full = false
+  override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] = if full then GrownKv(cache, None) else super.grownKv(cache, wanted, rows)
+
   override def deviceMemory: Option[MemoryUse] = Some(MemoryUse(1L << 30, 1L << 30))
   override private[scallama] def keepsAfter: Boolean = true
 
   /** The same arrays in an object of its own, which stands for this one pass. */
   override private[scallama] def keepingAfter(live: Memory, after: Vector[KeptAfter[Memory]]): Memory =
     wanted.clear()
-    val checked = live.copy()
+    val checked = live.copy(after = after)
     for mark <- after do live.history.copyToArray(mark.state.history): Unit
     wanted.put(checked, after): Unit
     checked
@@ -37,9 +46,8 @@ private[scallama] open class CheckingCpu(pause: Int = 0) extends CpuBackend:
     if pause > 0 then Thread.sleep(pause)
     inParts(runs, slot)(run => super.mamba(projected, Seq(run), slot, weights, shape, eps, out))
 
-  override def deltaNet(mixed: Buf, gate: Buf, beta: Buf, alpha: Buf, runs: Seq[Continued], slot: Int, weights: DeltaWeights,
-      shape: DeltaShape, eps: Float, out: Buf): Unit =
-    inParts(runs, slot)(run => super.deltaNet(mixed, gate, beta, alpha, Seq(run), slot, weights, shape, eps, out))
+  override def shortConv(bcx: Buf, runs: Seq[Continued], slot: Int, taps: Weight, dim: Int, kernel: Int, out: Buf): Unit =
+    inParts(runs, slot)(run => super.shortConv(bcx, Seq(run), slot, taps, dim, kernel, out))
 
   /** Each mark starts with the old history. Let the ordinary operations update its n-gram rows
     * and open blocks through the prefix it keeps, then run the whole pass with the live history.

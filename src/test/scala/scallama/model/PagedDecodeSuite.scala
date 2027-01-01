@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{CpuBackend, EarlyLaunches, KvCacheType}
 import scallama.cuda.CudaBackend
 import scala.util.Using
@@ -11,7 +11,7 @@ import scala.util.Using
   * takes. And passes that the device is given ahead change nothing in them. The same for
   * keys and values kept in 8 bits, against the 8-bit cache in one piece.
   */
-class PagedDecodeSuite extends munit.FunSuite:
+class PagedDecodeSuite extends CardSuite:
   test("the layers share one attention batch for each pass's active slots") {
     val planned = scala.collection.mutable.ListBuffer.empty[Int]
     val cpu = new CpuBackend():

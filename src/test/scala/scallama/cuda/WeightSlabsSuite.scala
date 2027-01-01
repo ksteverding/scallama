@@ -1,12 +1,13 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import scala.util.Using
 
 /** Where weights are placed: every placement is aligned, two small weights share one slab, a
   * weight over `Small` takes a block of its own, and the second slab opens when the first has
   * no room.
   */
-class WeightSlabsSuite extends munit.FunSuite:
+class WeightSlabsSuite extends CardSuite:
   private val mb = 1L << 20
 
   private def aligned(bytes: Long): Long =

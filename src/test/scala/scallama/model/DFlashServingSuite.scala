@@ -14,9 +14,9 @@ import scala.concurrent.duration.DurationInt
 import scala.util.Using
 
 /** Muse Glimmer's DFlash2 behind the scheduler, which shows it the passes that requests share. */
-class DFlashServingSuite extends munit.FunSuite, DFlashChecks:
+class DFlashServingSuite extends CardSuite, DFlashChecks:
   // The first use of a card compiles its kernels.
-  override val munitTimeout = 2.minutes
+  override val cardLimit = 2.minutes
 
   private val pair    = TinyDFlash()
   private val longest = pair.blockSize - 1

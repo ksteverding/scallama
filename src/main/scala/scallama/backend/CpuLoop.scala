@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import scallama.model.inkling2.Inkling2Mix.StateEps
 
@@ -24,7 +25,8 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
       val units  = states.map(s => unit(s.rows, s.at, dim))
       for (out, j) <- outs.zipWithIndex do
         val scores = states.indices.map(s => sumOf(dim)(i => states(s).rows(states(s).at + i) * units(s) * query(j * dim + i)) / Math.sqrt(dim))
-        val shares = scores.map(score => Math.exp(score - scores.max))
+        val peak   = scores.max
+        val shares = scores.map(score => Math.exp(score - peak))
         val all    = shares.sum
         loop(dim)(i => out(t * dim + i) = (sumOf(states.length)(s => shares(s) * units(s) * states(s).rows(states(s).at + i)) / all).toFloat)
     }
@@ -33,7 +35,7 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
     loop(n)(t => System.arraycopy(from.rows, t * from.stride + from.at, to.rows, t * to.stride + to.at, dim))
 
   def control(cur: Buf, message: Buf, n: Int, dim: Int, gate: LoopGate[Matrix], out: Buf): Unit =
-    val both = new Array[Float](n * 2 * dim)
+    val both = new Array[Float](Sizes.elements(n, 2, dim))
     loop(n) { t =>
       val (ofCur, ofMessage) = (unit(cur, t * dim, dim), unit(message, t * dim, dim))
       loop(dim) { i =>
@@ -41,8 +43,8 @@ private[backend] final class CpuLoop(product: (CpuBackend.Matrix, Array[Float], 
         both(t * 2 * dim + dim + i) = (message(t * dim + i) * ofMessage).toFloat
       }
     }
-    val low            = new Array[Float](n * gate.down.rows)
-    val (gain, forget) = (new Array[Float](n * dim), new Array[Float](n * dim))
+    val low            = new Array[Float](Sizes.elements(n, gate.down.rows))
+    val (gain, forget) = (new Array[Float](Sizes.elements(n, dim)), new Array[Float](Sizes.elements(n, dim)))
     product(gate.down, both, n, low)
     product(gate.gain, low, n, gain)
     product(gate.forget, low, n, forget)

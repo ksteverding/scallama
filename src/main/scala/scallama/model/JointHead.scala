@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{dot, loop, softmax, sumOf, addScaled}
 import scallama.backend.{Activation, Backend}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
@@ -72,7 +73,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
       // As many rows at a time as the backend takes in a batch.
       val made = (0 until n by maxBatch).toArray.flatMap { first =>
         val count = Math.min(maxBatch, n - first)
-        val part  = new Array[Float](count * out)
+        val part  = new Array[Float](Sizes.elements(count, out))
         backend.write(in, if first == 0 && count == n then rows else rows.slice(first * cols, (first + count) * cols), count * cols)
         backend.matmul(in, count)(weights(this) -> result)
         backend.read(result, 0, part)
@@ -90,7 +91,7 @@ private[model] final class JointHead[B <: Backend & Singleton](val backend: B, g
     def apply(queries: Array[Float], seen: Array[Float]): Array[Float] =
       val (qs, ks, vs)  = (q(queries), k(seen), v(seen))
       val (nq, nk, per) = (queries.length / width, seen.length / width, width / heads)
-      val taken         = new Array[Float](nq * width)
+      val taken         = new Array[Float](Sizes.elements(nq, width))
       // A head of a query writes its own part of `taken` and nothing else: all cores take part.
       IntStream.range(0, nq * heads).parallel().forEach(unit => head(qs, ks, vs, taken, unit / heads, unit % heads, nk, per))
       o(taken)

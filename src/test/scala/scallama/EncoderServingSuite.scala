@@ -11,8 +11,8 @@ import scallama.server.{EmbeddingEndpoint, OpenAiServer, RequestParser}
 /** The dual-model routes can be checked without binding a listener. The host run
   * also uses the socket, /v1/models and both workers under overlapping requests.
   */
-class EncoderServingSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class EncoderServingSuite extends CardSuite:
+  override val cardLimit = 10.minutes
 
   test("a decoder and an encoder serve their own requests in one process") {
     val decoder = "qwen3:0.6b"

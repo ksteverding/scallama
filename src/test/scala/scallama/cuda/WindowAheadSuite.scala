@@ -1,10 +1,10 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{KvCacheType, KvLayout, RopePairing, Span}
 import scala.util.Using
 
-class WindowAheadSuite extends munit.FunSuite:
+class WindowAheadSuite extends CardSuite:
   private val steps = 171
   private val dim = 64
   private val heads = 2

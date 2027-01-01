@@ -18,7 +18,7 @@ import scallama.vision.{ImageInput, MuseVisionFixture}
 
 /** Pictures through a whole Muse Glimmer 1.5 that is made up here: its text model, its encoder and its prompt. */
 class MusePictureSuite extends MadeUpStore:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val marks = Seq("<|end_of_text|>", "<|start|>", "<|message|>", "<|eom|>", "<|eot|>", "<|image_start|>", "<|image_end|>")
   // The vocabulary writes a space and a line's end as these two letters.

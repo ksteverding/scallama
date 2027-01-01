@@ -1,9 +1,9 @@
 package scallama.cuda
 
-import scallama.{Fixtures, Top}
+import scallama.{CardSuite, Fixtures, Top}
 import scala.util.Using
 
-class TopBufferSuite extends munit.FunSuite:
+class TopBufferSuite extends CardSuite:
   test("the threshold kernel initializes every downloaded word, even in an all-NaN row") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.Manager { use =>

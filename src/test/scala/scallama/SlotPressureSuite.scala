@@ -13,9 +13,9 @@ import scala.util.Using
 /** Slots are made as requests come, until memory ends; the scratch of a long prompt is made
   * later. A pass that then finds no memory takes that of a slot nobody is using.
   */
-class SlotPressureSuite extends munit.FunSuite:
+class SlotPressureSuite extends CardSuite:
   // The default 30 s are too short on slow cards: 34 to 48 s on a GTX 1650 and a Tesla P100 (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   test("an allocation that finds no memory is given an unused slot's, and the next request is answered as before") {
     assume(Fixtures.quantized.isDefined && Fixtures.hasCuda)
     val budget = DeviceBudget()

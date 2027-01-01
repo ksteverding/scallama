@@ -32,7 +32,7 @@ class MuseGlimmerAgentSuite extends munit.FunSuite:
   private def id(tag: String): Int = tokenizer.specialToken(tag).get
 
   private def prompt(request: CompletionRequest): String =
-    tokenizer.decode(encoder.encode(request.prompt, json = request.jsonAnswer).ok.inputs.map(_.fold(identity)((_, _) => fail("unexpected media"))))
+    tokenizer.decode(encoder.encode(request).ok.inputs.map(_.fold(identity)((_, _) => fail("unexpected media"))))
 
   private def messages(fields: (String, ujson.Value)*): CompletionRequest =
     val tools = ujson.Arr.from(names.map(n => ujson.Obj("name" -> n, "input_schema" -> schema)))

@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Device, Fixtures, Inkling2Fixtures}
+import scallama.{CardSuite, Device, Fixtures, Inkling2Fixtures, SoftCard}
 import scallama.gguf.GgufFile
 import scallama.model.{LoopPassChecks, LoopPassSuite}
 import scallama.model.inkling2.Inkling2Config
@@ -19,9 +19,9 @@ import scala.util.Using
   * (`Inkling2Fixtures.decided`), row by row, and what it chooses by is checked apart
   * (`LoopCudaSuite`).
   */
-class LoopPassCudaSuite extends munit.FunSuite:
+class LoopPassCudaSuite extends CardSuite:
   // The first run on a card compiles its kernels.
-  override val munitTimeout = 10.minutes
+  override val cardLimit = 10.minutes
 
   /** @param decided whether the copy of the model is read whose bias decides, and the reference held to it
     * @param experts what the card has room for of the experts, by name and in bytes, where that is not all of them
@@ -52,7 +52,8 @@ class LoopPassCudaSuite extends munit.FunSuite:
   // to the mark before, which has kept its rows. A check of several rows is as many plain steps, to the last bit.
   for exact <- Seq(true, false) do
     checked("a check of proposals behind the rings leaves a sequence at a place it kept, and as plain steps do", exact, decided = !exact, Double.MinPositiveValue) { c =>
-      c.drafted(c.tokens(60, 40), at = 41, back = 19, maxBatch = 8)(for known <- Seq(0, 1, 3); proposed <- Seq(1, 4, 7 - known).distinct; kept <- Seq(0, proposed / 2, proposed).distinct yield (known, proposed, kept))
+      val checks = for known <- Seq(0, 1, 3); proposed <- Seq(1, 4, 7 - known).distinct; kept <- Seq(0, proposed / 2, proposed).distinct yield (known, proposed, kept)
+      c.drafted(c.tokens(60, 40), at = 41, back = 19, maxBatch = 8)(SoftCard.spread(3, checks))
     }
 
   /** The bytes of all the experts of the file. */
@@ -65,9 +66,10 @@ class LoopPassCudaSuite extends munit.FunSuite:
 
   // Experts that are not on the card, as a long conversation leaves them that took their memory: they are
   // chosen by the same bias and gated alike wherever they are computed.
-  for (name, printed, check) <- LoopPassSuite.checks if !printed; pool <- Seq[(String, GgufFile => Long)]("the experts of one token" -> ofOneToken, "half of the experts" -> (experts(_) / 2)) do
-    checked(name, exact = true, decided = false, 1e-3, Some(pool))(check)
-    checked(name, exact = false, decided = true, 1e-2, Some(pool))(check)
+  private val pools = Seq[(String, GgufFile => Long)]("the experts of one token" -> ofOneToken, "half of the experts" -> (experts(_) / 2))
+  private val lent  = for (name, printed, check) <- LoopPassSuite.checks if !printed; pool <- pools; exact <- Seq(true, false) yield (name, check, pool, exact)
+  for (name, check, pool, exact) <- SoftCard.spread(3, lent) do
+    checked(name, exact, decided = !exact, if exact then 1e-3 else 1e-2, Some(pool))(check)
 
   test("the engine loads a looped model on the card and goes on from a text like the reference") {
     assume(Fixtures.hasCuda, "needs CUDA")

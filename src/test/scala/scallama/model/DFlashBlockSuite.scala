@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Fixtures, Top}
+import scallama.{CardSuite, Fixtures, Top}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 import scala.collection.mutable.ArrayBuffer
@@ -9,7 +9,7 @@ import scala.util.Using
 /** Muse Glimmer's DFlash2 on a small made-up pair, against `DFlashReference`, which computes the
   * same block in Double from the whole context.
   */
-class DFlashBlockSuite extends munit.FunSuite, DFlashChecks:
+class DFlashBlockSuite extends CardSuite, DFlashChecks:
   private val pair = TinyDFlash()
   // In the formats of the published files a matrix needs rows of 256 values.
   private val published = TinyDFlash(dim = 256, headDim = 128, ffn = 256, published = true)

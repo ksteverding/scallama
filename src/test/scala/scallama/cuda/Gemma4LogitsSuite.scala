@@ -1,11 +1,11 @@
 package scallama.cuda
 
 import scala.concurrent.duration.*
-import scallama.{Fixtures, PredictionDifference, Prompt}
+import scallama.{CardSuite, Fixtures, PredictionDifference, Prompt}
 import scallama.model.ModelStore
 
-class Gemma4LogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class Gemma4LogitsSuite extends CardSuite:
+  override val cardLimit = 15.minutes
 
   // Each prompt is one user turn in the chat template: as raw text this model swings between
   // routes on every card (docs/model-validation.md).

@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.model.Pooling
 
 /** Offsets in the packed pass's workspace, each on a 256-byte boundary. */
@@ -89,7 +90,7 @@ private[scallama] object EncoderOps:
     def pool(x: b.Buf, spans: EncoderSpans[b.Buf], dim: Int, kind: Pooling, out: b.Buf, scratch: b.Buf): Array[Float] =
       spans.texts.iterator.flatMap { span =>
         val rows = if kind == Pooling.First then 1 else span.n
-        val states = new Array[Float](rows * dim)
+        val states = new Array[Float](Sizes.elements(rows, dim))
         b.read(x, span.row0 * dim, states)
         kind(states, dim)
       }.toArray

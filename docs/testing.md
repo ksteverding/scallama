@@ -32,7 +32,8 @@ that reproduces it. The rules suites check the project rules in [rules.md](rules
   publisher tokenizer. The method and bounds are in [model-validation.md](model-validation.md#how-outputs-are-checked).
 - **Chat formats** are compared with the templates in the model files. `PublishedTemplatesSuite` holds
   prompts that publishers' own templates wrote (`tools/measure/template_reference.py` records them).
-  `tools/measure/template_check.py` does the same for any model file with random conversations
+  `tools/measure/template_check.py` does the same with random conversations, in the hosted workflow for
+  the templates in `src/test/resources/templates` and by hand for any model file
   ([below](#comparing-a-chat-format-with-the-models-template)).
 - **CUDA source checks** in `scallama.cuda.KernelNumbersSuite` run without a card. They compare
   launch dimensions, expert table fields, buffer sizes and entry points in the kernel sources with the values Scala
@@ -214,9 +215,11 @@ the smallest conversations for which the texts or the token IDs differ. It needs
 ```bash
 sbt cpuExpertClasspath
 python3 tools/measure/template_check.py qwen3.5:0.8b granite4.2:3b
+python3 tools/measure/template_check.py --published
 ```
 
-It takes names from the model store, or JSON files with the `architecture`, `template`, `bos` and
+With `--published` it takes the templates in `src/test/resources`, as the hosted workflow does. Add the
+template of a new format there if its licence allows that. Otherwise it takes names from the model store, or JSON files with the `architecture`, `template`, `bos` and
 `eos` of a model you do not have. Some differences are meant to be there. The tool holds a list of them with
 the reasons, and does not print them.
 

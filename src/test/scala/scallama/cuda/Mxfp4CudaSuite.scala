@@ -3,15 +3,15 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import scallama.model.ModelStore
 
 /** Direct entry points, including alternatives the device's ordinary trials may lose. A
   * binary input scale makes the FP32 and integer paths refer to the same decoded dot.
   */
-class Mxfp4CudaSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class Mxfp4CudaSuite extends CardSuite:
+  override val cardLimit = 10.minutes
   private val mx = GgmlType.MXFP4
   private val batch = 137
   for exact <- Seq(true, false) do

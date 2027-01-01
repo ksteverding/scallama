@@ -3,13 +3,13 @@ package scallama.cuda
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.concurrent.duration.*
 import scala.util.{Random, Using}
-import scallama.{Fixtures, loop}
+import scallama.{CardSuite, Fixtures, loop}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 
 /** Rows of a table in host memory as the card decodes them, against the host's decoder. */
-class TableRowsSuite extends munit.FunSuite:
+class TableRowsSuite extends CardSuite:
   // The first run on a card compiles its kernels.
-  override val munitTimeout = 2.minutes
+  override val cardLimit = 2.minutes
   private val tableRows = 300
 
   /** A table of random bytes: every scale, code and offset a format can hold, NaN and infinite scales among them. */

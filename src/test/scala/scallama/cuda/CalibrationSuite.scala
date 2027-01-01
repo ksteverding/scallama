@@ -1,12 +1,15 @@
 package scallama.cuda
 
+import scallama.CardSuite
 import scallama.Fixtures.upload
 import scallama.backend.{Heads, TrialConditions}
 import scallama.cuda.AttentionPlan.Way
 import scallama.cuda.Calibration.{Measured, Plan, Route}
 
 /** Product and attention calibration, including the order in which attention routes are timed. */
-class CalibrationSuite extends munit.FunSuite with DeviceBlocksFixture:
+class CalibrationSuite extends CardSuite with DeviceBlocksFixture:
+  override def byTheClock = true
+
   test("G14-015 a saved rung with neither timings nor a winner is rejected") {
     assertEquals(Measured.read("0;12:-;"), None)
   }

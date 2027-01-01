@@ -1,7 +1,7 @@
 package scallama.cuda
 
 import java.nio.file.{Files, Path}
-import scallama.{Fixtures, withValue}
+import scallama.{CardSuite, Fixtures, withValue}
 import scallama.backend.{Footprint, KvLayout, KvPages}
 import scallama.model.Transformer
 import scala.util.Using
@@ -9,7 +9,7 @@ import scala.util.Using
 /** `DeviceMemory.settle`: what work outside a pass grew, as the trials of a card's first start
   * do, goes back to the driver before a sizing at load reads the free memory.
   */
-class SettleSuite extends munit.FunSuite:
+class SettleSuite extends CardSuite:
   private val directory = FunFixture[Path](_ => Files.createTempDirectory("scallama-settle"),
     dir => Using.resource(Files.walk(dir))(_.sorted(java.util.Comparator.reverseOrder()).forEach(Files.delete(_))))
 

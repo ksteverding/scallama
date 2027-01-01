@@ -1,12 +1,12 @@
 package scallama.model
 
 import scala.util.Using
-import scallama.{Fixtures, MadeUpGguf}
+import scallama.{CardSuite, Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.Meta
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.CudaBackend
 
-class GraniteSuite extends munit.FunSuite:
+class GraniteSuite extends CardSuite:
   // One token. Attention copies the first coordinate to the second,
   // then the gated product uses both to write the third. The other
   // seven embeddings include the remaining coordinate vectors.

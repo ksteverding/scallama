@@ -48,7 +48,7 @@ class ArgsSuite extends munit.FunSuite:
 
   test("a number given without its value is said as a number"):
     val opts = Args.parse(List("--context"))
-    assertEquals(intercept[UsageError](opts.int(CliOption.Context, 1)).message, "--context needs a number")
+    assertEquals(intercept[UsageError](opts.int(CliOption.Context, 1, least = 0)).message, "--context needs a number")
 
   test("an empty text is the same as none"):
     assertEquals(Args.parse(List("--system", "", "--prompt", "p")).text(CliOption.System), None)

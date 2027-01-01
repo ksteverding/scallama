@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{Activation, ExpertRouting, Routes}
 import CudaBackend.{DevWeight, code}
 import Kernels.{blocks, MaxGridY, MaxRowsPerPass, RowsPerBlock, Warp}
@@ -201,7 +202,7 @@ private final class ExpertFfn(driver: Driver, memory: DeviceMemory, kernels: Ker
     cpu match
       case None => card()
       case Some(split) =>
-        val input = new Array[Float](n * set.dim)
+        val input = new Array[Float](Sizes.elements(n, set.dim))
         driver.download(x, input)
         // This is taken before the card writes to `out`; until then the layer can begin again.
         val mix = if split.resident.isEmpty && !pass.adding then DevPtr.Null else cpuMix(input.length * 4L)

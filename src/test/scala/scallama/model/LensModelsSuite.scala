@@ -4,14 +4,14 @@ import java.nio.file.{Files, StandardCopyOption}
 import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, Inkling2Fixtures, Lfm2MoeFixture, MadeUpGguf, Qwen35MoeFixture}
+import scallama.{CardSuite, ExpertFixture, Fixtures, Inkling2Fixtures, Lfm2MoeFixture, MadeUpGguf, Qwen35MoeFixture}
 import scallama.backend.{Backend, CpuBackend, DeltaShape, KvCacheType, KvLayout, Span, StreamMixer, StreamSize}
 import scallama.cuda.{CudaBackend, FlintFixture}
 import scallama.gguf.{GgmlType, GgufFile}
 
 /** Compare full logits before sorting or rounding, on the same backend in fresh sessions. */
-class LensModelsSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class LensModelsSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   private val ids = Array(1, 3, 0, 5, 2, 7, 4, 6)
   private val prompt = Input.tokens(ids)
@@ -33,29 +33,35 @@ class LensModelsSuite extends munit.FunSuite:
       "jlens.embedding_length" -> MadeUpGguf.Meta.Num(config.dim))
     if tensors.nonEmpty then MadeUpGguf.withFile(metadata, tensors)(file => Using.resource(JacobianLens.open(file.path).fold(why => fail(why), identity))(use))
 
+  /** A session whose cache starts smaller than the prompt: each way to run a pass has to make room for its rows. */
+  private def fresh(model: Transformer): model.Session = model.newSession(context, paged = false, first = 2, cuts = false, pages = false)
+
   private def compare(backend: Backend, file: GgufFile, batch: Int, checkBatch: Boolean, jacobian: Boolean): Unit =
     val model = Transformer(backend, file, maxBatch = batch, longPasses = Some(true), positions = context)
     backend.prefetch(0L)
-    val (own, rows) = Using.resource(model.newSession(context)) { session =>
+    val (own, rows) = Using.resource(fresh(model)) { session =>
       val output = session.eval(prompt).clone()
       // Read the same completed pass one row at a time. A wider output product can round differently.
       (output, ids.indices.map(i => bits(model.logitsOf(session, i))))
     }
     assert(own.forall(_.isFinite) && own.min < own.max)
     val taps = Lens.taps(model.config, LensAsk(positions = LensPositions.All), ids.length).fold(why => fail(why), identity)
-    val (out, cells) = Using.resource(model.newSession(context))(session => model.lensPass(session, prompt, taps)((_, _, logits) => bits(logits)))
+    val (out, cells) = Using.resource(fresh(model))(session => model.lensPass(session, prompt, taps)((_, _, logits) => bits(logits)))
     assertEquals(bits(out), bits(own))
     assertEquals(cells.size, model.config.layers * ids.length)
     assertEquals(cells.last, bits(own))
     assertEquals(cells.takeRight(ids.length), rows)
+    // The states of a whole text are read by a pass of their own, and a marked prompt by another.
+    assert(Using.resource(fresh(model))(_.states(prompt)).forall(_.isFinite))
+    Using.resource(fresh(model))(session => assert(session.evalMarking(prompt.take(5), prompt.drop(5)).forall(_.isFinite)))
     if checkBatch then
-      val expected = Using.resource(model.newSession(context))(_.evalEach(ids).map(bits))
+      val expected = Using.resource(fresh(model))(_.evalEach(ids).map(bits))
       assertEquals(cells.takeRight(ids.length), expected)
       inParts(model)
     assertEquals(Lens.refusal(model.config), None)
     assertEquals(JacobianLens.refusal(model.config).isEmpty, jacobian)
     if jacobian then withIdentity(model.config) { lens =>
-      val (_, carried) = Using.resource(model.newSession(context))(session => model.lensPass(session, prompt, taps, Some(lens))((_, _, logits) => bits(logits)))
+      val (_, carried) = Using.resource(fresh(model))(session => model.lensPass(session, prompt, taps, Some(lens))((_, _, logits) => bits(logits)))
       assertEquals(carried, cells)
     }
 
@@ -65,7 +71,7 @@ class LensModelsSuite extends munit.FunSuite:
   private def inParts(model: Transformer): Unit =
     def read(positions: LensPositions, rows: Int, cached: Boolean = false): LensReading =
       val taps = Lens.taps(model.config, LensAsk(positions = positions), ids.length).fold(why => fail(why), identity)
-      Using.resource(model.newSession(context)) { session =>
+      Using.resource(fresh(model)) { session =>
         if cached then session.eval(prompt): Unit
         Lens.read(model)(session, LensPlan(prompt, taps, 3), held = 4L * rows * model.config.layers * model.config.dim)
       }
@@ -149,12 +155,12 @@ class LensModelsSuite extends munit.FunSuite:
         for batch <- Seq(n, 3) do
           val model = Transformer(cpu, file, maxBatch = batch, longPasses = Some(true), positions = context)
           val allTaps = Lens.taps(config, LensAsk(positions = LensPositions.All), n).fold(fail(_), identity)
-          val (_, allCells) = Using.resource(model.newSession(context))(s => model.lensPass(s, prompt, allTaps)((_, _, logits) => bits(logits)))
+          val (_, allCells) = Using.resource(fresh(model))(s => model.lensPass(s, prompt, allTaps)((_, _, logits) => bits(logits)))
           for (tap, actual) <- allTaps.lazyZip(allCells) do
             assertEquals(actual, expected(tap.layer)(tap.row), clues(batch, tap))
 
           val fewTaps = IndexedSeq(LensTap(1, 5), LensTap(1, 2), LensTap(1, 5), LensTap(2, 0))
-          val (_, fewCells) = Using.resource(model.newSession(context))(s => model.lensPass(s, prompt, fewTaps)((_, _, logits) => bits(logits)))
+          val (_, fewCells) = Using.resource(fresh(model))(s => model.lensPass(s, prompt, fewTaps)((_, _, logits) => bits(logits)))
           for (tap, actual) <- fewTaps.lazyZip(fewCells) do
             assertEquals(actual, expected(tap.layer)(tap.row), clues(batch, tap))
       }
@@ -262,7 +268,7 @@ class LensModelsSuite extends munit.FunSuite:
             val model = Transformer(cpu, file, maxBatch = context)
             val taps = IndexedSeq(LensTap(0, 0))
             val one = Input.tokens(Array(1))
-            Using.resource(model.newSession(context)) { session =>
+            Using.resource(fresh(model)) { session =>
               val readErr = intercept[IllegalArgumentException](Lens.read(model)(session, LensPlan(one, taps, 1)))
               assert(readErr.getMessage.contains(word), clues(key, readErr.getMessage))
               val passErr = intercept[IllegalArgumentException](model.lensPass(session, one, taps)((_, _, logits) => logits))
@@ -320,13 +326,13 @@ class LensModelsSuite extends munit.FunSuite:
       val vocab = ModelConfig.fromGguf(file).vocabSize
       Using.resource(Counting(vocab)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = context)
-        def ordinary(): Counts = Using.resource(model.newSession(context)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
+        def ordinary(): Counts = Using.resource(fresh(model)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
         val before = ordinary()
         assertEquals(before.outputRows, List(1))
         assertEquals(before.reads, List(vocab))
         assertEquals(before.allocs, 0)
         val taps = ids.indices.map(LensTap(model.config.layers - 1, _))
-        val during = Using.resource(model.newSession(context)) { s => cpu.reset(); model.lensPass(s, prompt, taps)((_, _, logits) => bits(logits)); cpu.snapshot() }
+        val during = Using.resource(fresh(model)) { s => cpu.reset(); model.lensPass(s, prompt, taps)((_, _, logits) => bits(logits)); cpu.snapshot() }
         assertEquals(during.reads.count(_ == model.config.dim), ids.length)
         assertEquals(during.outputRows, List.fill(1 + ids.length)(1))
         assertEquals(ordinary(), before)
@@ -339,19 +345,19 @@ class LensModelsSuite extends munit.FunSuite:
       Using.resource(Counting(vocab)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = context)
         val ownMixers = 2 * model.config.layers + 1
-        def ordinary(): Counts = Using.resource(model.newSession(context)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
+        def ordinary(): Counts = Using.resource(fresh(model)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
         val before = ordinary()
         assertEquals(before.mixes.size, ownMixers)
         assertEquals(before.reads, List(vocab))
         assertEquals(before.allocs, 0)
 
         val lastOnly = IndexedSeq(LensTap(model.config.layers - 1, ids.length - 1))
-        val atLast = Using.resource(model.newSession(context)) { s => cpu.reset(); model.lensPass(s, prompt, lastOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
+        val atLast = Using.resource(fresh(model)) { s => cpu.reset(); model.lensPass(s, prompt, lastOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
         assertEquals(atLast.mixes.size, ownMixers)
         assertEquals(atLast.reads.count(_ == model.config.dim), 1)
 
         val midOnly = IndexedSeq(LensTap(1, 2), LensTap(2, 2))
-        val atMid = Using.resource(model.newSession(context)) { s => cpu.reset(); model.lensPass(s, prompt, midOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
+        val atMid = Using.resource(fresh(model)) { s => cpu.reset(); model.lensPass(s, prompt, midOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
         assertEquals(atMid.mixes.size, ownMixers + 2)
         assertEquals(atMid.mixes.count(_ == 1), 2)
         assertEquals(atMid.mixes.count(_ == ids.length), ownMixers)
@@ -365,13 +371,13 @@ class LensModelsSuite extends munit.FunSuite:
       val vocab = ModelConfig.fromGguf(file).vocabSize
       Using.resource(Counting(vocab)) { cpu =>
         val model = Transformer(cpu, file, maxBatch = context)
-        def ordinary(): Counts = Using.resource(model.newSession(context)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
+        def ordinary(): Counts = Using.resource(fresh(model)) { s => cpu.reset(); s.eval(prompt); cpu.snapshot() }
         val before = ordinary()
         assertEquals(before.reads, List(vocab))
         assertEquals(before.allocs, 0)
 
         val midOnly = IndexedSeq(LensTap(1, 2), LensTap(2, 2))
-        val atMid = Using.resource(model.newSession(context)) { s => cpu.reset(); model.lensPass(s, prompt, midOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
+        val atMid = Using.resource(fresh(model)) { s => cpu.reset(); model.lensPass(s, prompt, midOnly)((_, _, logits) => bits(logits)); cpu.snapshot() }
         assertEquals(atMid.reads.count(_ == model.config.dim), 2)
         assertEquals(ordinary(), before)
       }
@@ -416,7 +422,7 @@ class LensModelsSuite extends munit.FunSuite:
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 8)
         val taps  = (0 until model.config.layers).map(LensTap(_, prompt.length - 1))
-        def read(keep: Option[Int => Boolean]) = Using.resource(model.newSession(context))(Lens.read(model)(_, LensPlan(prompt, taps, 3, keep)))
+        def read(keep: Option[Int => Boolean]) = Using.resource(fresh(model))(Lens.read(model)(_, LensPlan(prompt, taps, 3, keep)))
         val whole = read(None)
         assertEquals(whole.cells.last.outputRank, Some(1))
         val hidden = read(Some(_ != whole.output.head.id))
@@ -431,7 +437,7 @@ class LensModelsSuite extends munit.FunSuite:
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 8)
         val taps  = Lens.taps(model.config, LensAsk(positions = LensPositions.All), prompt.length).fold(why => fail(why), identity)
-        val reading = Using.resource(model.newSession(context))(Lens.read(model)(_, LensPlan(prompt, taps, 3)))
+        val reading = Using.resource(fresh(model))(Lens.read(model)(_, LensPlan(prompt, taps, 3)))
         val last = prompt.length - 1
         val earlier = reading.cells.filter(_.position < last)
         val atLast = reading.cells.filter(_.position == last)
@@ -447,7 +453,7 @@ class LensModelsSuite extends munit.FunSuite:
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = 8)
         val taps  = (0 until model.config.layers).map(LensTap(_, prompt.length - 1))
-        def read(keep: Option[Int => Boolean]) = Using.resource(model.newSession(context))(Lens.read(model)(_, LensPlan(prompt, taps, 3, keep)))
+        def read(keep: Option[Int => Boolean]) = Using.resource(fresh(model))(Lens.read(model)(_, LensPlan(prompt, taps, 3, keep)))
         val whole = read(None)
         assertEquals(whole.output.take(2).map(_.id), Seq(0, 1))
         assertEquals(whole.cells.last.outputRank, Some(1))
@@ -462,7 +468,7 @@ class LensModelsSuite extends munit.FunSuite:
     RecurrentModelFile.file(delta = true) { file =>
       Using.resource(CpuBackend()) { cpu =>
         val model = Transformer(cpu, file, maxBatch = context)
-        val expected = Using.resource(model.newSession(context))(_.eval(prompt).clone())
+        val expected = Using.resource(fresh(model))(_.eval(prompt).clone())
         Using.resource(model.newSession(context, paged = false, first = 2, cuts = false, pages = false)) { session =>
           val taps = IndexedSeq(LensTap(model.config.layers - 1, prompt.length - 1))
           val reading = Lens.read(model)(session, LensPlan(prompt, taps, 3))

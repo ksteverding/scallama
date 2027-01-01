@@ -46,6 +46,20 @@ class Inkling2ConfigSuite extends munit.FunSuite:
       intercept[ArithmeticException](config.copy(nEmbd = 1 << 30).nSconvChannels)
     }
 
+  test("a number that the file gives for every layer is read as the one that it gives once, and each layer has its own"):
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { tiny =>
+      def read(used: Meta, wide: Meta) = LoopPassSuite.changed(tiny) {
+        case (key @ "inkling2_loop.expert_used_count", _)          => key -> used
+        case (key @ "inkling2_loop.expert_feed_forward_length", _) => key -> wide
+      }(file => Inkling2Config.fromGguf(file).fold(msg => fail(msg), identity))
+      val once = read(Meta.Num(2), Meta.Num(32))
+      val each = read(Meta.Ints(Seq.fill(once.nLayer)(2)), Meta.Ints(Seq.fill(once.nLayer)(32)))
+      assertEquals((each.nExpertUsed.toSeq, each.nFfExp.toSeq), (once.nExpertUsed.toSeq, once.nFfExp.toSeq))
+      val (used, wide) = (Seq.tabulate(once.nLayer)(1 + _ % 2), Seq.tabulate(once.nLayer)(layer => 32 * (1 + layer % 3)))
+      val own = read(Meta.Ints(used), Meta.Ints(wide))
+      assertEquals((own.nExpertUsed.toSeq, own.nFfExp.toSeq), (used, wide))
+    }
+
   test("a zero short convolution length is a config error"):
     val key = "inkling2_loop.shortconv.l_cache"
     val bytes = Files.readAllBytes(Inkling2Fixtures.tiny)

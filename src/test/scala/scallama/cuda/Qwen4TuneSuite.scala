@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Device, Engine, EngineOptions, Fixtures, PredictionDifference, Prompt}
+import scallama.{CardSuite, Device, Engine, EngineOptions, Fixtures, PredictionDifference, Prompt}
 import java.nio.file.{Files, Path}
 import scala.concurrent.duration.*
 import scala.io.Source
@@ -12,8 +12,8 @@ import scala.util.Using
   * implementation gave on the processor for the tuned file with the publisher's Q8_0 table
   * (docs/model-validation.md).
   */
-class Qwen4TuneSuite extends munit.FunSuite:
-  override val munitTimeout = 20.minutes
+class Qwen4TuneSuite extends CardSuite:
+  override val cardLimit = 20.minutes
 
   private val cache = Path.of(sys.env.getOrElse("XDG_CACHE_HOME", s"${sys.props("user.home")}/.cache"), "scallama", "models")
   private val tune  = cache.resolve("Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf")

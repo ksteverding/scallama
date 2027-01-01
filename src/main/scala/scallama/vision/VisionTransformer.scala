@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.backend.{Activation, AxisPositions, Backend, RopePairing, Span, StoredProducts, WeightLoader}
 import scallama.gguf.{Dequant, GgufFile, TensorInfo}
 import scala.annotation.unroll
@@ -219,10 +220,10 @@ final class VisionTransformer[B <: Backend](
       val n = Math.multiplyExact(columns, lines)
       check(n)
       val group = merge * merge
-      val states = new Array[Float](n * width)
+      val states = new Array[Float](Sizes.elements(n, width))
       backend.read(x, 0, states)
       val rows = n / group
-      val beside = new Array[Float](rows * group * width)
+      val beside = new Array[Float](Sizes.elements(rows, group, width))
       for ty <- 0 until lines / merge; tx <- 0 until columns / merge; dy <- 0 until merge; dx <- 0 until merge do
         System.arraycopy(states, ((ty * merge + dy) * columns + tx * merge + dx) * width, beside, ((ty * (columns / merge) + tx) * group + dy * merge + dx) * width, width)
       backend.write(joined, beside, beside.length)

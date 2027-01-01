@@ -1,14 +1,14 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures, SoftCard}
 import scallama.backend.{Backend, Closing, CpuBackend, DeltaShape, EncoderLayout, EncoderSpans, KvCacheType, KvLayout, MemoryUse, RopePairing, Rotation, Span}
 import scallama.model.Pooling
 import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class EncoderKernelSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class EncoderKernelSuite extends CardSuite:
+  override val cardLimit = 10.minutes
 
   private val lengths = Vector(1, 37, 2, 71, 33, 130, 128, 65)
   private val texts = lengths.zip(lengths.scanLeft(0)(_ + _)).map((n, at) => Span(at, n, 0, causal = false))
@@ -80,6 +80,7 @@ class EncoderKernelSuite extends munit.FunSuite:
     expected.lazyZip(actual).foreach((a, b) => assertEqualsDouble(b, a, tolerance))
 
   test("NVRTC compiles the packed encoder kernels for every installed target") {
+    assume(!SoftCard.present, SoftCard.Reason)
     try Nvrtc.version: Unit
     catch case e: CudaError if e.getMessage.startsWith("could not load any of:") =>
       assume(false, e.getMessage)

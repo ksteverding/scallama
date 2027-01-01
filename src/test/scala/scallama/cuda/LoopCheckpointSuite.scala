@@ -1,12 +1,12 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend, KeptAfter, MemorySize, Span}
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class LoopCheckpointSuite extends munit.FunSuite:
-  override val munitTimeout = 4.minutes
+class LoopCheckpointSuite extends CardSuite:
+  override val cardLimit = 4.minutes
 
   test("a verification saves both convolution checkpoints and the live state in one launch") {
     CountDriver.withDriver("loop-checkpoints") { root =>

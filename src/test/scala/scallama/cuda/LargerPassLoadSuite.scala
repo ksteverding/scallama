@@ -4,7 +4,7 @@ import java.lang.reflect.{InvocationTargetException, Proxy}
 import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.duration.*
 import scala.util.{Try, Using}
-import scallama.{Engine, EngineOptions, Fixtures, PairedDecoder, Speculation, withValue}
+import scallama.{CardSuite, Engine, EngineOptions, Fixtures, PairedDecoder, Speculation, withValue}
 import scallama.backend.{Backend, Footprint, KvCacheType}
 import scallama.gguf.GgufFile
 import scallama.model.ModelStore
@@ -13,8 +13,8 @@ import scallama.model.ModelStore
   * image encoder and the assistant they come with: with the least free memory that takes such passes,
   * every expert still fits. The load ends before an expert is on the card, so a card of 16 GB can hold it.
   */
-class LargerPassLoadSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class LargerPassLoadSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   private object Loaded extends RuntimeException("everything but the experts is loaded")
 

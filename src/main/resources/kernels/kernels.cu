@@ -675,6 +675,7 @@ __device__ __forceinline__ void nvfp4_i8(const u8* w, const Code* xq, const floa
     MATMUL_I8_EPILOGUE
 }
 
+#ifdef CODEBOOK
 // The codebook formats (iq.cuh): eight lanes take a block, a lane one group of 32 weights.
 template<int FMT, int N, typename Code>
 __device__ __forceinline__ void iq_i8(const u8* w, const Code* xq, const float* xd, const float*,
@@ -714,6 +715,7 @@ IQ_ROW(iq3_s_i8, 21)
 IQ_ROW(iq2_s_i8, 22)
 IQ_ROW(iq1_m_i8, 29)
 #undef IQ_ROW
+#endif
 
 // Only instantiate the row and expert products that read this module's input width.
 // Each has one entry point per number of input rows (i8_rows.cuh).

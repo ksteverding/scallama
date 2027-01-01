@@ -9,7 +9,7 @@ import scala.util.Using
 /** With shared pages, pages and history are reused only between requests of the same
   * `cache_salt`: one client must not be able to time another client's cached prompt.
   */
-class CacheSaltSuite extends munit.FunSuite:
+class CacheSaltSuite extends CardSuite:
   private val model   = "qwen3:0.6b"
   private val options = EngineOptions(contextSize = 512, parallel = 2, exact = true)
   private val prompt  = "Red green blue. " * 26

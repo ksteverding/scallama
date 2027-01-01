@@ -113,12 +113,12 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
     * key (`CudaBackend`), so a driver update or another card of the same name measures
     * anew. Nothing where the driver will not say.
     */
-  private[cuda] lazy val tuningDevice: Option[String] = Try {
+  private[cuda] lazy val tuningDevice: Option[String] = CudaError.optional {
     val uuid = arena.allocate(16)
     check("cuDeviceGetUuid", api.deviceUuid.invokeExact(uuid, device): Int)
     val id = HexFormat.of().formatHex(uuid.toArray(ValueLayout.JAVA_BYTE))
     s"$id|$driverApi${DriverBuild.current.fold("")("|" + _)}"
-  }.toOption
+  }
 
   /** This card as measurements on it are keyed: its name, UUID and driver version (`tuningDevice`),
     * with "unidentified" in place of the last two where the driver will not say.

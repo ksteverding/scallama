@@ -1,5 +1,6 @@
 package scallama.model.inkling2
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 import java.util.Arrays
 
@@ -40,7 +41,7 @@ object Inkling2Conv:
     // The joined input of each owned channel: past history entries first, then the tokens.
     // For j < past, x(j) = history(...); for j = past + t, x(j) = cur(t)(c). Only the owned
     // channels are gathered.
-    val joined = new Array[Float](nCh * (past + tokens))
+    val joined = new Array[Float](Sizes.elements(nCh, past + tokens))
     loop(nCh) { c =>
       val base = (offset + c) * past
       loop(past) { j => joined(c * (past + tokens) + j) = history(base + j) }

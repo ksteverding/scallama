@@ -138,7 +138,7 @@ object Main:
     val split = engine.denseSaid
     if speculating && missing.isEmpty then
       DraftHint.line(engine, options).foreach(Console.err.println)
-    Option.when(opts.flag(CliOption.Context))(opts.int(CliOption.Context, 0)).flatMap(Messages.contextLowered(_, engine.contextSize)).foreach(Console.err.println)
+    Option.when(opts.flag(CliOption.Context))(opts.int(CliOption.Context, 0, least = 0)).flatMap(Messages.contextLowered(_, engine.contextSize)).foreach(Console.err.println)
     if !opts.flag(CliOption.Context) then
       engine.config.longRope.filter(_ => engine.contextSize < engine.config.trainedContext).foreach(_ => Console.err.println(Messages.shortRange(engine.modelName, engine.contextSize, engine.config.trainedContext)))
     engine.kvCacheSaid.foreach(Console.err.println)

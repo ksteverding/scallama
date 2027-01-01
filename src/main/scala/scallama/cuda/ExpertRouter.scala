@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{ExpertGating, ExpertRouting, RouterBiasSpace, Routes, Routing}
 import ExpertRouting.{MostExperts, MostUsed}
 import Kernels.{blocks, MaxGridY, Warp}
@@ -84,13 +85,13 @@ private final class ExpertRouter(scratch: DeviceMemory#Scratch, tiles: ExpertTil
     if kernels.exact && way.isEmpty && supported(set, used) && ExpertTiles.pairs(set) then
       val shares = scratch(ExpertRouter.ChoiceBytes * n * used)
       val (count, _) = launchOrdered(scores, n, set, used, policy, shares)
-      val both = new Array[Int](2 * count)
+      val both = new Array[Int](Sizes.elements(2, count))
       fetch(shares, both)
       ExpertRouter.unpackChoices(both, count)
     else
       if set.routerBias != DevPtr.Null then
         kernels.addBias.launch(blocks(n.toLong * set.count, 256), 1, 256)(scores, set.routerBias, n.toLong * set.count, set.count)
-      val all = new Array[Float](n * set.count)
+      val all = new Array[Float](Sizes.elements(n, set.count))
       fetch(scores, all)
       Routing.select(all, n, set.count, used, policy, set.choice.map(_.host))
 
@@ -114,7 +115,7 @@ private object ExpertRouter:
 
   def packed(chosen: Array[Int], weights: Array[Float], address: Int => DevPtr): Array[Long] =
     val slots = chosen.length
-    val table = new Array[Long]((SlotBytes / 8).toInt * slots)
+    val table = new Array[Long](Sizes.elements((SlotBytes / 8).toInt, slots))
     scallama.loop(slots) { slot =>
       table(slot) = address(chosen(slot)).address
       table(slots + slot / 2) |= (java.lang.Float.floatToRawIntBits(weights(slot)) & 0xffffffffL) << (32 * (slot % 2))

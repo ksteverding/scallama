@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Fixtures, LoadParts, MadeUpGguf}
+import scallama.{CardSuite, Fixtures, LoadParts, MadeUpGguf}
 import scallama.MadeUpGguf.{Meta, decoderMetadata, denseDecoder}
 import scallama.backend.{CpuBackend, KvCacheType}
 import scallama.gguf.GgufFile
@@ -12,8 +12,8 @@ import scala.util.Using
   * proposer is priced on a backend of its own cap, and is not admitted beside a target that
   * caps otherwise.
   */
-class SoftCapPartnerSuite extends munit.FunSuite:
-  override val munitTimeout: Duration = Duration(10, "min")
+class SoftCapPartnerSuite extends CardSuite:
+  override val cardLimit: Duration = Duration(10, "min")
 
   test("encoder setup rejects a decoder cap before opening the driver"):
     interceptMessage[IllegalArgumentException]("requirement failed: an encoder cannot cap decoder attention scores")(CudaBackend(encoderOnly = true, scoreCap = Some(50f)))

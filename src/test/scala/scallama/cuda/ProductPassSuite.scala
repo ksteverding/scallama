@@ -2,14 +2,14 @@ package scallama.cuda
 
 import java.lang.foreign.Arena
 import java.lang.foreign.ValueLayout.JAVA_SHORT
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Closing, Footprint, StablePass}
 import scallama.cuda.Calibration.{Measured, Route, Sample}
 import scallama.cuda.CudaBackend.DevWeight
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.util.{Try, Using}
 
-class ProductPassSuite extends munit.FunSuite with DeviceBlocksFixture:
+class ProductPassSuite extends CardSuite with DeviceBlocksFixture:
   private val rows = 64
   private val measured = Measured(Seq(Sample(Route.RowWise, rows, 0.6), Sample(Route.Float16, rows, 0.1)), Seq(rows -> None), decoding = 1)
   private val plans = Products.Plans(IArray(measured.plan(1), measured.plan(0.5), measured.plan(1.0 / 3), measured.plan(0.25)), measured.plan(0))

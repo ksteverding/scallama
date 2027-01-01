@@ -155,7 +155,8 @@ final case class CompletionRequest(
     format match
       case StrictToolFormat.MistralCall => true
       case StrictToolFormat.QwenJson | StrictToolFormat.Mistral => reasons(chat)
-      case _ => false
+      case StrictToolFormat.Unsupported | StrictToolFormat.LlamaJson | StrictToolFormat.CoderXml | StrictToolFormat.GraniteXml |
+          StrictToolFormat.Gemma | StrictToolFormat.Muse | StrictToolFormat.Lfm2Moe | StrictToolFormat.Inkling => false
 
   /** The argument-only JSON shortcut needs a pre-filled brace. A request that reasons must
     * deliver a complete native call envelope to the reader, just as a choice among several
@@ -403,7 +404,8 @@ object Device:
   *                           while serving and keep the faster one (`cuda/Adaptive`), and
   *                           whether a server weighs the cost of parking a conversation by
   *                           times it measured itself (docs/design.md, "Parked conversations"): without it,
-  *                           whatever came back is parked
+  *                           whatever came back is parked, and a draft is as long as `draftLength` allows,
+  *                           whether that pays or not
   */
 final case class EngineOptions(
     device: Device = Device.default,

@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.CardSuite
 import scala.util.Using
 import scallama.backend.{Backend, CpuBackend, CpuStateParking, KvCacheType, KvPages, StateParking}
 import scallama.cuda.CudaBackend
@@ -7,7 +8,7 @@ import scallama.cuda.CudaBackend
 /** A sequence of a model with recurrent state that comes back from host memory into another slot, no copy of it left where it was,
   * goes on as it would have without that, to the bit.
   */
-class ParkedStatesSuite extends munit.FunSuite with TinyRecurrentFiles:
+class ParkedStatesSuite extends CardSuite with TinyRecurrentFiles:
   private def cpu(kv: KvCacheType) = new CpuBackend(kv):
     override private[scallama] def stateParking(shape: StateParking.Shape, reading: Long, budget: Option[Long]): Either[String, StateParking[KvCache, Memory]] =
       Right(CpuStateParking(shape, budget.get))

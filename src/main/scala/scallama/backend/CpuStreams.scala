@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 
 private[backend] object CpuStreams:
@@ -17,7 +18,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
   /** Normalizes every stream of the first `n` rows and multiplies each by its gain. */
   private def normalized(x: Array[Float], n: Int, size: StreamSize, eps: Float, gain: Array[Float]): Array[Float] =
     import size.{count, dim}
-    val out = new Array[Float](n * size.width)
+    val out = new Array[Float](Sizes.elements(n, size.width))
     loop(n * count) { vector =>
       val at    = vector * dim
       val scale = 1.0 / Math.sqrt(sumOf(dim)(i => x(at + i).toDouble * x(at + i)) / dim + eps)
@@ -32,10 +33,10 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
   def mix(state: Array[Float], n: Int, size: StreamSize, eps: Float, mixer: StreamMixer[CpuBackend.Matrix], mixed: Array[Float], into: Array[Float]): Unit =
     import size.{count, dim, width}
     val streams = normalized(state, n, size, eps, mixer.gain.data)
-    val low     = new Array[Float](n * mixer.down.rows)
+    val low     = new Array[Float](Sizes.elements(n, mixer.down.rows))
     product(mixer.down, streams, n, low)
     loop(low.length)(i => low(i) = silu(low(i).toDouble / count).toFloat)
-    val gate = new Array[Float](n * width)
+    val gate = new Array[Float](Sizes.elements(n, width))
     product(mixer.up, low, n, gate)
     loop(n) { row =>
       loop(dim) { i =>
@@ -46,7 +47,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
       }
     }
     for weights <- mixer.streamGates do
-      val shares = new Array[Float](n * count)
+      val shares = new Array[Float](Sizes.elements(n, count))
       product(weights, streams, n, shares)
       loop(n * count)(i => into(i) = (2.0 * sigmoid(shares(i).toDouble / count)).toFloat)
 
@@ -61,12 +62,12 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
   def ngrams(state: Array[Float], rows: Array[Float], n: Int, histories: Seq[(Array[Float], Span)], size: StreamSize, eps: Float,
       weights: NgramWeights[CpuBackend.Matrix], kernel: Int, dilation: Int): Unit =
     import size.{count, dim, width}
-    val (keys, value) = (new Array[Float](n * width), new Array[Float](n * dim))
+    val (keys, value) = (new Array[Float](Sizes.elements(n, width)), new Array[Float](Sizes.elements(n, dim)))
     product(weights.key, rows, n, keys)
     product(weights.value, rows, n, value)
     val key   = normalized(keys, n, size, eps, weights.keyGain.data)
     val query = normalized(state, n, size, eps, weights.queryGain.data)
-    val added = new Array[Float](n * width)
+    val added = new Array[Float](Sizes.elements(n, width))
     loop(n * count) { vector =>
       val at    = vector * dim
       val s     = sumOf(dim)(i => key(at + i).toDouble * query(at + i)) / Math.sqrt(dim)
@@ -78,7 +79,7 @@ private[backend] final class CpuStreams(product: (CpuBackend.Matrix, Array[Float
     val kept   = (kernel - 1) * dilation
     for (history, span) <- histories do
       // The rows of the sequence that the convolution reaches: the kept rows, then the rows of the segment.
-      val reach = new Array[Float]((kept + span.n) * width)
+      val reach = new Array[Float](Sizes.elements(kept + span.n, width))
       System.arraycopy(history, 0, reach, 0, kept * width)
       System.arraycopy(steady, span.row0 * width, reach, kept * width, span.n * width)
       loop(span.n) { t =>

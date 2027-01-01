@@ -105,5 +105,5 @@ private[scallama] object PromptParityCases:
     val messages = if history.name == "image" && includeImage && encoder.supportsImages then
       Seq(Message(Role.User, Message.MediaMark + " Describe it.", media = Seq(Media.Image(Array(0.toByte)))))
     else history.messages
-    encoder.encode(Prompt.Chat(messages, history.thinking, history.tools, history.choice), history.automatic).ok.inputs
+    encoder.encode(Prompt.Chat(messages, history.thinking, history.tools, history.choice), history.automatic, json = None).ok.inputs
       .map(_.fold(identity)((source, row) => -(1 + source.hashCode * 4096 + row)))

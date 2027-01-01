@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.Top
 
 /** Greedy decoding reads a single (index, score) pair for each row. For larger k, at least k
@@ -53,7 +54,7 @@ private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kerne
         kernels.topMaxima.launch(chunks, n, TopChunk)(x, maxima, width, chunks, chunk)
         if k == 1 then
           kernels.topWinner.launch(1, n, TopChunk)(x, maxima, found, width, chunks, chunk)
-          val pairs = new Array[Int](2 * n)
+          val pairs = new Array[Int](Sizes.elements(2, n))
           driver.download(found, pairs)
           (0 until n).map { row =>
             val index = pairs(2 * row)
@@ -65,7 +66,7 @@ private final class TopRows(driver: Driver, memory: DeviceMemory, kernels: Kerne
           val rankBlocks = Kernels.blocks(chunks, TopRanking)
           kernels.topThreshold.launch(rankBlocks, n, TopRanking)(maxima, threshold, found, chunks, k, stride)
           kernels.topGather.launch(chunks, n, TopChunk)(x, maxima, threshold, found, width, chunks, chunk, TopRoom, stride)
-          val words = new Array[Int](n * stride)
+          val words = new Array[Int](Sizes.elements(n, stride))
           driver.download(found, words)
           (0 until n).map { row =>
             val count = words(row * stride)

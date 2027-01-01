@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.Sizes
 import scallama.loop
 import scallama.backend.CpuBackend.Kv
 import java.lang.reflect.Array as ReflectArray
@@ -91,7 +92,7 @@ private[backend] object CpuPlainKv:
     val size = planes.map(p => p.rows(end).toLong * p.units).sum * (if cache.packed.isEmpty then 4L else 1L)
     Option.when(HostMemory.kvRoom()(size)) {
       val aside = planes.map { p =>
-        val copy = cache.scratch(p.rows(end) * p.units)
+        val copy = cache.scratch(Sizes.elements(p.rows(end), p.units))
         p.save(end, copy)
         copy
       }

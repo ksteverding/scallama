@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.{loop, runs, Run, Top}
 import scallama.backend.{AxisPositions, Backend, KeptAfter, KvLayout, KvPages, MeasureMode, Span, StablePass}
 import scallama.gguf.GgufFile
@@ -71,7 +72,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
   private val results = PassOutput[backend.type](stack, config, atFirst, placement.flatMap(_.timing))
   import results.{last, logits}
   /** The final states of a batch, rows of `dim`: what the decision head reads. */
-  private lazy val headRows: Buf        = backend.alloc(maxBatch * dim)
+  private lazy val headRows: Buf        = backend.alloc(Sizes.elements(maxBatch, dim))
   import layerPass.{embedHost, x}
 
   /** What a sequence of so many positions keeps of each layer. */
@@ -190,7 +191,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
       checkOpen()
       recurrentState.mark(position, history)
 
-    private[scallama] def canCheckPair: Boolean = maxPass >= 2 && config.indexer.forall(_.exactUntil != position + 1)
+    private[scallama] def canCheckPair: Boolean = maxPass >= 2 && (config.memory.isEmpty || backend.keepsAfter) && config.indexer.forall(_.exactUntil != position + 1)
 
     private[scallama] def checkPair[A](tokens: Array[Int], k: Int = 1, decode: Boolean = true)(decide: IndexedSeq[Top] => A): A =
       require(tokens.length == 2 && canCheckPair, "a prediction needs two rows using the same attention path")
@@ -452,6 +453,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
     require(causal || parts.forall((session, _) => session.position == 0), "a model that is not causal reads a text in one pass")
     require(parts.forall(_(1).nonEmpty), "every sequence needs at least one input")
     require(parts.map(_(0)).distinct.length == parts.length, "a session can appear only once in a pass")
+    this.layerPass.admit(parts.map(_(0).contextSize), outputs.checking)
     val firstRows = parts.scanLeft(0)((row, part) => row + part(1).length)
     val limit = if parts.size == 1 && !decode then this.layerPass.residualRows else maxPass
     require(firstRows.last <= limit, s"a pass holds at most $limit rows, got ${firstRows.last}")
@@ -609,7 +611,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
       val words = n - lead
       backend.copy(x, lead * dim, headRows, 0, words * dim)
       stack.head(headRows, words, Seq(stack.Run(session.cache, session.memory, Span(0, words, 0, causal = false), None)), kind)
-      val states = new Array[Float](words * dim)
+      val states = new Array[Float](Sizes.elements(words, dim))
       backend.read(headRows, 0, states)
       rows.map(row => head.score(states, (row - lead) * dim))
     }
@@ -681,7 +683,7 @@ final class Transformer private[model] (val backend: Backend, private[model] val
       */
     def addition(l: Int): Option[Array[Float]] =
       Option.when(l < deepstack && parts.exists(_.inputs.exists(!_.isToken))) {
-        val extra = new Array[Float](n * dim)
+        val extra = new Array[Float](Sizes.elements(n, dim))
         for part <- parts; t <- part.inputs.indices do
           part.inputs(t).fold(_ => ()) { (source, row) =>
             System.arraycopy(part.sources(source).values, row * inputWidth + (l + 1) * dim, extra, (part.row0 + t) * dim, dim)

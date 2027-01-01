@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, IdleMemory, Job, Metrics, Prompt, Scheduler}
+import scallama.{CardSuite, Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, IdleMemory, Job, Metrics, Prompt, Scheduler}
 import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingBenefit, PageAllocation, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.sampling.SamplingParams
@@ -13,10 +13,10 @@ import scala.util.Using
   * computes must not depend on that: the same logits whether the cache was enlarged five
   * times on the way or had all its positions from the first.
   */
-class GrowingCacheSuite extends munit.FunSuite:
+class GrowingCacheSuite extends CardSuite:
   import SlidingWindowFixture.*
   // The first CUDA test of a fresh checkout compiles its kernels, which took 43 s on two hosts.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   test("a fresh prompt that fits the reservation can be batched despite the full context's ring lookback") {
     Using.resource(CpuBackend()) { backend =>

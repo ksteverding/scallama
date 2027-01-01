@@ -1,13 +1,13 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{CpuBackend, KvCacheType, KvLayout, PagedAttentionUse, RopePairing, Span}
 import scala.util.Using
 
-class DirectPagedAttentionSuite extends munit.FunSuite:
+class DirectPagedAttentionSuite extends CardSuite:
   // The default 30 s are too short on slow cards: 34 to 48 s on a GTX 1650 and a Tesla P100 (11 Dec).
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private class Slots(b: CudaBackend, dim: Int, capacity: Int, count: Int, bitwise: Boolean, heads: Int = 4, kvHeads: Int = 2):
     private val width = kvHeads * dim
     private val queryWidth = heads * dim

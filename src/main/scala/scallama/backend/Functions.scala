@@ -1,6 +1,7 @@
 package scallama.backend
 
 import scala.annotation.unroll
+import scallama.Sizes
 
 /** The Hadamard transform in Sylvester's order, scaled by the inverse square root of its size.
   * With that scale it is its own inverse.
@@ -151,8 +152,8 @@ object Routing:
     // A prompt's pass calls this for every row in every layer while the device waits. The
     // rows are filled in place, without a collection for each row.
     val k       = Math.clamp(used, 0, count)
-    val experts = new Array[Int](n * k)
-    val weights = new Array[Float](n * k)
+    val experts = new Array[Int](Sizes.elements(n, k))
+    val weights = new Array[Float](Sizes.elements(n, k))
     val row     = new Array[Float](count)
     val shares  = new Array[Double](k)
     scallama.loop(n) { t =>
@@ -188,8 +189,8 @@ object Routing:
       select(scores, n, count, used)
     else
       val k       = Math.clamp(used, 0, count)
-      val experts = new Array[Int](n * k)
-      val weights = new Array[Float](n * k)
+      val experts = new Array[Int](Sizes.elements(n, k))
+      val weights = new Array[Float](Sizes.elements(n, k))
       val row     = new Array[Float](count)
       val shares  = new Array[Double](k)
       val all     = if routing.gating == ExpertGating.Softmax && !routing.normalize then new Array[Double](count) else Array.emptyDoubleArray

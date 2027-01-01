@@ -3,14 +3,14 @@ package scallama.cuda
 import java.lang.foreign.{Arena, ValueLayout}
 import scala.concurrent.duration.Duration
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, loop}
+import scallama.{CardSuite, ExpertFixture, Fixtures, loop}
 import scallama.backend.{Activation, CpuBackend, MeasureMode}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scallama.model.Architecture
 
 /** The experts of a prompt's rows in float16 (`half_experts.cuh`), against products of the stored weights. */
-class HalfExpertsSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+class HalfExpertsSuite extends CardSuite:
+  override val cardLimit = Duration(5, "min")
   // Weights and inputs are rounded to halves, each by up to 2^-11 of its value.
   private val rounded = 1e-3
 

@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.Sizes
 import scallama.backend.{Activation, EncoderLayout, EncoderOps, EncoderRegion, EncoderSpans, MeasureMode, Rotation, Span, TrialConditions}
 import scallama.cuda.CudaBackend.{code, DevBuf, DevWeight}
 import scallama.gguf.GgmlType
@@ -41,7 +42,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
 
   def prepare(spans: EncoderSpans[DevBuf]): Unit =
     if spans.texts.size > 1 then
-      val table = new Array[Int](spans.rows + 2 * spans.texts.size + 1)
+      val table = new Array[Int](spans.rows + Sizes.elements(2, spans.texts.size) + 1)
       spans.texts.zipWithIndex.foreach { (span, i) =>
         Arrays.fill(table, span.row0, span.row0 + span.n, i)
         table(spans.rows + i) = span.row0
@@ -161,7 +162,7 @@ private[cuda] final class CudaEncoderOps(driver: Driver, arena: DeviceMemory, ke
       if spans.texts.size > 1 then driver.upload(offsets, counts.scanLeft(0)(_ + _).take(counts.size).toArray)
       sumPool.launch(chunks, 1, 256)(x.ptr, bounds, offsets, scratch.ptr, dim, spans.rows, spans.texts.size, chunk)
       finishPool.launch(spans.texts.size, 1, CudaEncoderOps.PoolThreads)(scratch.ptr, bounds, offsets, out.ptr, dim, spans.rows, chunk)
-    val result = new Array[Float](spans.texts.size * dim)
+    val result = new Array[Float](Sizes.elements(spans.texts.size, dim))
     driver.download(out.ptr, result)
     result
 

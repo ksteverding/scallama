@@ -1,14 +1,14 @@
 package scallama.cuda
 
-import scallama.{Fixtures, loop, sumOf}
+import scallama.{CardSuite, Fixtures, loop, sumOf}
 import scallama.backend.{Backend, CpuBackend, DeltaShape, FlashMath, KeptAfter, Span}
 import scala.concurrent.duration.Duration
 import scala.util.Using
 
-class NemoDeltaSuite extends munit.FunSuite:
+class NemoDeltaSuite extends CardSuite:
   import NemoDelta.Shape
 
-  override val munitTimeout = Duration(5, "min")
+  override val cardLimit = Duration(5, "min")
 
   private final case class Inputs(
       shape: Shape, history: Array[Float], state: Array[Float], p: Array[Float], conv: Array[Float],

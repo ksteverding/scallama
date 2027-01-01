@@ -11,9 +11,9 @@ import scala.concurrent.duration.Duration
 import scala.util.Using
 
 /** Image input: preparation of images, their place among the tokens, and a model that sees. */
-class VisionSuite extends munit.FunSuite:
+class VisionSuite extends CardSuite:
   import VisionSuite.disc
-  override val munitTimeout = Duration(5, "min")
+  override val cardLimit = Duration(5, "min")
 
   private def pattern(w: Int, h: Int): Image =
     Image(w, h, Array.tabulate(w * h * 3) { i =>

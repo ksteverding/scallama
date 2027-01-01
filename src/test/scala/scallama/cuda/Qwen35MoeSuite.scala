@@ -1,14 +1,14 @@
 package scallama.cuda
 
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf, Qwen35MoeFixture}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf, Qwen35MoeFixture}
 import scallama.backend.CpuBackend
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, Transformer}
 
 /** Qwen3.5's layers with a mixture of experts, on a made-up small model (`Qwen35MoeFixture`). */
-class Qwen35MoeSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class Qwen35MoeSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val prompt = Array.tabulate(150)(i => (i * 7 + i / 5) % Qwen35MoeFixture.Vocabulary)
 
@@ -121,7 +121,8 @@ class Qwen35MoeSuite extends munit.FunSuite:
           assert(gpu.setup.kernels.wideExperts != exact, "fast products of the family take 16-bit inputs")
           // A pass of 64 rows may take the fixture's F32 matrices through float16 products: 1.9e-3 on an
           // RTX A4000, where row products gave 1.5e-4. With 8-bit inputs to the experts it was up to 4.0e-2.
-          assert(errors.forall(_ < (if exact then 1e-5 else 5e-3)), clues(errors, gpu.expertCache))
+          // Exact is 1.5e-5 on the software card, which rounds each product before it is added.
+          assert(errors.forall(_ < (if exact then 3e-5 else 5e-3)), clues(errors, gpu.expertCache))
         }
       }
 

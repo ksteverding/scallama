@@ -9,7 +9,7 @@ import scallama.tokenizer.{Tokenizer, Utf8Assembler}
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scala.util.Using
 
-class PromptOutputSuite extends munit.FunSuite:
+class PromptOutputSuite extends CardSuite:
   test("an exact-context row is reused only when it can serve the next sample") {
     SlidingWindowFixture.modelFile(45, everywhere = true, assistant = true, trained = 128) { file =>
       val model     = Transformer(CpuBackend(), file, maxBatch = 64)

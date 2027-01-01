@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Fixtures, Top}
+import scallama.{CardSuite, Fixtures, Top}
 import scallama.backend.{Backend, CpuBackend}
 import scallama.cuda.{CudaBackend, CudaError, DeviceBudget}
 import scallama.gguf.{GgufFile, TensorInfo}
@@ -10,7 +10,7 @@ import scala.util.Using
 /** Muse Glimmer's DFlash2 beside the passes of a small made-up target. `DFlashReference` says what a
   * draft has to be. It gets the target's states from one pass over the whole text.
   */
-class DFlashDrafterSuite extends munit.FunSuite, DFlashChecks:
+class DFlashDrafterSuite extends CardSuite, DFlashChecks:
   private val pair    = TinyDFlash()
   private val longest = pair.blockSize - 1
   private val text    = Array.tabulate(pair.context - pair.blockSize)(i => (i * 13 + i / 5 * 3) % pair.mask)

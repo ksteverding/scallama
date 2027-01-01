@@ -4,15 +4,15 @@ import java.lang.foreign.ValueLayout
 import java.nio.{ByteBuffer, ByteOrder}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.util.Using
-import scallama.MadeUpGguf
+import scallama.{CardSuite, MadeUpGguf}
 import scallama.backend.{Backend, CpuBackend, KvCacheType, StablePass}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 
 /** A question and the text before it, read in one pass that marks the place between them (`MarkedPrompt`). */
-class MarkedPassSuite extends munit.FunSuite with TinyRecurrentFiles:
+class MarkedPassSuite extends CardSuite with TinyRecurrentFiles:
   // The first test on a card may have to compile the kernels.
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val backends = Seq[(String, Boolean, () => Backend)](
     ("the processor", false, () => CpuBackend()),
     ("a card in 16 bits", true, () => CudaBackend()),

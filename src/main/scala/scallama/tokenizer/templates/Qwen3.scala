@@ -91,7 +91,7 @@ sealed class JsonCalls(val opensReasoning: Boolean, reasons: Boolean = true) ext
       Try {
         val call = BoundedJson.generated(text.trim).get
         ToolCall(call("name").str, call.obj.get("arguments").orElse(call.obj.get("parameters")).getOrElse(ujson.Obj()))
-      }.toOption.toSeq
+      }.toOption.filter(_.name.nonEmpty).toSeq
   )
 
   override protected def systemTurns(system: Seq[Message], thinking: Boolean, tools: Seq[ujson.Value]): PromptText =

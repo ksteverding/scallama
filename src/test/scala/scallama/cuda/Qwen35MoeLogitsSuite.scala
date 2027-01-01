@@ -1,11 +1,11 @@
 package scallama.cuda
 
 import scala.concurrent.duration.*
-import scallama.{Bench, Fixtures, PredictionDifference, Prompt}
+import scallama.{Bench, CardSuite, Fixtures, PredictionDifference, Prompt}
 import scallama.model.ModelStore
 
-class Qwen35MoeLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = 25.minutes
+class Qwen35MoeLogitsSuite extends CardSuite:
+  override val cardLimit = 25.minutes
 
   test("fast Qwen3.6 35B stays within the expert bound of exact CUDA on short and release prompts") {
     val name = "qwen3.6:35b"

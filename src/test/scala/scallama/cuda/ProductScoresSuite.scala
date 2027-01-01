@@ -1,11 +1,11 @@
 package scallama.cuda
 
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{Backend, CpuBackend, Span}
 import scala.util.Using
 
-class ProductScoresSuite extends munit.FunSuite:
+class ProductScoresSuite extends CardSuite:
   test("each head's last score fits both planes, including a partial chunk and a shifted view") {
     for
       capacity <- Seq(8193, 85215, 131072, 1 << 20, Int.MaxValue)

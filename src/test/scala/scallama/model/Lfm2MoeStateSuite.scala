@@ -1,14 +1,14 @@
 package scallama.model
 
-import scallama.{Fixtures, Lfm2MoeFixture}
+import scallama.{CardSuite, Fixtures, Lfm2MoeFixture}
 import scallama.backend.{Backend, CpuBackend, CpuStateParking, KvPages, StateParking}
 import scallama.cuda.CudaBackend
 import scala.util.Using
 import scala.util.control.NonFatal
 
 /** A partial page and a convolution window must follow the right branch of a shared text. */
-class Lfm2MoeStateSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(3, "min")
+class Lfm2MoeStateSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(3, "min")
   import Lfm2MoeFixture.{Context, Vocabulary}
 
   private def processor = new CpuBackend():

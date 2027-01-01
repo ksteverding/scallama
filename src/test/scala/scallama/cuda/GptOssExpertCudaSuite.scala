@@ -3,12 +3,12 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures}
+import scallama.{CardSuite, ExpertFixture, Fixtures}
 import scallama.backend.{Activation, Backend, CpuBackend, ExpertBias}
 import scallama.gguf.GgmlType
 
-class GptOssExpertCudaSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class GptOssExpertCudaSuite extends CardSuite:
+  override val cardLimit = 15.minutes
   test("biased non-square MXFP4 experts route, clamp and mix on resident, staged and split pools") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(Arena.ofShared()) { host =>

@@ -9,8 +9,8 @@ import scallama.tokenizer.{Message, Role}
 import scala.concurrent.duration.*
 import scala.util.Using
 
-class Q8LogProbSuite extends munit.FunSuite:
-  override val munitTimeout = 5.minutes
+class Q8LogProbSuite extends CardSuite:
+  override val cardLimit = 5.minutes
 
   test("Q8 keys preserve the first-token distribution on prompts sensitive to key outliers") {
     val model = "qwen3:0.6b"

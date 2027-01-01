@@ -1,5 +1,6 @@
 package scallama.vision
 
+import scallama.Sizes
 import scallama.sumOf
 import scallama.model.Reading
 import scallama.backend.Backend
@@ -91,7 +92,7 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
     postNorm(vit.x, n, width, vit.x)
 
     // The mean of each square of pool × pool patches.
-    val states = new Array[Float](n * width)
+    val states = new Array[Float](Sizes.elements(n, width))
     backend.read(vit.x, 0, states)
     val means = Array.tabulate(rows * width) { i =>
       val (row, d)  = (i / width, i % width)

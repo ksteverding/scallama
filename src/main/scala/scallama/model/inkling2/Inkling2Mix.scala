@@ -1,5 +1,6 @@
 package scallama.model.inkling2
 
+import scallama.Sizes
 import scallama.{loop, sumOf}
 
 /** The two operations that thread the residual state of the inkling2 loop family. Both work
@@ -66,7 +67,7 @@ object Inkling2Mix:
     val nEmbd   = cur.length
     val normCur = norm(cur)
     val normMsg = norm(message)
-    val gate    = new Array[Float](2 * nEmbd)
+    val gate    = new Array[Float](Sizes.elements(2, nEmbd))
     loop(nEmbd) { i => gate(i) = normCur(i) }
     loop(nEmbd) { i => gate(nEmbd + i) = normMsg(i) }
     val h    = Inkling2Ops.matvec(down, 2 * nEmbd, rank, gate)

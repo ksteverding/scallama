@@ -16,8 +16,8 @@ import scallama.tokenizer.PromptParityCases
   * probabilities by a third and changes the first choice of the first text.
   * Skipped without the model or a CUDA device.
   */
-class PhiLogitsSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(5, "min")
+class PhiLogitsSuite extends CardSuite:
+  override val cardLimit = Duration(5, "min")
 
   test("G12-013 a default Phi transformer cannot silently serve long sessions with short factors") {
     val settings = Seq("embedding_length" -> 4, "block_count" -> 1, "attention.head_count" -> 1,

@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.{Fixtures, LoopAttentionChecks}
+import scallama.{CardSuite, Fixtures, LoopAttentionChecks}
 import scallama.LoopAttentionChecks.Reading
 import scallama.backend.CpuBackend
 import scala.collection.mutable
@@ -13,9 +13,9 @@ import scala.util.Using
   * needs, and the plain kernel on float32 caches. Each reading says which kernel took it, so
   * that none of them is passed by. Skipped where there is no card.
   */
-class LoopAttentionCudaSuite extends munit.FunSuite:
+class LoopAttentionCudaSuite extends CardSuite:
   // The first run on a card compiles its kernels, and the processor reads up to 8,000 positions for 40 rows.
-  override val munitTimeout = 10.minutes
+  override val cardLimit = 10.minutes
 
   /** The kernel a reading is to take, and how far from the processor's result it may be: float32 sums in another order, or queries in float16. */
   private def expected(reading: Reading, exact: Boolean, async: Boolean): (String, Double) =

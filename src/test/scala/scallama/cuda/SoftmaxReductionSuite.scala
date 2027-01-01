@@ -1,10 +1,10 @@
 package scallama.cuda
 
 import java.lang.foreign.{Arena, ValueLayout}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scala.util.Using
 
-class SoftmaxReductionSuite extends munit.FunSuite:
+class SoftmaxReductionSuite extends CardSuite:
   // The first warp could write its sum where the other warps had still to read the block's
   // maximum. On a card the read comes first in practice, so that this test also passed before
   // the two had a place each: it is under `compute-sanitizer --tool racecheck` that it tells

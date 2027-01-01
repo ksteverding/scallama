@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scala.concurrent.duration.*
 import scala.util.Using
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.Fixtures.upload
 import scallama.backend.{KvCacheType, KvLayout, RopePairing, Span}
 
@@ -10,8 +10,8 @@ import scallama.backend.{KvCacheType, KvLayout, RopePairing, Span}
   * number of visible keys. It exposes a missing sink, one sink per slice, a wrong head,
   * or a ring using physical positions in place of logical positions. Q8 blocks have scale one.
   */
-class GptOssSinkSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class GptOssSinkSuite extends CardSuite:
+  override val cardLimit = 10.minutes
   for (format, exact, way) <- Seq((KvCacheType.Native, true, "rows"), (KvCacheType.Native, false, "rows"),
       (KvCacheType.Native, false, "kernel"), (KvCacheType.Native, false, "products"),
       (KvCacheType.Q8, false, "rows"), (KvCacheType.Q8, false, "products")) do

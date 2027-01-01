@@ -16,7 +16,7 @@ import scallama.vision.Inkling2VisionFixture
 
 /** Pictures through a whole Inkling 2 that is made up here: the tiny looped model, its encoder and its prompt. */
 class Inkling2PictureSuite extends MadeUpStore:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
   private val marks = (Inkling2.frameTokens ++ Seq(Inkling2.User, Inkling2.System, Inkling2.Picture)).distinct
   // The vocabulary writes a space and a line's end as these two letters.

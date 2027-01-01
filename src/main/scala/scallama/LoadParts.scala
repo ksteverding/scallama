@@ -4,7 +4,7 @@ import scallama.backend.{Backend, CpuBackend, KvCacheType, KvPages, MemoryFault,
 import scallama.audio.{AudioInput, Lfm3Voice}
 import scallama.cpu.DenseProducts
 import scallama.vision.{Gemma3Vision, ImageEncoder, ImageInput}
-import scallama.cuda.{CudaError, DenseBoundary}
+import scallama.cuda.DenseBoundary
 import scallama.gguf.{GgufFile, TensorInfo}
 import EngineLoader.DraftMode
 import scallama.model.{Architecture, Assisting, DenseRequest, DeviceNeeds, DraftModel, GemmaAssistantConfig, ModelConfig, ModelStore, NextToken, PredictionLayer, Proposer, SessionCache, SourceId, Transformer}
@@ -225,7 +225,7 @@ private object LoadParts:
         if predictsQwen4 then
           Speculation.layoutBlocker(options, sharing, together = true).foreach(reason => throw IllegalArgumentException(reason))
           require(backend.deviceMemory.isDefined && !backend.splitting, "Qwen4 prediction needs a resident CUDA target")
-          require(backend.kvFormat != KvCacheType.Q8, "Qwen4 prediction needs native KV")
+          require(backend.kvFormat != KvCacheType.Q8, "Qwen4 prediction needs native KV: leave --kv-cache q8 out")
           require(model.maxPass >= 2, "Qwen4 prediction needs room for two rows per pass")
           Some(NextToken.attention(gguf, config))
         else if automatic then Try(NextToken.attention(gguf, config)).toOption
@@ -542,8 +542,8 @@ private object LoadParts:
 
   def component[A](name: String)(build: => A): A =
     try build
-    catch case error: CudaError if MemoryFault.allocationFailed(error) =>
-      throw IllegalArgumentException(s"the $name does not fit in GPU memory. ${error.getMessage}", error)
+    catch case error: (RuntimeException & MemoryFault) if MemoryFault.allocationFailed(error) =>
+      throw IllegalArgumentException(s"the $name does not fit in ${error.memory}. ${error.getMessage}", error)
 
   final class WithoutPartner(cause: Throwable, val boundary: Option[DenseLoading.Boundary] = None) extends RuntimeException(Messages.text(cause), cause)
 

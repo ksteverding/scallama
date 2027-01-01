@@ -1,0 +1,31 @@
+{
+ "architecture": "llama",
+ "source": "https://huggingface.co/HuggingFaceTB/SmolVLM2-2.2B-Instruct/resolve/be92141c8d0ceb98596a923c308ac2bbb4a7c466/chat_template.json",
+ "licence": "Apache-2.0",
+ "bos": "<|im_start|>",
+ "eos": "<end_of_utterance>",
+ "specials": [
+  "<empty_output>",
+  "<end_of_utterance>",
+  "<fake_token_around_image>",
+  "<file_sep>",
+  "<filename>",
+  "<gh_stars>",
+  "<global-img>",
+  "<image>",
+  "<issue_closed>",
+  "<issue_comment>",
+  "<issue_start>",
+  "<jupyter_code>",
+  "<jupyter_output>",
+  "<jupyter_script>",
+  "<jupyter_start>",
+  "<jupyter_text>",
+  "<repo_name>",
+  "<reponame>",
+  "<|endoftext|>",
+  "<|im_end|>",
+  "<|im_start|>"
+ ],
+ "template": "<|im_start|>{% for message in messages %}{{message['role'] | capitalize}}{% if message['content'] is string %}{{': ' + message['content']}}{% else %}{% if message['content'][0]['type'] == 'image' %}{{':'}}{% else %}{{': '}}{% endif %}{% for line in message['content'] %}{% if line['type'] == 'text' %}{{line['text']}}{% elif line['type'] == 'image' %}{{ '<image>' }}{% endif %}{% endfor %}{% endif %}<end_of_utterance>\n{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}"
+}

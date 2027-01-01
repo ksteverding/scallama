@@ -3,13 +3,13 @@ package scallama.cuda
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
 import java.lang.foreign.{Arena, MemorySegment}
 import java.nio.{ByteBuffer, ByteOrder}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.gguf.{Dequant, GgmlType, TensorInfo}
 import scala.concurrent.duration.Duration
 import scala.util.{Random, Using}
 
-class Q4KSingletonRowsSuite extends munit.FunSuite:
-  override val munitTimeout = Duration(3, "min")
+class Q4KSingletonRowsSuite extends CardSuite:
+  override val cardLimit = Duration(3, "min")
   private val format = GgmlType.Q4_K
   private val rows = 9
 

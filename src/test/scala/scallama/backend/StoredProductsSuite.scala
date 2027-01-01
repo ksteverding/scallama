@@ -2,13 +2,13 @@ package scallama.backend
 
 import java.lang.foreign.Arena
 import scala.util.Using
-import scallama.{ExpertFixture, Fixtures, MadeUpGguf}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf}
 import scallama.MadeUpGguf.Tensor
 import scallama.cuda.CudaBackend
 import scallama.gguf.{Dequant, GgmlType}
 
-class StoredProductsSuite extends munit.FunSuite:
-  override val munitTimeout = scala.concurrent.duration.Duration(5, "min")
+class StoredProductsSuite extends CardSuite:
+  override val cardLimit = scala.concurrent.duration.Duration(5, "min")
   private val (rows, cols) = (48, 64)
 
   private def matrix(tpe: GgmlType): Tensor =

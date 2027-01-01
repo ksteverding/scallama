@@ -1,5 +1,6 @@
 package scallama.model.inkling2
 
+import scallama.Sizes
 import scallama.{dot, loop, sumOf}
 import java.util.Arrays
 
@@ -22,7 +23,7 @@ object SlotState:
     */
   def empty(c: Inkling2Config): SlotState =
     SlotState(
-      history = new Array[Float]((c.nConv - 1) * c.nSconvChannels),
+      history = new Array[Float](Sizes.elements(c.nConv - 1, c.nSconvChannels)),
       keys = Vector.empty,
       values = Vector.empty,
       positions = Vector.empty,
@@ -166,7 +167,7 @@ object Inkling2Attention:
         val pj = storedPositions(j)
         pj <= p && (!swa || p - pj < slidingWindow)
       }
-      val token = new Array[Float](nHead * headDim)
+      val token = new Array[Float](Sizes.elements(nHead, headDim))
       loop(nHead) { h =>
         val g = h / nRep
         // The bias table of this (token, head). Row e is the relative bias for distance e,
@@ -204,7 +205,7 @@ object Inkling2Attention:
     // back into the width of the layer, and the post-convolution smooths the result.
     val gated = attended.zip(q).map { (token, input) =>
       val gate = Inkling2Ops.matvec(layer.attnGate, nEmbd, nHead * headDim, input)
-      val out  = new Array[Float](nHead * headDim)
+      val out  = new Array[Float](Sizes.elements(nHead, headDim))
       loop(nHead * headDim) { i => out(i) = token(i) * Inkling2Ops.sigmoid(gate(i)) }
       out
     }

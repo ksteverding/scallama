@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import java.util.concurrent.atomic.AtomicBoolean
 import scallama.model.{DensePlacement, DenseRequest}
 import scallama.Top
 import scallama.backend.{Activation, AxisPositions, ByDistance, Closing, DeltaShape, ExpertBias, ExpertCacheUse, ExpertLoad, ExpertRouting, Footprint, Heads, KvCacheType, KvLayout, KvFormatNeeds, KvWrites, Loudness, MambaShape, MambaWeights, MemoryUse, StartProgress, RopePairing, Rotation, Span, SquaredExperts, StablePass}
@@ -97,7 +98,7 @@ final class CudaBackend(
     val libraryCode = DenseBudget.libraryAllowance(blas.isDefined)
     val admission = Fits.Target(arena, kvWanted, kvCacheType, footprint, dense, libraryCode)
     export admission.{choice, split}
-    val checking = sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1")
+    val checking = strictAdmission.get
     val meter = if checking || !exact then take(Nvml.meter(driver))(_.foreach(_.close())) else None
     /** What is kept on disk between runs is the compiled kernels and what was measured on
       * this device with them (`FileStore`). `SCALLAMA_CACHE_DIR` says where. If it is empty,
@@ -576,6 +577,9 @@ final class CudaBackend(
     () => blas.foreach(_.close()), arena.release, kernels.unload, driver.close)
 
 object CudaBackend:
+  /** Whether an allocation outside the memory plan is an error and not a warning. A test of what a user meets turns it off. */
+  private[scallama] val strictAdmission = AtomicBoolean(sys.env.get("SCALLAMA_TEST_DENSE_ADMISSION").contains("1"))
+
   // A first-start test needs an empty store of measurements.
   private[cuda] val trialStore: ScopedValue[FileStore] = ScopedValue.newInstance()
   // Pressure tests can limit just one arena without filling the device.

@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{Fixtures, PredictionFixture, Top}
+import scallama.{CardSuite, Fixtures, PredictionFixture, Top}
 import scallama.backend.{Backend, CheckingCpu, CpuBackend}
 import scallama.cuda.{CudaBackend, DeviceBudget}
 import scallama.gguf.{GgmlType, GgufFile}
@@ -8,7 +8,7 @@ import scala.io.Source
 import scala.util.Using
 
 /** The prediction layer of a dense Qwen3.5 and of Lightning (`PredictionLayer`) on small made-up models, and the passes that check what it drafts. */
-class PredictionLayerSuite extends munit.FunSuite:
+class PredictionLayerSuite extends CardSuite:
   private val text = Array.tabulate(61)(i => (i * 11 + i / 7 * 5) % 64)
   private val long = Array.tabulate(701)(i => (i * 13 + i / 5 * 3) % 64)
 

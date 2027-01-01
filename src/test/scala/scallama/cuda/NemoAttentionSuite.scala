@@ -1,12 +1,12 @@
 package scallama.cuda
 
-import scallama.{Fixtures, sumOf, withValue}
+import scallama.{CardSuite, Fixtures, sumOf, withValue}
 import scallama.Fixtures.upload
 import scallama.backend.{BlockChoice, CpuBackend, KvCacheType, KvLayout, MemorySize, Span}
 import scallama.cuda.CudaBackend.DevBuf
 import scala.util.Using
 
-class NemoAttentionSuite extends munit.FunSuite:
+class NemoAttentionSuite extends CardSuite:
   // A cold start compiles both the backend's kernels and the separate attention module.
   override def beforeAll(): Unit =
     if Fixtures.hasCuda then

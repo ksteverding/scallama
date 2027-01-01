@@ -603,7 +603,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     val pool    = pages.pool
     val behind  = used - pool.until
     val most    = pagesToCut(pool, used).toLong
-    val quarter = (behind + 4 * KvPool.Rows - 1).toLong / (4 * KvPool.Rows)
+    val quarter = Math.ceilDiv(behind.toLong, 4L * KvPool.Rows)
     val needed  = (rows - reserved + KvPool.Rows - 1) / KvPool.Rows
     val k        = math.max(math.min(math.max(needed, quarter), most), 0L)
     if k < 1 || k * KvPool.Rows < rows - reserved then false

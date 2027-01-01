@@ -1,6 +1,10 @@
 package scallama.cuda
 
-class DisturbedTrialsSuite extends munit.FunSuite:
+import scallama.CardSuite
+
+class DisturbedTrialsSuite extends CardSuite:
+  override def byTheClock = true
+
   test("when repeated runs stall, retry a complete balanced comparison once and leave the store alone") {
     val saved = MeasureStore(FileStore(None), "made up")
     val samples = Iterator.continually(Seq(100L, 100L, 400L, 400L)).flatten.flatMap(t => Seq(0L, t))

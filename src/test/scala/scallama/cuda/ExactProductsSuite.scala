@@ -3,12 +3,12 @@ package scallama.cuda
 import java.lang.foreign.Arena
 import java.lang.foreign.ValueLayout.{JAVA_BYTE, JAVA_FLOAT, JAVA_SHORT}
 import java.lang.Float.{floatToFloat16, floatToRawIntBits}
-import scallama.Fixtures
+import scallama.{CardSuite, Fixtures}
 import scallama.backend.Activation
 import scallama.gguf.{GgmlType, TensorInfo}
 import scala.util.{Try, Using}
 
-class ExactProductsSuite extends munit.FunSuite:
+class ExactProductsSuite extends CardSuite:
   test("CUDA copies handle overlapping and empty ranges") {
     assume(Fixtures.hasCuda, "requires CUDA")
     Using.resource(CudaBackend(exact = true)) { gpu =>
