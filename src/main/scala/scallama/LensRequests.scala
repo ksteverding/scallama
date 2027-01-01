@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.{GeneratedLens, Input, Lens, LensAsk, LensPlan, LensPositions, LensReading, LensWatch, Transformer, WatchFinding}
+import scallama.model.{GeneratedLens, Input, Lens, LensAsk, LensLayers, LensPlan, LensPositions, LensReading, LensWatch, Transformer, WatchFinding}
 import java.util.concurrent.CompletableFuture
 
 /** Readings of a lens ([[scallama.model.Lens]]), asked for by themselves or together with an answer. */
@@ -45,6 +45,19 @@ private[scallama] object LensRequests:
   private def prefix(engine: Engine, first: LensPlan, room: Int): Int =
     val layers = first.taps.map(_.layer)
     (1 to room).takeWhile(Lens.projections(engine.config, layers, _) <= MostProjections).length
+
+  /** What a stream reads while the answer is being written. A reading that is to show the whole conversation comes
+    * at the end. Until then one layer of it says what the model leans towards, five sixths of the way up. In a reply
+    * each of Qwen3 0.6B and Qwen3.5 0.8B nearly all that led there were whole words, and more than half were not yet
+    * the word that came. Two thirds of the way up, Qwen3 0.6B still had a quarter of pieces without meaning.
+    */
+  def writing(engine: Engine, ask: LensAsk): Option[LensAsk] = ask.positions match
+    case LensPositions.Generated                          => Some(ask)
+    case LensPositions.Conversation(_, reply) if reply > 0 =>
+      Lens.layers(engine.config, ask).toOption.map { layers =>
+        ask.copy(positions = LensPositions.Generated, layers = Some(LensLayers.Selected(Seq(layers(layers.length * 5 / 6)))), top = 1, watch = Nil)
+      }
+    case _ => None
 
   /** Other requests wait for just one position at a time. Limit each step, and keep at most
     * 256 positions for readers of the finish chunk. Later positions still go out as they come.

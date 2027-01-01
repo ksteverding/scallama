@@ -218,8 +218,9 @@ scallama lens --model qwen3:0.6b
 ```
 
 Open the address that it prints (`http://127.0.0.1:8081/`, or another port with `--port`), type a question and
-press Enter. The model first answers. The page then shows what you wrote and what the model wrote, as plain
-sentences on top and below that piece by piece. The chat template puts more around your question, which a button shows.
+press Enter. While the model answers, its reply appears as it is written, and under each piece of it what the model
+leaned towards for that place five sixths of the way through its layers. Then the page shows what you wrote and what the model
+wrote, as plain sentences on top and below that piece by piece. The chat template puts more around your question, which a button shows.
 
 - **Follow the text through the layers.** Under each word stands what the model leans towards at the chosen layer:
   in the prompt the next word, in the reply the word in that place. Move the layer, or press Play.

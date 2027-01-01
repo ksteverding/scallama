@@ -1,7 +1,7 @@
 package scallama.server
 
 import com.sun.net.httpserver.HttpExchange
-import scallama.{Args, Engine, EngineOptions, LensCommand, LensEnglish, LensPicture, LensRequests, Messages, Rejection, UsageError}
+import scallama.{Args, Engine, EngineOptions, LensCommand, LensEnglish, LensPicture, LensRequests, Messages, OutputHandover, Rejection, ResponsePart, UsageError}
 import scallama.model.{LensAsk, LensReading}
 import java.net.{InetAddress, InetSocketAddress, SocketException, URI, URLDecoder}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -46,11 +46,15 @@ private[scallama] final class LensLive(port: Int, engine: Engine, opts: Args, as
       case ("GET", "/beside")  => send(ex, 200, Html, LensPicture.besideAt("/?side=0", "/?side=1"))
       case ("POST", "/")       =>
         question(ex) match
-          case None        => send(ex, 400, Plain, s"A question has a 'prompt' of at most $MostBytes bytes and a whole number of 'tokens'.")
+          case None        => send(ex, 400, Plain, BadQuestion)
           case Some(asked) =>
             sides(side).set(answered(asked))
             ex.getResponseHeaders.set("Location", s"/?side=$side")
             ex.sendResponseHeaders(303, -1)
+      case ("POST", "/writing") =>
+        question(ex) match
+          case None        => send(ex, 400, Plain, BadQuestion)
+          case Some(asked) => writing(ex, asked, sides(side).set(_))
       case ("POST", "/english") =>
         if current then sides(side).set(inEnglish(sides(side).get))
         ex.getResponseHeaders.set("Location", s"/?side=$side")
@@ -63,6 +67,29 @@ private[scallama] final class LensLive(port: Int, engine: Engine, opts: Args, as
             send(ex, 200, "application/json", said.render())
       case _ => send(ex, 404, Plain, "There is only the page itself here.")
   }
+
+  /** Answers `asked` and sends the reply as it comes, in lines of JSON: the text, its pieces, and what the model
+    * leaned towards on the way to each of them. The last line says that the page has the whole reading. A window that
+    * was closed ends the answer, and the page keeps what it had.
+    */
+  private def writing(ex: HttpExchange, asked: Shown, keep: Shown => Unit): Unit =
+    headers(ex, "application/x-ndjson")
+    ex.sendResponseHeaders(200, 0)
+    def line(said: ujson.Obj): Unit =
+      ex.getResponseBody.write((said.render() + "\n").getBytes(UTF_8))
+      ex.getResponseBody.flush()
+    def visible(token: Int) = LensCommand.visible(engine.tokenizer.bytes(token))
+    val ring = OutputHandover(engine.servingLimits.handoverEntries, engine.servingLimits.handoverBytes, () => ())
+    try
+      keep(ring.reading({
+        case ResponsePart.Text(batch, _, readings) =>
+          val pieces = for reading <- readings; token <- reading.answer.toSeq.flatten if !engine.tokenizer.isSpecial(token); cell <- reading.cells; leaning <- cell.top.headOption yield
+            ujson.Obj("piece" -> visible(token), "leaning" -> visible(leaning.id), "probability" -> Math.exp(leaning.logProb), "right" -> (leaning.id == token))
+          line(ujson.Obj("text" -> batch.text, "pieces" -> pieces))
+        case _: ResponsePart.Sound => ()
+      })(answered(asked)))
+      line(ujson.Obj("done" -> true))
+    finally ring.close()
 
   private def answered(asked: Shown): Shown =
     engine.lens(LensCommand.withDefaultEffort(LensCommand.prompt(opts, asked.prompt), engine), LensCommand.replying(ask, asked.tokens).copy(top = ask.top.min(engine.config.vocabSize)))
@@ -104,6 +131,7 @@ private[scallama] object LensLive:
   private inline val Html  = "text/html; charset=utf-8"
   /** The longest question, chosen so that a long document still fits. */
   private inline val MostBytes = 1 << 20
+  private val BadQuestion = s"A question has a 'prompt' of at most $MostBytes bytes and a whole number of 'tokens'."
   private val Here = Set("127.0.0.1", "localhost")
 
   /** A name that another site made to mean this computer is not one of its own names. And a form or a script of
@@ -132,11 +160,14 @@ private[scallama] object LensLive:
       tokens <- form.get("tokens").flatMap(_.toIntOption).filter(_ >= 0)
     yield Shown(prompt, tokens)
 
-  private def send(ex: HttpExchange, status: Int, kind: String, text: String): Unit =
-    val bytes = text.getBytes(UTF_8)
+  private def headers(ex: HttpExchange, kind: String): Unit =
     ex.getResponseHeaders.set("Content-Type", kind)
     ex.getResponseHeaders.set("Cache-Control", "no-store")
     // No page of another site has this one in a frame.
     ex.getResponseHeaders.set("Content-Security-Policy", "frame-ancestors 'self'")
+
+  private def send(ex: HttpExchange, status: Int, kind: String, text: String): Unit =
+    val bytes = text.getBytes(UTF_8)
+    headers(ex, kind)
     ex.sendResponseHeaders(status, bytes.length)
     ex.getResponseBody.write(bytes)

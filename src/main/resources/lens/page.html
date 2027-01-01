@@ -124,6 +124,7 @@ th.here-col { outline: 2px solid var(--text); outline-offset: -2px; }
 .first { box-shadow: inset 0 0 0 2px var(--mark), inset 0 0 0 3px var(--page); font-weight: 700; }
 .among { box-shadow: inset 0 -3px 0 var(--mark), inset 0 -4px 0 var(--page); }
 tr.here th { color: var(--page); background: var(--quiet); }
+#so-far { margin: 0 0 8px; color: var(--text); font-size: 17px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 #delivered bdi, #steering bdi { white-space: pre-wrap; overflow-wrap: anywhere; }
 #steering { margin: 6px 0 12px; }
 #steering > div { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 6px 0; }
@@ -144,6 +145,13 @@ tr.here th { color: var(--page); background: var(--quiet); }
   <a id="second" href="/beside" hidden>Ask a second question beside it</a>
   <div id="problem" role="alert"></div>
 </form>
+<section id="writing" hidden>
+  <h2>The model is writing</h2>
+  <p id="so-far"></p>
+  <h2>What it leaned towards on the way</h2>
+  <div class="words"></div>
+  <p>The line under each word is what the model leaned towards for that place, five sixths of the way through its layers. Underlined, it already was the right word. All layers follow when the reply is done.</p>
+</section>
 <section id="said" aria-label="The question and the reply"></section>
 <section id="summary" hidden></section>
 <div id="controls">
@@ -618,12 +626,54 @@ if (live) {
   form.elements.prompt.value = live.prompt;
   form.elements.tokens.value = live.tokens;
   $("problem").textContent = live.problem ?? "";
-  form.addEventListener("submit", ({ submitter }) => {
-    const button = submitter ?? form.querySelector("button");
-    button.textContent = button.formNoValidate ? "Translating… without a card this takes minutes" : "Reading…";
+  form.addEventListener("submit", event => {
+    const button = event.submitter ?? form.querySelector("button");
+    button.textContent = button.formNoValidate ? "Translating… without a card this takes minutes" : "Reading your question…";
     for (const each of form.querySelectorAll("button")) each.disabled = true;
+    if (button.formNoValidate) return;
+    event.preventDefault();
+    follow(new URLSearchParams(new FormData(form)), button);
   });
   form.elements.prompt.addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
+}
+// The reply while it is being written. Then the page is loaded again, with the whole reading.
+async function follow(question, button) {
+  const place = $("writing"), words = place.querySelector(".words");
+  const show = ({ text, pieces }) => {
+    if (place.hidden) {
+      place.hidden = false;
+      for (const old of ["said", "controls", "text-view", "word", "box"]) $(old).hidden = true;
+      for (const old of document.querySelectorAll(".scale, .scale ~ p")) old.hidden = true;
+    }
+    // Nothing more comes once the last piece is there and every layer is being read.
+    button.textContent = "Writing…";
+    clearTimeout(quiet);
+    quiet = setTimeout(() => button.textContent = "Reading all layers…", 2000);
+    $("so-far").append(text);
+    for (const { piece, leaning, probability, right } of pieces) {
+      const word = make("span", make("span", piece), make("span", leaning));
+      word.className = "text-token" + (right ? " same" : "");
+      word.lastChild.style.setProperty("--p", probability);
+      words.append(word);
+    }
+  };
+  let quiet, done = false;
+  try {
+    const answer = await fetch("/writing?side=" + live.side, { method: "POST", body: question });
+    const lines = answer.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = "", part; answer.ok && !(part = await lines.read()).done;) {
+      const whole = (rest + part.value).split("\n");
+      rest = whole.pop();
+      for (const line of whole.map(line => JSON.parse(line))) if (line.done) done = true; else show(line);
+    }
+  } catch { /* The program has ended, or the connection to it. */ }
+  clearTimeout(quiet);
+  if (done) location.replace("/?side=" + live.side);
+  else {
+    $("problem").textContent = "The reply broke off. Is scallama still running? Load this page again to see your last question.";
+    button.textContent = "Ask";
+    for (const each of $("ask").querySelectorAll("button")) each.disabled = false;
+  }
 }
 if (summary) {
   $("summary").append(...summary.map(line => make("div", line)));

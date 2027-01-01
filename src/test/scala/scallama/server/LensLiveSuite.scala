@@ -1,6 +1,6 @@
 package scallama.server
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException}
 import java.net.{URI, URLEncoder}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -69,6 +69,47 @@ class LensLiveSuite extends munit.FunSuite:
       assert(tooLong("live")("problem").str.nonEmpty && tooLong("columns").arr.isEmpty)
       assertEquals(Seq("prompt=&tokens=2", "prompt=a&tokens=x", "tokens=2").map(post(_).statusCode), Seq(400, 400, 400))
       assertEquals(get("v1/models").statusCode, 404)
+    }
+  }
+
+  test("the reply comes piece by piece with what the model leaned towards, and then the page has the whole reading") {
+    live { (engine, page) =>
+      def asked(path: String, form: String, out: ByteArrayOutputStream = ByteArrayOutputStream()): (Int, String) =
+        val exchange = new HttpIngressSuite.Exchange(path, ByteArrayInputStream(form.getBytes(UTF_8)), out):
+          override def getRequestMethod: String = if form.isEmpty then "GET" else "POST"
+        for (name, value) <- Seq("Host" -> "127.0.0.1:8081", "Origin" -> "http://127.0.0.1:8081") do exchange.requestHeaders.set(name, value)
+        page.route(exchange)
+        (exchange.status, out.toString(UTF_8))
+      def shown(side: Int) = drawn(asked(s"/?side=$side", "")._2)
+
+      asked("/?side=1", "prompt=rainy&tokens=3"): Unit
+      val whole = shown(1)
+      val (status, said) = asked("/writing?side=0", "prompt=rainy&tokens=3")
+      val lines = said.linesIterator.map(ujson.read(_)).toVector
+      assertEquals((status, lines.last), (200, ujson.Obj("done" -> true): ujson.Value))
+      assertEquals(shown(0)("cells"), whole("cells"), "the same page as without the pieces")
+
+      // The pieces are those of the reply, each with the first word of the layer five sixths of the way up.
+      val reading = engine.lens(Prompt.Raw("rainy"), LensCommand.replying(ask, 3)).fold(e => fail(e.message), identity)
+      val layers  = reading.cells.map(_.layer).distinct.sorted
+      val layer   = layers(layers.length * 5 / 6)
+      val visible = (token: Int) => LensCommand.visible(engine.tokenizer.bytes(token))
+      val answer  = reading.answer.getOrElse(Nil)
+      val pieces  = lines.init.flatMap(_("pieces").arr)
+      assertEquals(lines.init.map(_("text").str).mkString, engine.tokenizer.decode(answer.filterNot(engine.tokenizer.isSpecial)))
+      assertEquals(pieces.map(_("piece").str), answer.filterNot(engine.tokenizer.isSpecial).map(visible).toVector)
+      val leaning = reading.cells.filter(cell => cell.layer == layer && cell.position >= reading.prompt.length - 1).sortBy(_.position)
+        .zip(answer).collect { case (cell, token) if !engine.tokenizer.isSpecial(token) => visible(cell.top.head.id) }
+      assertEquals(pieces.map(_("leaning").str), leaning.toVector)
+
+      // A window that is closed while the reply comes ends it. The page keeps what it had and takes the next question.
+      val closed = new ByteArrayOutputStream:
+        override def flush(): Unit = throw IOException("the window was closed")
+      intercept[IOException](asked("/writing?side=0", "prompt=edcb&tokens=3", closed))
+      assertEquals(shown(0)("live")("prompt").str, "rainy")
+      assertEquals(asked("/writing?side=0", "prompt=edcb&tokens=1")._1, 200)
+      assertEquals(shown(0)("live")("prompt").str, "edcb")
+      assertEquals(asked("/writing?side=0", "prompt=&tokens=1")._1, 400)
     }
   }
 

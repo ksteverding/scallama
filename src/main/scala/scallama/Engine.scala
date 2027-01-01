@@ -295,7 +295,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
       _       <- logProbsRefusal(native, spoken = false)
       grammar <- constraints.sampler(native)
       encoded <- prompts.encode(native)
-      live     = native.lens.filter(a => a.positions == LensPositions.Generated && OutputHandover.current.isDefined)
+      live     = native.lens.filter(_ => OutputHandover.current.isDefined).flatMap(LensRequests.writing(this, _))
       reading <- live.traverse(LensRequests.stream(this, loaded.decoder.get, encoded.inputs, _))
       lens    <- native.lens.filterNot(live.contains).traverse(LensRequests.beside(this, encoded.inputs, _, native.cacheSalt))
       rests    = if config.remembers then Job.resting(encoded.inputs, prompts.stopTokens) else Nil
