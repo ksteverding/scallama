@@ -66,6 +66,7 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 - Packages respect the import boundaries of [docs/design.md](design.md).
 - A hosted workflow (`.github`) runs GitHub's own actions only, each named by the commit of its release; another program comes from the signed archive of the runner's system, or is checked against a digest written in its step.
 - A hosted workflow starts sbt with `--server`. Otherwise the process that an earlier step left behind answers, without the card and without the part of the tests that the step names, and all that needs a card skips. The job also fails when no test ran a kernel (`lib64/used`).
+- The hosted workflow runs every `test_*.py` of `tools`, found by its name. A test that nothing starts breaks without being noticed.
 - Paths, Scala source files, and test suites referenced in active docs exist, and referenced scripts are executable.
 - The `git archive` source export includes the public project, excludes internal records (`.gitattributes`), contains no links to excluded files, and names other engines only for compatibility and credit, never to compare.
 - The README and the public pages link only to files that the packed archive of `sbt dist` holds; a source file is named as code.

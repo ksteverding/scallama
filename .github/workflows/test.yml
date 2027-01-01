@@ -39,6 +39,14 @@ jobs:
           "$RUNNER_TEMP/templates/bin/pip" install --quiet --only-binary :all: --require-hashes --requirement tools/measure/template-requirements.txt
           sbt --server -batch cpuExpertClasspath
           "$RUNNER_TEMP/templates/bin/python" tools/measure/template_check.py --published --cases 1000
+      # Found by their names, folder by folder, so that a new one needs no entry here.
+      - name: Test the Python tools
+        run: |
+          git ls-files 'tools/*test_*.py' | xargs -n 1 dirname | sort -u > "$RUNNER_TEMP/folders"
+          test -s "$RUNNER_TEMP/folders"
+          while read -r folder; do
+            "$RUNNER_TEMP/templates/bin/python" -m unittest discover -s "$folder" -p 'test_*.py' < /dev/null
+          done < "$RUNNER_TEMP/folders"
       - name: Pack the archive
         run: sbt --server -batch dist
 

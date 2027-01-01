@@ -12,7 +12,7 @@ Use `testFull` after editing CUDA kernels: the incremental `test` task can reuse
 after a change to `kernels.cu`.
 
 The tools under `tools/measure` have Python tests of their own. They need no GPU and no
-models, and `testFull` runs only one case of them, so run them by hand after a change there:
+models. The hosted workflow runs them all, `testFull` only one case of them, so run them by hand after a change there:
 
 ```sh
 python3 -B -m unittest discover -s tools/measure -p 'test_*.py'

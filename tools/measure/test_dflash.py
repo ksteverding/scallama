@@ -116,3 +116,7 @@ class DFlashTest(unittest.TestCase):
             self.assertIn("Stop.", report)
             dflash.run(args)
             self.assertEqual(popen.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

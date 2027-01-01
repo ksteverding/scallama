@@ -251,3 +251,7 @@ class EmbeddingBenchmarkTest(unittest.TestCase):
             path.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, "token counts differ"):
                 bench.table(folder)
+
+
+if __name__ == "__main__":
+    unittest.main()

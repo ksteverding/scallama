@@ -117,3 +117,7 @@ while true; do sleep 0.05; done
             with patch.object(speed, "ROOT", root), speed.server("fixture", 8192, log, 5):
                 pass
             self.assertIn("kernel 12 calls", log.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

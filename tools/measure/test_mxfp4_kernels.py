@@ -10,53 +10,26 @@ import unittest
 
 from mxfp4 import decode
 
-HEADER = Path(__file__).resolve().parents[2] / "src/main/resources/kernels"
+ROOT = Path(__file__).resolve().parents[2]
+# The kernels, and the types and functions of a card as the software card has them.
+HEADERS = [ROOT / "src/main/resources/kernels", ROOT / "tools/softcard/include"]
 HARNESS = """
-#include <cmath>
-#include <cstdint>
-#include <cstring>
-#define __device__
-#define __forceinline__ inline
-using u8 = unsigned char;
-using std::isinf;
-struct uint4 { unsigned x,y,z,w; };
-uint4 make_uint4(unsigned x, unsigned y, unsigned z, unsigned w) { return {x,y,z,w}; }
-float __uint_as_float(unsigned v) { float f; std::memcpy(&f, &v, 4); return f; }
-
-// The integer intrinsics select four bytes from hi:lo, or shift it by up to 32 bits.
-unsigned __byte_perm(unsigned lo, unsigned hi, unsigned selector) {
-    const uint64_t both = (uint64_t(hi) << 32) | lo;
-    unsigned result = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        const unsigned byte = (selector >> (4 * i)) & 7;
-        result |= unsigned((both >> (8 * byte)) & 255) << (8 * i);
-    }
-    return result;
-}
-unsigned __funnelshift_rc(unsigned lo, unsigned hi, unsigned shift) {
-    return unsigned(((uint64_t(hi) << 32) | lo) >> (shift < 32 ? shift : 32));
-}
-
-// Finite binary16 scales for Q4_0, including subnormals.
-using __half = unsigned short;
-__half __ushort_as_half(unsigned short h) { return h; }
-float __half2float(__half h) {
-    const int e = (h >> 10) & 31;
-    const float v = std::ldexp(float((h & 1023) + (e ? 1024 : 0)), e ? e - 25 : -24);
-    return h & 32768 ? -v : v;
-}
+#include "device.h"
+#include "cuda_fp16.h"
+typedef unsigned char u8;
+typedef signed char s8;
 #include "mxfp4.cuh"
 
 template <int N> float unpack_block(const u8* src, bool safe, float* dst, signed char* codes, unsigned* packed) {
-    for (int i = 0; i < 32; ++i) dst[i] = nib_value<N>(src, i);
+    for (int i = 0; i < 32; ++i) dst[i] = nib_value<N>(src, 0, i);
     for (int h = 0; h < 2; ++h) {
         auto v = N == 39 ? mx_half_block(src, h) : nib_half_block<N>(src, h);
-        std::memcpy(codes + 16 * h, &v, 16);
+        memcpy(codes + 16 * h, &v, 16);
     }
     float scale;
     unsigned words[4];
     nib_load_block<N>(src, N == 39 || !(uintptr_t(src) & 1), safe, scale, words);
-    std::memcpy(packed, words, 16);
+    memcpy(packed, words, 16);
     return scale;
 }
 
@@ -74,7 +47,7 @@ class Mxfp4Kernels(unittest.TestCase):
             cpp = Path(tmp, "unpack.cpp")
             cpp.write_text(HARNESS)
             so = Path(tmp, "unpack.so")
-            subprocess.run(["c++", "-std=c++17", "-O2", "-fno-strict-aliasing", "-shared", "-fPIC", "-I", str(HEADER),
+            subprocess.run(["c++", "-std=c++20", "-O2", "-w", "-fno-strict-aliasing", "-shared", "-fPIC", *(f"-I{folder}" for folder in HEADERS),
                             str(cpp), "-o", str(so)], check=True)
             unpack = ctypes.CDLL(str(so)).unpack
             unpack.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_bool, ctypes.POINTER(ctypes.c_float),
