@@ -238,9 +238,9 @@ private[model] final class LayerMemory[B <: Backend & Singleton](val backend: B,
   /** Goes back to the last mark: what the sequence remembers becomes that mark's state again before it
     * reads on (`restore`). Returns the mark's position.
     */
-  def windBack(): Int =
+  def windBack(): WoundBack =
     ahead = true
-    lastMark
+    WoundBack.to(lastMark)
 
   def restore(): Unit = if ahead then
     for state <- live do last.fold(clear(state))(m => remember(m.state, state))

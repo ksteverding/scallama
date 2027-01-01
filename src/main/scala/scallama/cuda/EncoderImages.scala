@@ -31,7 +31,7 @@ private[cuda] object EncoderImages:
     val half = Overrides.halfRows(halfRows)
     val tileWarps = sys.env.get("SCALLAMA_ROW_TILE_WARPS").flatMap(_.toIntOption)
     private val MeasuredAs = 2
-    private def key(program: String) = Seq(driver.card, driver.computeCapability, Nvrtc.version, program, exact,
+    private def key(program: String) = Seq(driver.card.key, driver.computeCapability, Nvrtc.version, program, exact,
       gemmMinBatch, MeasuredAs, s"q4=${kernels.q4Singleton.key}").mkString("|")
     // Gemma 4 12B, Qwen4, and Gemma 4 or Qwen3.5 MoE share the wide kernels but compare different routes.
     val source = KernelCache.decoderKey(key(kernels.sources), kernels.scoreCap) +

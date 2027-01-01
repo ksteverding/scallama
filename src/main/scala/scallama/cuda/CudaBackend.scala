@@ -124,7 +124,7 @@ final class CudaBackend(
     // The two sets for a few requests are compared while serving, and the faster one is
     // kept (`Adaptive`).
     val saidThrottled = Overrides.throttled(powerThrottled)
-    val atWork      = PowerLimit.store(measurements, driver.card, model.map(KernelCache.decoderKey(_, scoreCap)), PowerLimit.setLimit(driver), reporting = reporting)
+    val atWork      = PowerLimit.store(measurements, driver.card.key, model.map(KernelCache.decoderKey(_, scoreCap)), PowerLimit.setLimit(driver), reporting = reporting)
     val powerLimit  = take(Option.unless(exact)(PowerLimit(driver.pciBusId, atWork, saidThrottled)))(_.foreach(_.close()))
     val adaptive    = take(Adaptive.when(!exact && !stableBatching && adapting && saidThrottled.isEmpty, driver.pciBusId, atWork, powerLimit.exists(_.throttled)))(_.foreach(_.close()))
     lazy val expertHistory = ExpertHistory.forFiles(kept, expertFiles, calibration.source)

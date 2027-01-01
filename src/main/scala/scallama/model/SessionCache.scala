@@ -363,7 +363,7 @@ private[model] final class SessionCache[B <: Backend & Singleton](
     * since every page is where it was written. Where the sequence cannot reach `position`, it
     * begins anew (`rewound`).
     */
-  def windBack(position: Int): Int =
+  def windBack(position: Int): WoundBack = WoundBack.to:
     if damage.isDefined then
       if released && remade() then rewound() else 0
     else if away.nonEmpty && !returned(position) then rewound()

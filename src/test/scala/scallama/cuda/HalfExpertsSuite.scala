@@ -105,6 +105,9 @@ class HalfExpertsSuite extends CardSuite:
           val set     = gpu.experts(gate, up, down, used)
           gpu.prefetch(0L)
           assert(s.kernels.usesFloat16(set))
+          // The square of an input without a bound can be above the largest float16.
+          assert(!s.kernels.usesFloat16(DevExperts(1, up, up, down, used, ungated = true, uncapped = true)))
+          assert(s.kernels.usesFloat16(DevExperts(1, up, up, down, used, ungated = true)))
           val n = ExpertTiles.SliceSlots / used + 77
           // Two experts have most rows, the others a few.
           val input = Fixtures.randomVector(n * dim, 5)

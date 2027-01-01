@@ -109,11 +109,11 @@ object SingletonPassProbe:
     require(done, gpu.afterWork.mkString("\n"))
 
   def main(args: Array[String]): Unit =
-    val (card, limit) = Using.resource(Driver())(driver => (driver.card, PowerLimit.setLimit(driver)))
+    val (card, limit) = Using.resource(Driver())(driver => (driver.card.key, PowerLimit.setLimit(driver)))
     def stored = PowerLimit.store(FileStore.byDefault, card, Some(model), limit)
     args.head match
       case "unidentified" =>
-        require(card.endsWith("|unidentified"))
+        require(card.contains("|unidentified|"))
         val measurement = "test product route"
         Using.resource(CudaBackend(model = Some(model))) { gpu =>
           gpu.remembered(measurement) = "wide"

@@ -3,11 +3,10 @@ package scallama.cuda
 import java.util.concurrent.Executors
 import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.concurrent.duration.*
-import scala.util.Try
 
 /** The runtime compiler and headers suffice. No CUDA context, driver or GPU is opened. */
-class Mxfp4SourceSuite extends munit.FunSuite:
-  override val munitTimeout = 15.minutes
+class Mxfp4SourceSuite extends PtxSuite:
+  override val cardLimit = 15.minutes
   private val integer = (1 to 8).map(n => s"n$n") ++ Seq("routed", "grouped")
   private val products = Seq("matmul_mxfp4", "matmul_mxfp4_pairs", "dequant_mxfp4", "matmul_bf16", "dequant_bf16",
     "bf16_qkv_bias_row", "bf16_bias_residual_row", "add_qkv_bias_row", "expert_route", "expert_route_exact", "expert_route_sigmoid", "expert_gated_quantize", "expert_gated_bias", "expert_mix_bias", "attention", "attention_f16", "causal_softmax_f16", "attention_merge", "norm_quantize_half") ++
@@ -48,9 +47,7 @@ class Mxfp4SourceSuite extends munit.FunSuite:
   private final case class Job(target: CompileTarget, file: String, names: Seq[String], defines: Map[String, String] = Map.empty)
 
   test("NVRTC emits all dispatch symbols for every capability of the installed compiler") {
-    val available = Try(Nvrtc.supportedArchs.getOrElse(Seq(52, 61, 75, 80))).toOption
-    assume(available.isDefined, "requires the CUDA runtime compiler")
-    val jobs = available.get.map(arch => CompileTarget(arch / 10, arch % 10)).flatMap { target =>
+    val jobs = compilerTargets.map(arch => CompileTarget(arch / 10, arch % 10)).flatMap { target =>
       common.map((file, names) => Job(target, file, names, if file == "kernels.cu" then everyGroup else Map.empty)) ++
         Option.when(target.hasIntegerTensorCores)(Job(target, "tensor.cu", tiles ++ addedTiles, everyGroup)) ++
         // With 16-bit inputs the instructions change at 6.1 and 8.0 only.
@@ -88,7 +85,7 @@ class Mxfp4SourceSuite extends munit.FunSuite:
     finally pool.shutdownNow(): Unit
 
   test("each group of added formats compiles alone, with all entry points of its own formats and none of another group's") {
-    assume(Try(Nvrtc.supportedArchs).isSuccess, "requires the CUDA runtime compiler")
+    assert(compilerTargets.nonEmpty)
     val modules = Seq(("kernels.cu", Map.empty[String, String], addedProducts),
       ("kernels.cu", Map("WIDE_INPUT" -> "1"), addedWide ++ addedWideTiles), ("tensor.cu", Map.empty[String, String], addedTiles))
     val jobs = for group <- KernelRows.Added.values.toSeq; (file, defines, names) <- modules yield

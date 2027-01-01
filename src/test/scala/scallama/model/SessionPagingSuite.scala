@@ -118,7 +118,7 @@ abstract class SessionPagingTests(format: KvCacheType) extends CardSuite:
     assert(sc.cutAway >= 3 * KvPool.Rows, s"${sc.cutAway} rows were taken out")
     assert(sc.out.get.hostBytes > 0, "pages are out beyond the cache")
     // Winding back into the newest rows keeps the pool, and the sequence goes on from there.
-    assertEquals(sc.windBack(1390), 1390)
+    assertEquals(sc.windBack(1390).position, 1390)
     assert(sc.pool.isDefined)
     walk(sc, 1390, 1430)
     assert(turned == 0 && sc.pool.isDefined)
@@ -131,7 +131,7 @@ abstract class SessionPagingTests(format: KvCacheType) extends CardSuite:
     walk(sc, 300, 800)
     val out = sc.out.get
     assert(out.hostBytes > 0, "pages are out beyond the cache")
-    assertEquals(sc.windBack(200), 0)
+    assertEquals(sc.windBack(200).position, 0)
     assert(sc.pool.isEmpty && sc.out.isEmpty && sc.cutAway == 0)
     assert(out.hostBytes == 0, "the pages the pool held out are closed")
     assert(turned == 0)

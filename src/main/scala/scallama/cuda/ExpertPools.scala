@@ -19,7 +19,7 @@ private object ExpertPools:
         cap.fold("")(bytes => s" and the expert cache cap has $bytes bytes left")
     }
 
-  def slots(sizes: Seq[Size], staging: Long, free: Long, outstanding: Long, cap: Option[Long], libraryCode: Long = 0L, page: => Long = 1L): Seq[Int] =
+  def slots(sizes: Seq[Size], staging: Long, free: Long, outstanding: Long, cap: Option[Long], libraryCode: Long, page: => Long): Seq[Int] =
     val payload = sizes.map(s => s.count * s.bytes).sum
     val floor   = minimum(sizes)
     shortage(floor, free, cap).foreach(reason => throw IllegalArgumentException(reason))
@@ -97,7 +97,7 @@ private object ExpertPools:
   /** The same sizes for when the workspace must be allocated. If there are none to try, the
     * card is short of memory.
     */
-  def workspaceOrShortage(available: Long, libraryCode: Long, page: Long, pending: Iterator[Int] = Iterator.empty): Seq[Long] =
+  def workspaceOrShortage(available: Long, libraryCode: Long, page: Long, pending: Iterator[Int]): Seq[Long] =
     val sizes = if libraryCode == 0 then workspace(available, 0L) else workspace(available - tables(pending, page), libraryCode, page)
     if sizes.isEmpty then throw CudaError("no device memory left for the expert workspace", outOfMemory = true)
     sizes

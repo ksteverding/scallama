@@ -1,11 +1,10 @@
 package scallama.cuda
 
-import scallama.{CardSuite, SoftCard}
 import scallama.Fixtures.{f32Tensor, hasCuda, randomVector, relativeError}
 import scallama.backend.{Backend, CpuBackend, KeptAfter, MambaShape, MambaWeights, Span}
 import scala.util.Using
 
-class MambaCudaSuite extends CardSuite:
+class MambaCudaSuite extends PtxSuite:
   // Several backends, each of which compiles its kernels on a machine that never ran them.
   override val cardLimit = scala.concurrent.duration.Duration(5, "min")
 
@@ -106,10 +105,7 @@ class MambaCudaSuite extends CardSuite:
     }
 
   test("NVRTC builds the three Mamba kernels with the launch signatures on each supported target") {
-    assume(!SoftCard.present, SoftCard.Reason)
-    val available = scala.util.Try(Nvrtc.supportedArchs).toOption
-    assume(available.isDefined, "requires NVRTC")
-    val targets = available.get.getOrElse(Seq(52, 61, 75, 80))
+    val targets = compilerTargets
     assert(targets.nonEmpty)
     println(s"Mamba NVRTC ${Nvrtc.version} targets ${targets.mkString(" ")}")
     val file = "mamba.cu"

@@ -9,7 +9,7 @@ private[cuda] trait CudaTuning extends Backend:
 
   /** Device identity is common to both loads. Their compiled kernels may differ. */
   private[scallama] def draftDevice: Option[String] = setup.driver.tuningDevice.map(_ =>
-    FileStore.key(setup.driver.card, setup.blas.map(_.version).toString))
+    FileStore.key(setup.driver.card.key, setup.blas.map(_.version).toString))
   private[scallama] def draftKernels: String = setup.calibration.source
 
   // An allocation failure can stop the entire calibration, a disturbance just one shape.

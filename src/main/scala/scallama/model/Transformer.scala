@@ -152,13 +152,14 @@ final class Transformer private[model] (val backend: Backend, private[model] val
         if keep >= position then position
         else
           recurrentState.keepMarks(keep)
-          recurrentState.windBack()
+          recurrentState.windBack().position
       }
       val winded = keys.windBack(left); if !keys.usable then throw new IllegalStateException("the sequence's cache could not be made anew")
       // A cache that had to begin anew also winds back the memory of linear attention.
-      try keepPrefix(if winded < left && memory.nonEmpty then { recurrentState.keepMarks(winded); recurrentState.windBack() } else winded) finally settle()
+      try keepPrefix(if winded.position < left && memory.nonEmpty then { recurrentState.keepMarks(winded.position); recurrentState.windBack() } else winded) finally settle()
 
-    private def keepPrefix(left: Int): Int =
+    private def keepPrefix(wound: WoundBack): Int =
+      val left = wound.position
       // Releasing a page may fail after its mapping has already been removed.
       history.truncate(left); places.takeInPlace(left)
       host.foreach(_.truncate(left))

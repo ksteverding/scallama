@@ -164,14 +164,14 @@ class ExpertCacheSuite extends CardSuite:
     val mib = 1L << 20
     val size = ExpertPools.Size(24 * mib, 128, 8)
     val free = 9 * (1L << 30) + 511 * mib
-    assertEquals(ExpertPools.slots(Seq(size), 3L << 30, free, 8L << 30, None), Seq(8))
+    assertEquals(ExpertPools.slots(Seq(size), 3L << 30, free, 8L << 30, None, 0L, 1L), Seq(8))
     val mixed = Seq(size, ExpertPools.Size(mib, 16, 2))
     val floor = (8 * 24 + 2) * mib
-    assertEquals(ExpertPools.slots(mixed, 3L << 30, floor, 8L << 30, None), Seq(8, 2))
+    assertEquals(ExpertPools.slots(mixed, 3L << 30, floor, 8L << 30, None, 0L, 1L), Seq(8, 2))
     for (live, cap) <- Seq((floor - 1, None), (floor, Some(floor - 1))) do
-      val error = intercept[IllegalArgumentException](ExpertPools.slots(mixed, 3L << 30, live, 0, cap))
+      val error = intercept[IllegalArgumentException](ExpertPools.slots(mixed, 3L << 30, live, 0, cap, 0L, 1L))
       assert(error.getMessage.contains(s"one token needs at least $floor bytes"), error.getMessage)
-    assertEquals(ExpertPools.slots(Seq(size), 0L, 11 * size.bytes, 0L, Some(Long.MaxValue)), Seq(11))
+    assertEquals(ExpertPools.slots(Seq(size), 0L, 11 * size.bytes, 0L, Some(Long.MaxValue), 0L, 1L), Seq(11))
   }
 
   test("CUDA load fills the cache or leaves the first lookup room beside a KV that grows to its full size") {

@@ -51,8 +51,8 @@ final class Driver(deviceIndex: Int = 0) extends AutoCloseable with DeviceBlocks
   private[cuda] def bind(): Unit = state.bind()
   private[cuda] def tuningDevice: Option[String] = state.tuningDevice
   private[cuda] lazy val limits = Nvml.meter(this).map(m => Using.resource(m)(_.limits)).getOrElse(None -> None)
-  private[cuda] lazy val card: String =
-    tuningDevice.fold(state.card)(_ => TimingDevice(state.card, limits._1, Runtime.getRuntime.availableProcessors(), HostMemory.cpuQuota).key)
+  private[cuda] lazy val card: TimingDevice =
+    TimingDevice(state.card, tuningDevice.flatMap(_ => limits._1), Runtime.getRuntime.availableProcessors(), HostMemory.cpuQuota)
   private val UnsupportedPtxVersion = 222
 
   /** Reports free and total device memory in bytes. On a device that shares the host's

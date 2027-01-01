@@ -241,6 +241,13 @@ class StyleSuite extends munit.FunSuite:
 
   test("a map that keeps its order is a VectorMap: a ListMap walks all its entries each time, and a model file has thousands") { limit("ListMap") }
 
+  test("tokens are ranked by Top: a ranking written by hand has its own order for equal scores and for NaN") {
+    val byHand = """\bsort(By|With)\b[^\n]*\blogits?\(""".r
+    assume(Files.isDirectory(root), "the sources are not where the tests run")
+    assertEquals(sources.filter(s => s.name != "Top.scala" && byHand.findFirstIn(s.code).isDefined).map(_.name), Nil)
+    assert(byHand.findFirstIn("ids.sortBy(i => (-logits(i), i))").isDefined)
+  }
+
   test("no casts and no type tests") {
     limit("asInstanceOf")
     limit("isInstanceOf")

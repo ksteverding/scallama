@@ -300,6 +300,28 @@ class DraftRoundSuite extends munit.FunSuite:
     }
   }
 
+  test("an answer that ends takes its luck with drafts along, and leaves the times to the next one") {
+    modelFile(94, everywhere = true, assistant = true) { file =>
+      Using.resource(CpuBackend()) { cpu =>
+        val target = Transformer(cpu, file, maxBatch = context)
+        val block  = new Proposer[target.type]:
+          val model: target.type = target
+          override def alone: Boolean = true
+          override def whole: Boolean = true
+          def draftBatch(starts: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit = ()
+        val (length, work) = (DraftLength(), DraftLength.Work(1, 0, dense = false))
+        val ahead = Drafting[target.type](block, options, Set.empty, length)
+        for _ <- 1 to 80 do
+          val k = length.choose(work, 7, whole = true)
+          length.passed(DraftLength.Round(work, k), if k == 0 then 100L else 200L)
+          for place <- 0 until k do length.checked(place, wasKept = true)
+        assert(length.best(work).exists(_ > 0.03))
+        ahead.forget(Answer(file, CompletionRequest(Prompt.Raw("bcd"), greedy, 5)).job)
+        assertEquals(length.best(work), Some(0.01))
+      }
+    }
+  }
+
   test("a proposer that gives its memory back in the middle of a draft leaves the tokens it has made to the check") {
     modelFile(94, everywhere = true, assistant = true, constantOutput = true) { file =>
       Using.resource(CpuBackend()) { cpu =>

@@ -9,7 +9,8 @@
 // These give garbage every time, where a card gives it now and then:
 //  - device and shared memory that nothing has written (0x7f bytes: NaN or a huge number),
 //  - shared memory read before `cp.async` was waited for,
-//  - a result that depends on the order of threads or blocks (every second one runs backwards).
+//  - a result that depends on the order of threads or blocks (every second one runs backwards, and
+//    in every second pair a warp goes ahead of the others as far as it can).
 #include <dlfcn.h>
 #include <algorithm>
 #include <setjmp.h>
@@ -201,13 +202,21 @@ bool releaseWarp(int w) {
     }
     running = &fibers[0]; fail(("its threads wait for each other:" + places).c_str(), fibers[0].line);
 }
-void runBlock(bool backwards) {
+void runBlock(unsigned order) {
+    const bool backwards = order & 1, ahead = order & 2;
     sharedHere.clear();
     for (int i = 0; i < count; i++) { fibers[i].state = Ready; fibers[i].copies.clear(); fibers[i].groups = 0; }
     const int warpCount = (count + 31) / 32;
     for (;;) {
         int done = 0, waiting = 0; sum = 0; bool one = true;
-        for (int k = 0; k < count; k++) { Fiber& f = fibers[backwards ? count - 1 - k : k]; if (f.state == Ready) resume(f); }
+        // Threads that all go to the next point of waiting read what they share before one of them writes there again. A warp
+        // that is ahead of the others, up to where it has to wait for them, does not leave them that time.
+        for (int k = 0; k < count; k++) {
+            const int i = backwards ? count - 1 - k : k, w = i / 32;
+            if (fibers[i].state == Ready) resume(fibers[i]);
+            const bool last = k == count - 1 || (backwards ? i - 1 : i + 1) / 32 != w;
+            if (ahead && last) while (releaseWarp(w)) for (int j = w * 32; j < count && j / 32 == w; j++) if (fibers[j].state == Ready) resume(fibers[j]);
+        }
         for (int i = 0; i < count; i++) {
             const Fiber& f = fibers[i]; done += f.state == Done;
             // Warps may come to a barrier at different places (q8_crew.cuh does), the threads of a warp may not.
@@ -299,7 +308,7 @@ int launch(const Launch& l, void** args) {
             const size_t b = turned ? grid - 1 - k : k;
             if (dynamic) memset(dynamic, Garbage, l.shared + sizeof(soft::Fence));
             for (int i = 0; i < count; i++) fibers[i].self.block = {(unsigned)(b % l.x), (unsigned)(b / l.x % l.y), (unsigned)(b / l.x / l.y)};
-            runBlock(b & 1);
+            runBlock((unsigned)(b + launches));
             fences((const char*)dynamic, l.shared);
         }
     else for (Fiber& f : fibers) f.begun = false; // their stacks are left where they were

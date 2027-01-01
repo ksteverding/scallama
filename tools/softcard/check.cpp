@@ -53,6 +53,16 @@ extern "C" __global__ void past_by_pointer(const int* in, int* out, int n) {
 }
 extern "C" __global__ void wide_shift(const int* in, int* out, int n) { out[threadIdx.x] = 1u << (threadIdx.x + 1); }
 extern "C" __global__ void by_nothing(const int* in, int* out, int n) { out[threadIdx.x] = n / (int)(threadIdx.x / 32); }
+// The first warp writes its sum where the others may not have read the value before it.
+extern "C" __global__ void used_again(const int* in, int* out, int n) {
+    __shared__ int room; const int t = threadIdx.x;
+    if (t == 0) room = 7;
+    __syncthreads();
+    const int seen = room, next = __shfl_sync(0xffffffffu, seen, 0) + 1;
+    if (t == 0) room = next;
+    __syncthreads();
+    out[t] = seen;
+}
 // The threads read what their neighbours write, and nobody waits.
 extern "C" __global__ void no_barrier(const int* in, int* out, int n) {
     __shared__ int row[64];
@@ -170,6 +180,9 @@ int main(int, char** args) {
     bool differs = false;
     for (int k = 0; k < 2; k++) { run("no_barrier", 1, 64); for (int i = 0; i < 64; i++) differs |= got[i] != numbers[63 - i]; }
     say(differs, "a value read before a neighbour has written it");
+    differs = false;
+    for (int k = 0; k < 4; k++) { run("used_again", 1, 64); for (int i = 0; i < 64; i++) differs |= got[i] != 7; }
+    say(differs, "a shared place that one warp writes again while another has still to read it");
     run("unwritten", 1, 64);
     say(got[0] != 0, "a value read that nobody has written");
     uint64_t kept; alloc(&kept, 64);

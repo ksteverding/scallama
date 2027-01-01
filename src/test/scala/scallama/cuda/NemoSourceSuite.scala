@@ -1,16 +1,13 @@
 package scallama.cuda
 
 import scala.concurrent.duration.*
-import scala.util.Try
 
 /** Compile the same sources and check the launch signatures without a driver or card. */
-class NemoSourceSuite extends munit.FunSuite:
-  override val munitTimeout = 10.minutes
+class NemoSourceSuite extends PtxSuite:
+  override val cardLimit = 10.minutes
 
   test("NVRTC builds the NemoChonk modules for each supported compute capability") {
-    val available = Try(Nvrtc.supportedArchs).toOption
-    assume(available.isDefined, "requires NVRTC")
-    val targets = available.get.getOrElse(Seq(52, 61, 75, 80))
+    val targets = compilerTargets
     assert(targets.nonEmpty)
     println(s"NVRTC ${Nvrtc.version} targets ${targets.mkString(" ")}")
     for arch <- targets do
@@ -30,9 +27,7 @@ class NemoSourceSuite extends munit.FunSuite:
   }
 
   test("NVRTC builds the products of expert pairs for every format that has them") {
-    val available = Try(Nvrtc.supportedArchs).toOption
-    assume(available.isDefined, "requires NVRTC")
-    val lowest = available.get.fold(52)(_.min)
+    val lowest = compilerTargets.min
     for (format, defines) <- KernelRows.PairFormats do
       val compiled = Nvrtc.compile(Kernels.sourceOf("expert_pairs.cu"), "expert_pairs.cu", CompileTarget(lowest / 10, lowest % 10), defines, device = true)
       assertEquals(KernelCode.parameters(compiled.ptx).get("expert_pairs"), Some(6), clues(format, lowest))

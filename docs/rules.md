@@ -4,6 +4,7 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 
 ## Code style (`StyleSuite`)
 - No `null` (use `Option`), no casts (`asInstanceOf`) or type tests (`isInstanceOf`), no `return`.
+- Tokens are ranked by `Top`, never by a `sortBy` on the logits: a ranking written by hand has its own order for equal scores and for NaN.
 - No `ListMap`, which walks all its entries for each one it finds: a map that keeps its order is a `VectorMap`.
 - `while` and `var` are restricted to explicitly justified numeric/stateful sites.
 - A wait sleeps. Only the wait for an upload spins (`Thread.onSpinWait`).
@@ -42,6 +43,7 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 - `AnswerTextSuite`: a model that samples any token of its vocabulary, through a whole engine: no marker of a picture gets into the text of an answer.
 - `UnaskedContextSuite`: where nobody asks for a context, a card that holds 8,192 positions in the native format keeps it.
 - `CacheFormatsSuite`: each form of the cache with each family on `cpu`, `cuda` and `auto`: taken at the start and then by a prompt that fills the context, or refused at the start with the option's name.
+- `SessionShortageSuite`: a card that refuses any one of the allocations of a new sequence holds afterwards what it held before.
 - `StartsSuite`: for each family and form of the cache, with prefixes shared, the first request finds every kernel built.
 - `UnaskedChoicesSuite`: from a small card to a large one, the cache never turns from the native format to 8 bits, no slot's context gets shorter and no drafter drops out; with plenty of memory nothing is given up.
 - `HostedTestsSuite`: a test that needs a downloaded model never runs in the hosted workflow, so a fault it knows can come back unseen. They are counted by file in `src/test/resources/tests-not-hosted.tsv`, and the counts only fall: a new test takes a small model of a fixture.
@@ -49,6 +51,7 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 ## Kernels without a card (`tools/softcard`)
 - The hosted workflow runs all tests a second time on a card that the processor plays: `tools/softcard/build.sh DIR`, then the tests with `CUDA_HOME=DIR`. Kernels are compiled as C++ and run thread by thread. A write past an allocation or, also through a pointer, past an array that the threads of a block share, an index past an array, an address that is no multiple of the size of its value, a shift by more bits than a number has, a missing barrier, an unwritten value and threads that wait for each other become errors. `check.cpp` shows for each of them that the software card still sees it.
 - It refuses what a card refuses (a grid with more than 65,535 rows of blocks, a block with more than 48 KiB of shared memory that was not asked for, or with more than that kind of card has), lets fewer blocks of a kernel that reads pages fit at once, as some compilers do, and as a card that is part of the host calls only half of its room free, as such a driver does.
+- The threads of a block run forwards or backwards, and in two of four launches one warp goes as far as it can before the others start. So a value that one warp overwrites while another has still to read it gives a wrong number there.
 - It says nothing about speed, so nothing is timed on it: of several ways an engine takes the first, and the drawn suites deal out another to each case (`DealtTrials`). A timer that a test gives a clock of its own goes by that clock, and a suite about the timing itself says `byTheClock`. A test about time or about NVIDIA's compiler skips there: `assume(!SoftCard.present, SoftCard.Reason)`.
 - It takes a hundred times as long as a real card. A test that crosses many cases takes there a part of them that still has each value of each (`SoftCard.spread`), or smaller numbers that ask the same.
 
