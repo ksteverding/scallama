@@ -1,8 +1,7 @@
 package scallama.cuda
 
 import java.lang.foreign.MemorySegment
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong, AtomicReference}
 import java.util.concurrent.locks.LockSupport
 import scallama.backend.StateParking.ReservedPages
 import scala.annotation.tailrec
@@ -16,23 +15,24 @@ import scala.annotation.tailrec
   * @param take a block of pages, or none where the host has not the memory to spare now
   */
 private final class PinnedPrefetch(take: () => Seq[MemorySegment], release: MemorySegment => Unit) extends AutoCloseable:
-  private val taken   = ConcurrentLinkedQueue[ReservedPages[MemorySegment]]()
-  private val wanted  = AtomicInteger()
+  import PinnedPrefetch.Pages
+  // Both change in one step: a request that came in between would be lost until the next pass.
+  private val pages   = AtomicReference(Pages(Vector.empty, wanted = 0))
   // How long the thread rests after a block, in thousandths of the time that block took.
   private val rest    = AtomicLong()
   private val stopped = AtomicBoolean(false)
 
   @tailrec private def work(): Unit = if !stopped.get() then
-    if wanted.get() <= 0 then LockSupport.park(this)
+    val before = pages.get()
+    if before.wanted <= 0 then LockSupport.park(this)
     else
       val start = System.nanoTime()
       take() match
-        // The next pass asks again.
-        case Seq() => wanted.set(0)
-        case pages =>
+        // The next pass asks again, unless one has asked in the meantime.
+        case Seq() => pages.compareAndSet(before, before.copy(wanted = 0)): Unit
+        case block =>
           val end = System.nanoTime()
-          taken.add(ReservedPages(pages, end - start)): Unit
-          wanted.addAndGet(-pages.length): Unit
+          pages.updateAndGet(now => Pages(now.taken :+ ReservedPages(block, end - start), now.wanted - block.length)): Unit
           pause(end + rest.get() * (end - start) / 1000)
     work()
 
@@ -45,18 +45,13 @@ private final class PinnedPrefetch(take: () => Seq[MemorySegment], release: Memo
 
   private val thread = Thread.ofPlatform().daemon().name("pinned-ahead").start(() => work())
 
-  private def ready(): ReservedPages[MemorySegment] =
-    val blocks = Iterator.continually(Option(taken.poll())).takeWhile(_.isDefined).flatten.toVector
-    ReservedPages(blocks.flatMap(_.pages), blocks.map(_.nanos).sum)
-
   /** Returns what was taken since the last call, and in what time. From now on the caller
     * wants `pages` pages, including these ones. The driver may be held for `share` of the
     * time.
     */
   def apply(pages: Int, share: Double): ReservedPages[MemorySegment] =
-    val here = ready()
     rest.set((1000 * (1 / share - 1)).toLong)
-    wanted.set(pages - here.pages.length)
+    val here = this.pages.getAndUpdate(now => Pages(Vector.empty, pages - now.all.pages.length)).all
     if pages > here.pages.length then LockSupport.unpark(thread)
     here
 
@@ -64,4 +59,9 @@ private final class PinnedPrefetch(take: () => Seq[MemorySegment], release: Memo
     stopped.set(true)
     LockSupport.unpark(thread)
     thread.join()
-    ready().pages.foreach(release)
+    pages.getAndSet(Pages(Vector.empty, wanted = 0)).all.pages.foreach(release)
+
+private object PinnedPrefetch:
+  /** The blocks that nobody has collected yet, and how many pages are wanted beyond them. */
+  private final case class Pages(taken: Vector[ReservedPages[MemorySegment]], wanted: Int):
+    def all: ReservedPages[MemorySegment] = ReservedPages(taken.flatMap(_.pages), taken.map(_.nanos).sum)

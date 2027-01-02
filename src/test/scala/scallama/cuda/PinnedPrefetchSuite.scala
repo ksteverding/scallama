@@ -36,6 +36,16 @@ class PinnedPrefetchSuite extends munit.FunSuite:
     assertEquals(host.held.get(), 3)
   }
 
+  test("closed twice, it gives its pages back once") {
+    val host  = Pages(room = 100)
+    val ahead = PinnedPrefetch(() => host.take(), host.release)
+    ahead(2, share = 0.5): Unit
+    host.wait(2)
+    ahead.close()
+    ahead.close()
+    assertEquals(host.held.get(), 0)
+  }
+
   test("a host without memory is asked again when pages are wanted again") {
     val host = Pages(room = 1)
     Using.resource(PinnedPrefetch(() => host.take(), host.release)) { ahead =>
@@ -46,6 +56,21 @@ class PinnedPrefetchSuite extends munit.FunSuite:
       ahead(1, share = 0.5): Unit
       host.wait(1)
       assertEquals(collected(ahead, 1), 1)
+    }
+  }
+
+  test("pages that are wanted while the host is asked and has none are not forgotten") {
+    val (host, answer) = (Pages(room = 0), Semaphore(0))
+    def slowly() =
+      val none = host.take()
+      answer.acquire()
+      none
+    Using.resource(PinnedPrefetch(() => slowly(), host.release)) { ahead =>
+      ahead(1, share = 0.5): Unit
+      host.wait(1)
+      ahead(1, share = 0.5): Unit
+      answer.release(2)
+      host.wait(1)
     }
   }
 
