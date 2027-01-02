@@ -16,18 +16,20 @@ class SoftmaxReductionSuite extends CardSuite:
       val kernels = Kernels(driver, exact = true, FileStore.byDefault, memory)
       try
         val (rows, positions) = (5, 513)
-        val input = Array.fill(rows * positions)(20f)
-        val scores = memory.alloc(input.length * 4L)
-        val probs = memory.alloc(input.length * 2L)
-        driver.upload(scores, input, input.length)
-        kernels.softmaxHalf.launch(rows, 1, 256)(scores, probs, rows, positions - rows, positions, positions, 0, DevPtr.Null)
-        val result = host.allocate(input.length * 2L, 2)
-        driver.download(probs, result)
-        for row <- 0 until rows; j <- 0 until positions do
-          val visible = positions - rows + row + 1
-          val expected = if j < visible then 1f / visible else 0f
-          val got = result.getAtIndex(ValueLayout.JAVA_SHORT, row * positions + j)
-          assertEquals(got, java.lang.Float.floatToFloat16(expected), clues(row, j))
+        val cells = rows * positions
+        val scores = memory.alloc(cells * 4L)
+        val probs = memory.alloc(cells * 2L)
+        val result = host.allocate(cells * 2L, 2)
+        // Equal scores share the weight, also where all of them lie below the range of a float.
+        for score <- Seq(20f, Float.NegativeInfinity) do
+          driver.upload(scores, Array.fill(cells)(score), cells)
+          kernels.softmaxHalf.launch(rows, 1, 256)(scores, probs, rows, positions - rows, positions, positions, 0, DevPtr.Null)
+          driver.download(probs, result)
+          for row <- 0 until rows; j <- 0 until positions do
+            val visible = positions - rows + row + 1
+            val expected = if j < visible then 1f / visible else 0f
+            val got = result.getAtIndex(ValueLayout.JAVA_SHORT, row * positions + j)
+            assertEquals(got, java.lang.Float.floatToFloat16(expected), clues(score, row, j))
       finally
         kernels.unload()
         memory.release()

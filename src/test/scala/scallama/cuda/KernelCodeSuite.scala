@@ -170,11 +170,11 @@ class KernelCodeSuite extends DriverLifetimeTests:
   }
 
   test("device code is made only for the card whose own the target is") {
-    assert(CompileTarget(8, 6).ownedBy((8, 6)))
+    assert(CompileTarget(8, 6).ownedBy(CardCapability(8, 6)))
     // Another major version: device code for 9.0 does not run on 12.0 at all.
-    assert(!CompileTarget(9, 0).ownedBy((12, 0)))
+    assert(!CompileTarget(9, 0).ownedBy(CardCapability(12, 0)))
     // The same major version: it would run, but the card gets PTX translated for itself.
-    assert(!CompileTarget(8, 6).ownedBy((8, 9)))
+    assert(!CompileTarget(8, 6).ownedBy(CardCapability(8, 9)))
     assertEquals(CompileTarget(12, 0).virtualArch, "compute_120")
     assertEquals(CompileTarget(12, 0).arch, "sm_120")
   }
@@ -314,7 +314,7 @@ class KernelCodeSuite extends DriverLifetimeTests:
       assertEquals(ptxOnly.device, None)
       assertEquals(ptxOnly.ptx, own.ptx)
       // Device code of another major version than the card's, where the compiler has one below it.
-      val (major, _) = driver.computeCapability
+      val major = driver.computeCapability.major
       Nvrtc.supportedArchs.getOrElse(Seq.empty).map(n => CompileTarget(n / 10, n % 10)).filter(_.major < major).lastOption.foreach { older =>
         val other = Nvrtc.compile(source, "twice.cu", older, device = true)
         val (taken, module) = Kernels.firstTaken(other.forms)(driver.loadModule)

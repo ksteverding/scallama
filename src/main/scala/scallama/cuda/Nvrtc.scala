@@ -83,7 +83,7 @@ object Nvrtc:
     * `driver`, and which installed compiler to use (`CompilerChoice`). The compiler chosen for
     * the first card stays for the process, and a later card it does not fit is refused.
     */
-  def target(card: (Int, Int), driver: (Int, Int)): CompileTarget = synchronized {
+  def target(card: CardCapability, driver: (Int, Int)): CompileTarget = synchronized {
     val candidates = chosen.get.fold(installed)(LazyList(_))
     if candidates.isEmpty then throw CudaError(s"could not load any of: ${names.mkString(", ")} (NVRTC comes with the CUDA toolkit)")
     val compilers = candidates.flatMap(a => Try(Compiler(a, CudaVersion(a.version(0), a.version(1)), a.supportedArchs)).toOption).toList

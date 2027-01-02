@@ -452,6 +452,16 @@ class LoadRefusalSuite extends munit.FunSuite:
       assert(thrown.getMessage.contains("embedding table"), thrown.getMessage)
     }
 
+  test("a SentencePiece vocabulary that cannot write every byte is refused while loading, not at the first such text"):
+    val metadata = model("gemma3", dim = 4, layers = 1) ++ scoredVocabulary(Some(Seq.fill(8)(0f)), Seq.fill(8)(1), ('a' to 'h').map(_.toString))
+      .filterNot(_._1 == "general.architecture")
+    def checked(more: (String, Meta)*): Unit = MadeUpGguf.withFile(metadata ++ more, Seq(embedding(4), block(0, 4))) { file =>
+      Vocabulary.checked(ModelConfig.fromGguf(file), Tokenizer.fromGguf(file), embeddingRows = 8): Unit
+    }
+    val thrown = intercept[IllegalArgumentException](checked())
+    assert(thrown.getMessage.contains("byte tokens"), thrown.getMessage)
+    checked("tokenizer.ggml.unknown_token_id" -> Meta.Num(1))
+
   test("a SentencePiece vocabulary reads a score only for a joined entry, so a single character may lack one"):
     // In Scheme.Scored, `joinedByScore` reads `scores(id)` only for `left + right`, two
     // neighbours whose text is an entry. A one-character entry is never such a join and is

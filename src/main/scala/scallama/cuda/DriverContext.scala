@@ -63,8 +63,10 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
       fn("cuGraphExecKernelNodeSetParams_v2", ADDRESS, ADDRESS, ADDRESS), fn("cuGraphExecDestroy", ADDRESS), fn("cuGraphDestroy", ADDRESS),
     )
 
-  val out  = arena.allocate(JAVA_LONG) // result slot for out-parameters
-  val out2 = arena.allocate(JAVA_LONG)
+  // Where the driver writes its answers. Each thread has places of its own, so that none reads what another asked for.
+  private val answers = ThreadLocal.withInitial(() => (arena.allocate(JAVA_LONG), arena.allocate(JAVA_LONG)))
+  def out: MemorySegment  = answers.get()(0)
+  def out2: MemorySegment = answers.get()(1)
 
   def check(what: String, rc: Int): Unit =
     if rc != 0 then
@@ -105,8 +107,8 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
   /** Whether the device is part of the host and shares its memory (a Jetson, a DGX Spark). */
   val integrated: Boolean = attribute(18) != 0
 
-  /** Compute capability as (major, minor), e.g. (8, 6). */
-  val computeCapability: (Int, Int) = (attribute(75), attribute(76))
+  /** The card's own. What the kernels may use is asked of `target`. */
+  val computeCapability: CardCapability = CardCapability(attribute(75), attribute(76))
 
   /** This physical device and the driver's version: the GPU's UUID, the CUDA driver API version
     * and the driver's build (`DriverBuild`). Measurements on the device are found again by this
@@ -132,8 +134,7 @@ private final class DriverContext(deviceIndex: Int, take: Closing.Acquisition):
 
   /** The compute capability as a device description gives it, with the target where it differs. */
   def capabilityDescribed: String =
-    val (major, minor) = computeCapability
-    if target.capability == computeCapability then s"$major.$minor" else s"$major.$minor (kernels compiled for ${target.arch})"
+    if target.ownedBy(computeCapability) then computeCapability.toString else s"$computeCapability (kernels compiled for ${target.arch})"
 
   /** Whether the kernels compiled for this device multiply 8-bit integer matrices on tensor cores
     * (`CompileTarget.hasIntegerTensorCores`): decided by the target, not by the card.

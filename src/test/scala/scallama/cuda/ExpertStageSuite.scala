@@ -48,6 +48,14 @@ class ExpertStageSuite extends munit.FunSuite:
     }
   }
 
+  test("experts begin where the kernels can load them, from both ends of a memory of any size") {
+    withStage() { (sets, stage, _) =>
+      for (odd, set) <- Seq(4, 8, 12).zip(sets) do // a layer after another begins at the other end
+        val here = stage.addresses(pass, set, Seq(0, 1, 2), bytes(set) + odd, None)
+        assert(here.at.values.forall(_.address % DevExperts.LoadBoundary == 0), clues(odd, here))
+    }
+  }
+
   test("layers that lack nothing take no memory, and the first expert that is staged takes it") {
     var taken = 0
     withStage(area = { _ => taken += 1; DevPtr(0L) }) { (sets, stage, _) =>

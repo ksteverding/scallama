@@ -119,21 +119,29 @@ class PromptParitySuite extends munit.FunSuite:
   // Past turns stay bare as in the GGUF chat template. The new turn is bare where the model is to
   // think (it opens the block itself) and an empty closed block where it is not, as Ollama renders
   // `think: false`: left bare, the model reasoned unasked and spent a short answer's tokens there.
+  private val spoken =
+    val question = "What is the capital of France? Answer in one short sentence."
+    val user = Message(Role.User, question)
+    val first = s"<|im_start|>user\n$question<|im_end|>\n<|im_start|>assistant\n"
+    val past = Seq(user, Message(Role.Assistant, "Paris.", reasoning = Some("Recall the city.")), Message(Role.User, "And Italy?"))
+    val second = first + "Paris.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n"
+    for thinking <- Seq(false, true); (turns, reference) <- Seq(Seq(user) -> first, past -> second) yield
+      (thinking, turns, if thinking then reference else reference + "<think></think>")
+
   test("LFM3-Audio keeps past turns bare and closes an empty reasoning block where it is not to think") {
+    for (thinking, turns, expected) <- spoken do
+      assertEquals(templates.ReasonedChatMl.Lfm3Audio.render(turns, thinking = thinking).stripPrefix("<|startoftext|>"), expected, s"thinking $thinking")
+  }
+
+  test("the template that LFM3-Audio's file selects gives the tokens of that text") {
     val model = "lfm3-audio:2b"
     val file = path(model)
     assume(file.nonEmpty, s"$model is unavailable")
     Using.resource(scallama.gguf.GgufFile.open(file.get)) { gguf =>
       val tok = Tokenizer.fromGguf(gguf)
       val format = ChatTemplate.select(gguf[String]("general.architecture"), tok.specialToken(_).isDefined, gguf.get[String]("tokenizer.chat_template")).get
-      val question = "What is the capital of France? Answer in one short sentence."
-      val user = Message(Role.User, question)
-      val first = s"<|startoftext|><|im_start|>user\n$question<|im_end|>\n<|im_start|>assistant\n"
-      val past = Seq(user, Message(Role.Assistant, "Paris.", reasoning = Some("Recall the city.")), Message(Role.User, "And Italy?"))
-      val second = first + "Paris.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n"
-      for thinking <- Seq(false, true); (turns, reference) <- Seq(Seq(user) -> first, past -> second) do
-        val opened = if thinking then reference else reference + "<think></think>"
-        assertEquals(ids(format, History("audio", turns, thinking = thinking), tok).toList, tok.encode(opened).toList, s"thinking $thinking")
+      for (thinking, turns, expected) <- spoken do
+        assertEquals(ids(format, History("audio", turns, thinking = thinking), tok).toList, tok.encode("<|startoftext|>" + expected).toList, s"thinking $thinking")
     }
   }
 

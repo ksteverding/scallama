@@ -35,14 +35,23 @@ private[scallama] object BigHeaders:
     fixture(id)(paths => Using.resource(GgufFile.open(paths.head))(run))
 
   /** Shortened headers and sparse data, removed when the check finishes. */
-  def fixture[A](id: String)(run: Seq[Path] => A): A =
-    val model = models.find(_.id == id).get
-    Using.resource(new ZipInputStream(getClass.getResourceAsStream(s"/big-headers/$id.zip"))) { zip =>
+  def fixture[A](id: String)(run: Seq[Path] => A): A = zipped("big-headers", models.find(_.id == id).get)(run)
+
+  private def zipped[A](folder: String, model: Model)(run: Seq[Path] => A): A =
+    Using.resource(new ZipInputStream(getClass.getResourceAsStream(s"/$folder/${model.id}.zip"))) { zip =>
       sparse(model) { i =>
         require(zip.getNextEntry.getName == s"${i + 1}.header")
         zip.readAllBytes()
       }(run)
     }
+
+  /** Encoders for pictures and sound in the same way, for tests that read their settings and no weight. */
+  private val projectors = Map(
+    "lfm3-omni:2b" -> Part(size = 949841248L, header = 32064, digest = ""),
+    "gemma4:e2b"   -> Part(size = 986833664L, header = 84608, digest = ""),
+  )
+  def projector[A](model: String)(run: GgufFile => A): A =
+    zipped("projector-headers", Model(model.replace(':', '-'), model, Seq(projectors(model))))(paths => Using.resource(GgufFile.open(paths.head))(run))
 
   def full[A](model: Model, directory: Path)(run: GgufFile => A): A =
     sparse(model) { i =>

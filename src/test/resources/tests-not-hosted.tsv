@@ -116,4 +116,4 @@ tokenizer/PromptParitySuite.scala	4
 tokenizer/Qwen35ToolSuite.scala	2
 tokenizer/Qwen4TemplateSuite.scala	1
 tokenizer/Qwen4TokenizerSuite.scala	1
-video/VideoKeySuite.scala	4
+video/VideoKeySuite.scala	1

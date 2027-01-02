@@ -392,6 +392,9 @@ src/test/resources/big-headers holds the settings and the names, shapes and form
 33 published model files, without weights, vocabularies and templates. Its sources.tsv names the
 address and the license of each.
 
+src/test/resources/projector-headers holds the same of two encoders for pictures and sound: that of LFM3-Omni 2B
+(Liquid AI, LFM Open License v1.0) and that of Gemma 4 E2B (Google, Apache License 2.0).
+
 src/test/resources/latent holds a small part of the vocabulary of GLM-4.7-Flash and prompts that its
 template wrote (Z.ai, MIT License). Some of the conversations are examples of
 https://github.com/zai-org/GLM-4.5 and of Hugging Face's Transformers (both Apache License 2.0).

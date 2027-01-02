@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{CompletionRequest, Fixtures, Prompt, PromptEncoder, RequestConstraints, StrictToolFormat}
-import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, Sampler, SamplingParams}
+import scallama.sampling.{ConstrainedSampler, GrammarVocabulary, JsonGrammar, Sampler, SamplingParams}
 import scallama.tokenizer.{ChatTemplate, ResponseEvent, PromptText, SampledText, Tokenizer}
 import scallama.tokenizer.templates.{Qwen35, Qwen35Switchable, Qwen4, ReasonedChatMl}
 import Fixtures.ok
@@ -27,6 +27,17 @@ class RequestConstraintsSuite extends munit.FunSuite:
   private def chat(request: CompletionRequest): Prompt.Chat = request.prompt match
     case chat: Prompt.Chat => chat
     case raw               => fail(raw.toString)
+
+  test("a schema beside tools that may not be called keeps the tools out of the prompt") {
+    for template <- Seq(Qwen4(), Qwen35, ReasonedChatMl.Lfm3, ChatTemplate.Qwen3) do
+      val asked = chat(request(template, tools, format, "tool_choice" -> ujson.Str("none")))
+      assertEquals(asked.tools, Nil, clues(template))
+      // The engine's own callers hand it both at once.
+      val unasked = chat(request(template, tools, "tool_choice" -> ujson.Str("none")))
+      assertEquals(unasked.tools.length, 1, clues(template))
+      val both = CompletionRequest(unasked, grammar = Some(JsonGrammar.anyObject)).nativeEnvelope(StrictToolFormat.from(template), _.thinking)
+      assertEquals(chat(both).tools, Nil, clues(template))
+  }
 
   /** One model's template over Qwen3's vocabulary, whose tokens hold the markers of all of these. */
   private class Model(template: ChatTemplate):

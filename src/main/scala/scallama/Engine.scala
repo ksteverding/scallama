@@ -578,7 +578,7 @@ final class Engine private[scallama] (val modelName: String, gguf: GgufFile, ope
 
     def prepareScheduler(): LoadParts.Running = LoadParts.partner(automatic || model.placement.nonEmpty && ahead.proposer.nonEmpty) {
       model.placement.foreach(p => DenseLoading.selected(p.count, each))
-      val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, EngineLoader.replayOptions(options, each)))
+      val recovery = DecoderRecovery(backend, () => EngineLoader.replay(gguf, options, each))
       val lookup = PromptLookup.chosen(config, measuring = options.measuring).filter(_ => options.promptLookup)
       val reservation = slots.resize(each, draft)
       val scheduler = Scheduler(model, draft = draft.map(_.session), eyes = tower, ears = ears, talker = talker,

@@ -42,8 +42,10 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
     val (second, wanted, two) = encoder()
     val layout = EncoderLayout(8, 1, 32, 64, false)
     Using.resources(shared.lend(one), shared.lend(two)) { (_, _) =>
-      // Before its first pass a workspace is loading: nothing is taken from it.
-      assert(!one.discardIdle())
+      // Before its first pass a workspace is loading: nothing is taken from it, whatever it holds.
+      held(2 * granule): Unit
+      assert(!one.discardIdle() && !shared.discardIdle(two))
+      assertEquals(driver.memory.free, 2 * granule)
       // The first keeps three of the four granules after its pass; the second needs three.
       one.use(layout)(_ => held(2 * granule))
       assertEquals(driver.memory.free, granule)

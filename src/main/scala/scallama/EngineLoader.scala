@@ -18,8 +18,11 @@ private[scallama] object EngineLoader:
   def load(modelRef: String, options: EngineOptions = EngineOptions()): Engine =
     seeing(eyes => openEngine(modelRef, options, None, eyes))
 
-  def replay(original: GgufFile, options: EngineOptions): Engine =
-    openEngine(original.path.toString, options, Some(original))
+  /** The processor engine that replays what an engine with these `options` could not finish on the card. It takes that
+    * engine's own options, so that no caller decides which of them a replay keeps (`replayOptions`).
+    */
+  def replay(original: GgufFile, options: EngineOptions, contextSize: Int): Engine =
+    openEngine(original.path.toString, replayOptions(options, contextSize), Some(original))
 
   /** A model that did not load because its packaged image encoder found no room next to it. */
   private final class NoRoomForEyes(cause: Throwable) extends RuntimeException(Messages.text(cause), cause)

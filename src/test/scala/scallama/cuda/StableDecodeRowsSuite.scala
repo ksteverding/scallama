@@ -195,12 +195,12 @@ class StableDecodeRowsSuite extends CardSuite:
     }
   }
 
-  test("two and three rows of a check have the bits of single rows in every stored format") {
+  test("the rows of a check, two to eight of them, have the bits of single rows in every stored format") {
     assume(Fixtures.hasCuda, "needs CUDA")
     Using.resource(CudaBackend(foresight = false))(checked)
   }
 
-  test("two and three rows of a check have the bits of single rows with 16-bit inputs too") {
+  test("the rows of a check have the bits of single rows with 16-bit inputs too") {
     assume(Fixtures.hasCuda, "needs CUDA")
     WideRows.withDevice(Architecture.Qwen4, stores = Seq(GgmlType.Q5_K)) { gpu =>
       assert(gpu.setup.kernels.wideInputs && gpu.setup.kernels.extendedWide)
@@ -212,7 +212,9 @@ class StableDecodeRowsSuite extends CardSuite:
     Using.resource(Arena.ofConfined()) { host =>
       // So wide a row is shared by more warps for one input than for several, which sums it in another order.
       val (rows, cols) = (130, 4096)
-      val values = Array.tabulate(3, cols)((i, j) => (((i + 5) * (j + 11)) % 373 - 186) / 79f)
+      // Float weights are read once for several rows from four rows on, and no check has more than eight.
+      val most = KernelRows.MaxRowsPerPass
+      val values = Array.tabulate(most, cols)((i, j) => (((i + 5) * (j + 11)) % 373 - 186) / 79f)
       def floats(format: GgmlType): TensorInfo =
         val rng = Random(43)
         val data = host.allocate(rows.toLong * cols * format.blockBytes, 64)
@@ -227,8 +229,8 @@ class StableDecodeRowsSuite extends CardSuite:
       val stored = Seq(GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K).map(weights(host, _, rows, cols)) ++
         Seq(GgmlType.MXFP4, GgmlType.Q4_0, GgmlType.Q8_0, GgmlType.Q2_0, GgmlType.Q2_K, GgmlType.Q3_K).map(ExpertFixture.quantized("matrix", IArray(rows, cols), _, rows, host)) ++
         Seq(GgmlType.F32, GgmlType.F16, GgmlType.BF16).map(floats)
-      val x = gpu.alloc(3 * cols)
-      val out = gpu.alloc(3 * rows)
+      val x = gpu.alloc(most * cols)
+      val out = gpu.alloc(most * rows)
       for t <- stored do
         val w = gpu.weight(t)
         def run(lanes: Seq[Int]): Vector[Int] =
@@ -238,8 +240,8 @@ class StableDecodeRowsSuite extends CardSuite:
           gpu.read(out, 0, result)
           assert(result.forall(_.isFinite), clues(t.tpe))
           result.iterator.map(floatToRawIntBits).toVector
-        val alone = (0 until 3).map(i => run(Seq(i)))
-        for n <- 2 to 3 do assertEquals(gpu.stablePass(StablePass.Check)(run(0 until n)), alone.take(n).flatten.toVector, clues(t.tpe, n))
+        val alone = (0 until most).map(i => run(Seq(i)))
+        for n <- Seq(2, 3, most) do assertEquals(gpu.stablePass(StablePass.Check)(run(0 until n)), alone.take(n).flatten.toVector, clues(t.tpe, n))
     }
 
   test("quantize_i8 and norm_quantize handle small normal/subnormal scales without reciprocal overflow and propagate NaN") {

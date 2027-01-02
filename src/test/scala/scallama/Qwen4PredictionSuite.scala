@@ -1018,6 +1018,16 @@ class Qwen4PredictionSuite extends CardSuite:
     }
   }
 
+  test("the prediction layer is weighed as the card holds it, its down matrices as the card writes them anew") {
+    import MadeUpGguf.{Tensor, decoderMetadata, denseDecoder}
+    val down = Tensor("blk.1.ffn_down_exps.weight", Seq(2, 4, 32), GgmlType.Q5_0, raw = Seq.fill(GgmlType.Q5_0.byteSize(256).toInt)(0.toByte))
+    val gate = down.copy(name = "blk.1.ffn_gate_exps.weight")
+    MadeUpGguf.withFile(decoderMetadata("qwen3", 4, 1), denseDecoder(4) ++ Seq(down, gate)) { file =>
+      val held = model.NextToken.weightBytes(file, model.ModelConfig.fromGguf(file))
+      assertEquals(held, GgmlType.Q8_0.byteSize(256) + model.DeviceNeeds.onDevice(file.tensor(gate.name)))
+    }
+  }
+
   test("a refused first allocation of private KV retires the head and keeps the pending token") {
     withBlock { file =>
       val options = EngineOptions(device = Device.Cuda, contextSize = 96, promptLookup = false)

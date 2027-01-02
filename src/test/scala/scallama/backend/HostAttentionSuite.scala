@@ -37,7 +37,8 @@ class HostAttentionSuite extends munit.FunSuite:
         val position = boundary - 3 + rng.nextInt(8)
         val end = position + rows + 7
         val storage = trial % 4 // dense, paged, pooled or a wrapped ring
-        val window = if storage == 2 || (storage != 3 && rng.nextBoolean()) then Int.MaxValue else 1 + rng.nextInt(71)
+        // A window of more than a page shows whether a row's sum is divided at the same keys alone and among others.
+        val window = if storage == 2 || (storage != 3 && rng.nextBoolean()) then Int.MaxValue else 1 + rng.nextInt(if trial % 2 == 0 then 71 else 300)
         val layout = KvLayout.windowed(end, Vector(width), Vector(window))(_ => if storage == 3 then rows + 7 else end)
         val cache = if storage == 1 then cpu.pagedKvCache(layout) else cpu.kvCache(layout)
         cpu.prepareKvAppend(cache, 0, end)

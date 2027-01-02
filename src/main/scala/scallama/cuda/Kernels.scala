@@ -536,7 +536,7 @@ private object Kernels:
     }
 
   /** The cards whose compile target was announced at the start. It is announced once per process. */
-  private val Told = ConcurrentHashMap.newKeySet[(Int, Int)]()
+  private val Told = ConcurrentHashMap.newKeySet[CardCapability]()
 
   /** The first of `forms` that `load` accepts, with what `load` made of it. If none of the
     * earlier forms is accepted, it loads the last form and throws the error of that one.

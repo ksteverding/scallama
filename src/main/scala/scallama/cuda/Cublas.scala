@@ -44,7 +44,7 @@ final class Cublas(driver: Driver) extends AutoCloseable:
     * Even a binding of zero bytes disables the default pool (NVIDIA, cublasSetWorkspace).
     */
   private[cuda] def workspace(memory: DeviceMemory, limit: Long = Long.MaxValue): Unit =
-    val bytes = workspaceBytes(driver.computeCapability._1).min(limit)
+    val bytes = workspaceBytes(driver.computeCapability.major).min(limit)
     val block = Option.when(bytes > 0)(CudaError.unlessShort(memory.allocPersistent(bytes))).flatten
     check("cublasSetWorkspace", api.setWorkspace.invokeExact(handle, block.getOrElse(DevPtr.Null).address, if block.isDefined then bytes else 0L): Int)
 

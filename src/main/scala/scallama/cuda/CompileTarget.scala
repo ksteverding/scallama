@@ -1,5 +1,12 @@
 package scallama.cuda
 
+/** The compute capability of a card, as 8.6. It has no order, so that nothing asks whether a card is at least of some
+  * generation: what a kernel may use follows from what the kernels are compiled for (`CompileTarget.atLeast`), which
+  * can be older than the card.
+  */
+final case class CardCapability(major: Int, minor: Int):
+  override def toString: String = s"$major.$minor"
+
 /** What the kernels are compiled for: a compute capability that the compiler has a target for.
   *
   * PTX for one compute capability runs on every card of that capability or a later one. The
@@ -30,7 +37,7 @@ final case class CompileTarget(major: Int, minor: Int):
     * for 8.6, which the driver translates for 8.9 itself, as it was before device code was
     * kept. No card is given code that was made for another card.
     */
-  def ownedBy(card: (Int, Int)): Boolean = capability == card
+  def ownedBy(card: CardCapability): Boolean = card == CardCapability(major, minor)
 
   /** The compute capability as a pair. */
   def capability: (Int, Int) = (major, minor)
@@ -59,8 +66,8 @@ object CompileTarget:
     * @return the target, or why there is none: every target the compiler has is newer than
     *         the card, as with a toolkit of CUDA 13 and a card before Turing
     */
-  def choose(card: (Int, Int), compilerHas: Option[Seq[Int]]): Either[String, CompileTarget] =
-    val own = CompileTarget(card(0), card(1))
+  def choose(card: CardCapability, compilerHas: Option[Seq[Int]]): Either[String, CompileTarget] =
+    val own = CompileTarget(card.major, card.minor)
     compilerHas.filter(_.nonEmpty) match
       case None => Right(own)
       case Some(numbers) =>
@@ -74,9 +81,9 @@ object CompileTarget:
           )
 
   /** The message shown at the start when the target is not the card's own: nothing when it is. */
-  def note(card: (Int, Int), target: CompileTarget, compiler: String): Option[String] =
-    Option.when(target.capability != card)(
-      s"The CUDA compiler (NVRTC $compiler) has no target for compute capability ${card(0)}.${card(1)}: " +
+  def note(card: CardCapability, target: CompileTarget, compiler: String): Option[String] =
+    Option.when(!target.ownedBy(card))(
+      s"The CUDA compiler (NVRTC $compiler) has no target for compute capability $card: " +
         s"the kernels are compiled for ${target.arch}, which the driver translates for this card. " +
         "A first start takes longer that way, and the kernels use only what that target has; " +
         "a CUDA toolkit at least as new as the card avoids both."

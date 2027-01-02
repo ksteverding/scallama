@@ -184,9 +184,7 @@ private[server] final class OpenAiRoutes(engine: Engine, encoder: Option[Engine]
         else read() match
           case Left(rejection) => refuse(ex, HttpError.of(rejection))
           case Right(said) =>
-            val sound = request.format.encode(said)
-            ex.getResponseHeaders.set("X-Scallama-Finish-Reason", said.finish.tag)
-            ingress.bytes(ex, 200, request.format.contentType, sound)
+            ingress.bytes(ex, 200, request.format.contentType, request.format.encode(said), "X-Scallama-Finish-Reason" -> said.finish.tag)
 
   /** Answers from a decision model to questions about a state. The endpoint uses the protocol
     * of the llama.cpp and Ollama endpoints with the same name.

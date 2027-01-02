@@ -309,10 +309,14 @@ private[server] final class HttpIngress(val limits: ServingLimits, alarm: Servin
       }
       cancel()
 
-  def bytes(ex: HttpExchange, status: Int, kind: String, data: Array[Byte]): Unit = transfer(data.length) {
+  /** Sends `data`. The headers `more` belong to it: they are set here, once it is there, so that an answer that could
+    * not be made leaves none of them on the error that is sent instead.
+    */
+  def bytes(ex: HttpExchange, status: Int, kind: String, data: Array[Byte], more: (String, String)*): Unit = transfer(data.length) {
     WorkScope.check()
     Preparation.finished()
     ex.getResponseHeaders.set("Content-Type", kind)
+    more.foreach(ex.getResponseHeaders.set(_, _))
     // The answer to a HEAD request is its headers. Claude Code asks for /api/hello at each start.
     if ex.getRequestMethod == "HEAD" then headers(ex, status, -1)
     else

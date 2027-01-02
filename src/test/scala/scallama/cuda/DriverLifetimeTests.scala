@@ -295,7 +295,7 @@ object DriverLifetimeProbe:
         first.free(first.alloc(4L))
       }
     case "compiler-headers" =>
-      val target = Nvrtc.target((8, 9), (12, 0))
+      val target = Nvrtc.target(CardCapability(8, 9), (12, 0))
       require(Nvrtc.version == "11.8", Nvrtc.version)
       Nvrtc.compile("#include <cuda_fp16.h>", "test.cu", target): Unit
     case "kept-image" =>

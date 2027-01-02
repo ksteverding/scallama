@@ -22,7 +22,7 @@ final case class Fit[A](compiler: Compiler[A], target: CompileTarget)
   * else the first.
   */
 object CompilerChoice:
-  def pick[A](compilers: Seq[Compiler[A]], card: (Int, Int), driver: CudaVersion): Either[String, Fit[A]] =
+  def pick[A](compilers: Seq[Compiler[A]], card: CardCapability, driver: CudaVersion): Either[String, Fit[A]] =
     val judged  = compilers.map(c => c -> fits(c, card, driver))
     val fitting = judged.collect { case (c, Right(target)) => Fit(c, target) }
     fitting.find(_.target.ownedBy(card)).orElse(fitting.headOption).toRight {
@@ -31,7 +31,7 @@ object CompilerChoice:
         "A CUDA toolkit that has a target for the card and is of the driver's major CUDA version or older is needed (CUDA_HOME names its directory)."
     }
 
-  private def fits[A](c: Compiler[A], card: (Int, Int), driver: CudaVersion): Either[String, CompileTarget] =
+  private def fits[A](c: Compiler[A], card: CardCapability, driver: CudaVersion): Either[String, CompileTarget] =
     CompileTarget.choose(card, c.targets).flatMap { target =>
       if c.version.major <= driver.major then Right(target)
       else Left(s"it is of CUDA ${c.version.major}, newer than the driver's CUDA $driver, which does not load its code")
