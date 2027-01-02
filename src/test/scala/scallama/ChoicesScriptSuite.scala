@@ -75,7 +75,7 @@ esac
     env.put("SCALLAMA_POWER_LIMIT", "free")
     val process = builder.start()
     try
-      assert(process.waitFor(30, TimeUnit.SECONDS), "choices.sh timed out")
+      assertWaited(process.waitFor(30, TimeUnit.SECONDS), "choices.sh timed out")
       val output = Files.readString(report)
       assertEquals(process.exitValue() == 0, success, output)
       output

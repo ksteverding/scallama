@@ -34,10 +34,7 @@ private object StructuredOutput:
             output <- ToolPlan(chat, native, parallel, holdNames = holdNames,
               bindThinkingCall = bindThinkingCall(chat), answers = response.nonEmpty).resolve
           yield output.copy(grammar = output.grammar.orElse(response))
-        // An answer held to a schema starts at its first token.
-        // At that point no opening can lead the model past its tools, so the prompt leaves
-        // the tools out.
-        case chat: Prompt.Chat if response.nonEmpty => Right(StructuredOutput(chat.copy(tools = Nil, choice = ToolChoice.Auto), response))
+        // `CompletionRequest.nativeEnvelope` takes tools that may not be called out of the prompt of an answer held to a schema.
         case _ => Right(StructuredOutput(prompt, response))
     yield output
 

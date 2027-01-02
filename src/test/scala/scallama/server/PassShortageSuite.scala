@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors, TimeUnit}
@@ -39,10 +40,10 @@ class PassShortageSuite extends munit.FunSuite:
             require(queued.await(10, TimeUnit.SECONDS))
           }, reply)
           val paused = threads.submit(() => engine.submit(pause, reply))
-          assert(began.await(10, TimeUnit.SECONDS))
+          assertWaited(began.await(10, TimeUnit.SECONDS))
           engine.submitHook.set { case "after" => queued.countDown(); case _ => () }
           val requests = Seq("bbbb", "cccc").map(prompt => threads.submit(() => post(prompt)))
-          assert(paused.get(10, TimeUnit.SECONDS).isRight)
+          assertWaited(paused.get(10, TimeUnit.SECONDS).isRight)
           val failures = requests.map(_.get(10, TimeUnit.SECONDS))
           assertEquals(post("dddd")._1, 200)
           failures.foreach { (status, body) =>

@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import java.lang.foreign.{Arena, MemorySegment}
 import java.util.concurrent.{Semaphore, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,7 +17,7 @@ class PinnedPrefetchSuite extends munit.FunSuite:
       asked.release()
       page.toSeq
     def release(page: MemorySegment): Unit = held.decrementAndGet(): Unit
-    def wait(times: Int): Unit = assert(asked.tryAcquire(times, 10, TimeUnit.SECONDS), "the thread asked for no memory")
+    def wait(times: Int): Unit = assertWaited(asked.tryAcquire(times, 10, TimeUnit.SECONDS), "the thread asked for no memory")
 
   /** What `ahead` has by and by, `pages` in all. */
   private def collected(ahead: PinnedPrefetch, pages: Int, share: Double = 0.5): Int =

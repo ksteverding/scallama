@@ -177,6 +177,7 @@ class CalibrationSuite extends CardSuite with DeviceBlocksFixture:
     val costs = Seq(Trials.Timing(1, 100), Trials.Timing(2, 98), Trials.Timing(3, 90, 11))
     assertEquals(Trials.preferred(costs, Seq(1), 0.05).way, 1)
     assertEquals(Trials.preferred(costs :+ Trials.Timing(4, 93), Seq(1), 0.05).way, 4)
+    assertEquals(Trials.preferred(Seq(Trials.Timing(1, 100), Trials.Timing(2, 90), Trials.Timing(3, 89)), Seq(1, 2), 0.05).way, 2)
   }
 
   test("each way of attention runs one more time and three timed times in a row after warming") {

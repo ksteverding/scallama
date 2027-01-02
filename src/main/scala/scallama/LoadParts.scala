@@ -2,7 +2,7 @@ package scallama
 
 import scallama.backend.{Backend, CpuBackend, KvCacheType, KvPages, MemoryFault, PageAllocation, StartProgress}
 import scallama.audio.{AudioInput, Lfm3Voice}
-import scallama.cpu.DenseProducts
+import scallama.cpu.MappedProducts
 import scallama.vision.{Gemma3Vision, ImageEncoder, ImageInput}
 import scallama.cuda.DenseBoundary
 import scallama.gguf.{GgufFile, TensorInfo}
@@ -70,19 +70,11 @@ private object LoadParts:
     val state = stateBytes(backend, config, context, slots)
     if largerPassNeeds(gguf, config, context, slots, rowBytes, state, drafting).exists(backend.spares) then LargerPass else Transformer.DefaultBatch
 
-  /** The processor's products for a split model's vision tower. They are written against the
-    * vector module, so a JVM without the module is started again with it before they are made.
-    * A first start of gemma3:27b split on an RTX A4000 failed there with `NoClassDefFoundError`.
-    */
-  def visionProducts(tensors: Iterable[TensorInfo], width: Int): DenseProducts =
-    VectorModule.demand(VectorModule.ComputePlace.ProcessorLayers, "this model's vision encoder")
-    DenseProducts.mapped(tensors, width)
-
   def withVision(backend: Backend, input: Option[ImageInput])(serve: (=> Option[ImageEncoder]) => Unit): Unit =
     def build(device: Backend) = input.map(i => component("vision encoder")(i.encoder(device)))
     input match
       case Some(g: Gemma3Vision) if backend.splitting =>
-        val team = visionProducts(g.file.tensors.values, g.width.max(Sizes.rgbSize(g.patch, g.patch)))
+        val team = MappedProducts(g.file.tensors.values, g.width.max(Sizes.rgbSize(g.patch, g.patch)), "this model's vision encoder")
         Using.resource(CpuBackend(products = Some(team))) { cpu =>
           // Allocate buffers and vectors before the decoder measures the live heap for host KV.
           val tower = build(cpu)

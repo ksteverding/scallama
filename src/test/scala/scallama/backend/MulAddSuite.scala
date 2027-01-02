@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.assertWaited
 import java.lang.foreign.Arena
 import java.util.concurrent.TimeUnit
 import scala.concurrent.duration.Duration
@@ -41,7 +42,7 @@ class MulAddSuite extends munit.FunSuite:
     try
       // The output is larger than a pipe holds: read it before waiting.
       val text = String(child.getInputStream.readAllBytes())
-      assert(child.waitFor(60, TimeUnit.SECONDS), "the probe without FMA did not finish")
+      assertWaited(child.waitFor(60, TimeUnit.SECONDS), "the probe without FMA did not finish")
       assertEquals(child.exitValue(), 0, text)
       val lines = text.linesIterator.toVector
       assertEquals(lines.head, "fused false", "the child JVM must take the multiply-then-add path")

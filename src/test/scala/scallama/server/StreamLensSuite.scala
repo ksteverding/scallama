@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,12 +75,12 @@ class StreamLensSuite extends munit.FunSuite:
         Using.resource(new Engine("test", GgufFile.open(file.path), _ => None, None, options, makeBackend = Some(() => cpu))) { engine =>
           val plain = CompletionRequest(Prompt.Raw("b"), SamplingParams.Greedy, maxTokens = 6)
           val first = CompletableFuture.supplyAsync(() => stream(engine, plain))
-          assert(entered.await(10, TimeUnit.SECONDS))
+          assertWaited(entered.await(10, TimeUnit.SECONDS))
           val queued = CountDownLatch(2)
           engine.submitHook.set(event => if event == "after" then queued.countDown())
           val second = CompletableFuture.supplyAsync(() => stream(engine, plain.copy(prompt = Prompt.Raw("c"))))
           val lens = CompletableFuture.supplyAsync(() => HttpIngressSuite.post(engine, path, watched(4))._2.toString(UTF_8))
-          try assert(queued.await(10, TimeUnit.SECONDS)) finally release.countDown()
+          try assertWaited(queued.await(10, TimeUnit.SECONDS)) finally release.countDown()
           for job <- Seq(first, second) do assertEquals(job.get(10, TimeUnit.SECONDS).text, "a" * 6)
           val raw = lens.get(10, TimeUnit.SECONDS)
           if broken then assert(raw.contains("\"error\"") && !raw.contains("[DONE]"), raw)

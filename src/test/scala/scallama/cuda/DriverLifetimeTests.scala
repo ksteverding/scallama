@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import scallama.{CardSuite, Fixtures}
 import java.lang.foreign.{Arena, FunctionDescriptor, Linker, MemorySegment, ValueLayout}
 import java.lang.foreign.ValueLayout.{ADDRESS, JAVA_INT, JAVA_LONG}
@@ -32,7 +33,7 @@ private[cuda] abstract class DriverLifetimeTests extends CardSuite:
         env.put("SCALLAMA_TEST_CUDA_FAILURE", test): Unit
       val traceFile = root.resolve("trace")
       val child = probe.redirectOutput(traceFile.toFile).start()
-      try assert(child.waitFor(60, TimeUnit.SECONDS), "the driver probe did not finish")
+      try assertWaited(child.waitFor(60, TimeUnit.SECONDS), "the driver probe did not finish")
       finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
       val trace = Files.readAllLines(traceFile).asScala.toList
       assertEquals(child.exitValue(), 0, trace.mkString("\n"))

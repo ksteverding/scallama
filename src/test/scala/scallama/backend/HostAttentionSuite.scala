@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.assertWaited
 import java.util.Arrays
 import java.util.concurrent.{Callable, CountDownLatch, ForkJoinPool, TimeUnit, TimeoutException}
 import scala.util.{Random, Try, Using}
@@ -298,7 +299,7 @@ class HostAttentionSuite extends munit.FunSuite:
     options.foreach(option => builder.command().add(1, option))
     val child = builder.start()
     try
-      assert(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), s"$mode probe timed out")
+      assertWaited(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), s"$mode probe timed out")
       val output = String(child.getInputStream.readAllBytes())
       assertEquals(child.exitValue(), 0, output)
       output.linesIterator.toList.last

@@ -1,5 +1,6 @@
 package scallama.pull
 
+import scallama.assertWaited
 import scallama.{Device, Engine, EngineOptions, Fixtures, MadeUpGguf, MadeUpStore, Prompt}
 import scallama.Fixtures.ok
 import scallama.model.{ModelStore, SlidingWindowFixture}
@@ -90,7 +91,7 @@ class SplitPullSuite extends MadeUpStore:
         val child = command(root, arguments*)
         try
           val read = CompletableFuture.supplyAsync(() => String(child.getInputStream.readAllBytes()))
-          assert(child.waitFor(60, TimeUnit.SECONDS))
+          assertWaited(child.waitFor(60, TimeUnit.SECONDS))
           val out = read.get(10, TimeUnit.SECONDS)
           assertEquals(child.exitValue(), 0, out)
           out
@@ -101,7 +102,7 @@ class SplitPullSuite extends MadeUpStore:
       val server = command(root, "serve", "--model", ref, "--backend", "cpu", "--context", "64", "--parallel", "1", "--assistant", "off", "--port", "0")
       try
         val line = CompletableFuture.supplyAsync(() => server.inputReader().lines().filter(_.startsWith("serving ")).findFirst().orElse(""))
-        assert(line.get(60, TimeUnit.SECONDS).startsWith(s"serving $ref on "))
+        assertWaited(line.get(60, TimeUnit.SECONDS).startsWith(s"serving $ref on "))
       finally server.destroyForcibly().waitFor(): Unit
     }
   }

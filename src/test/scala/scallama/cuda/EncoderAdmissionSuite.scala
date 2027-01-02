@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import scallama.{Engine, EngineOptions}
 import scallama.backend.{EncoderLayout, Footprint, KvCacheType, KvFormatNeeds}
 
@@ -209,7 +210,7 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
       scala.util.Using.resource(new Engine("encoder", scallama.gguf.GgufFile.open(path), _ => None, None,
           EngineOptions(contextSize = 8), Some(() => backend))) { engine =>
         CudaError.observed(ordinal, CudaError("sticky decoder readback", terminal = true))
-        assert(stopped.await(3, java.util.concurrent.TimeUnit.SECONDS))
+        assertWaited(stopped.await(3, java.util.concurrent.TimeUnit.SECONDS))
         assert(engine.embed("bolt").isRight)
         assertEquals(engine.backendName, "cpu")
       }

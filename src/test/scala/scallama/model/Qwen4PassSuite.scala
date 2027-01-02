@@ -7,7 +7,7 @@ import scala.io.Source
 import scala.util.Using
 import scallama.backend.{Backend, CpuBackend, KvCacheType, KvLayout, KvLost, LendingBenefit, MemorySize, StartProgress, Span, Spilled, StreamSize}
 import scallama.cuda.{CudaBackend, CudaStreams, DeviceBudget}
-import scallama.cpu.DenseProducts
+import scallama.cpu.MappedProducts
 import scallama.gguf.GgufFile
 
 /** The processor's pass through Qwen4 against llama.cpp (b12969, processor only) on
@@ -529,7 +529,7 @@ class Qwen4PassSuite extends CardSuite:
 
   private def realModel = scallama.Fixtures.qwen4Model
   // Expanding the 35B weights would exceed the test heap.
-  private def mappedCpu(file: GgufFile) = CpuBackend(products = Some(DenseProducts.mapped(file.tensors.values)))
+  private def mappedCpu(file: GgufFile) = CpuBackend(products = Some(MappedProducts(file.tensors.values)))
 
   test("the streams after every layer of qwen4:35b-a3b are llama.cpp's, where the model is at hand") {
     assume(realModel.isDefined, s"requires local ${scallama.Fixtures.Qwen4}")

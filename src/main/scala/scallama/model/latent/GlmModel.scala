@@ -1,8 +1,7 @@
 package scallama.model.latent
 
-import scallama.VectorModule
 import scallama.backend.{Activation, Closing, CpuBackend, ExpertGating, ExpertRouting, Routing}
-import scallama.cpu.{DenseProducts, ExpertKernel}
+import scallama.cpu.{ExpertKernel, MappedProducts}
 import scallama.model.Transformer.MaxLogitRows
 import scallama.gguf.GgufFile
 import java.util.Arrays
@@ -19,12 +18,11 @@ private[model] object GlmModel:
   def load(file: GgufFile): GlmModel =
     val c = GlmConfig.fromGguf(file)
     GlmWeights.validate(file, c)
-    VectorModule.demand(VectorModule.ComputePlace.Processor(products = true, experts = true), "GLM-4.7-Flash")
     Closing.constructing { acquire =>
       // The file stores the per-head matrices as 3D tensors. The product workers
       // see one 2D slice at a time and need room for those input widths too.
       val cpu = acquire(Closing.constructing { creating =>
-        val products = creating(DenseProducts.mapped(file.tensors.values, minWidth = c.plain.max(c.rank)))(_.close())
+        val products = creating(MappedProducts(file.tensors.values, minWidth = c.plain.max(c.rank), subject = "GLM-4.7-Flash"))(_.close())
         CpuBackend(products = Some(products))
       })(_.close())
       val weights = GlmWeights.load(file, c, cpu)

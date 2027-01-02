@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import scallama.withValue
 import com.sun.net.httpserver.{Headers, HttpContext, HttpExchange, HttpPrincipal}
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, InputStream, OutputStream}
@@ -177,7 +178,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
               assertEquals(json("code").str, "server_busy")
             else assertEquals(json("error")("code").str, "server_busy")
         try
-          assert(entered.await(10, TimeUnit.SECONDS))
+          assertWaited(entered.await(10, TimeUnit.SECONDS))
           assertEquals(alarms.size(), if upload then count else 2 * count)
           EmbeddingEndpoint.values.foreach(healthy(_, 503))
           val health = new Exchange("/health", body, new ByteArrayOutputStream()):
@@ -278,7 +279,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
           throw OutOfMemoryError("Java heap space")
         }, reply)
         pool.submit((() => { engine.submit(command, reply); () }): Runnable)
-        assert(began.await(10, TimeUnit.SECONDS))
+        assertWaited(began.await(10, TimeUnit.SECONDS))
         engine.submitHook.set { case "after" => queued.countDown(); case _ => () }
         val input = ByteArrayInputStream("""{"prompt":"bbbb","stream":true,"max_tokens":10}""".getBytes(UTF_8))
         val output = ByteArrayOutputStream()
@@ -493,7 +494,7 @@ class HttpIngressSuite extends munit.FunSuite with TinyEncoderFixture:
     Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { threads =>
       val done = threads.submit((() => handle(held)): Runnable)
       try
-        assert(closing.await(10, TimeUnit.SECONDS))
+        assertWaited(closing.await(10, TimeUnit.SECONDS))
         assertEquals(held.status, 413)
         assert(wire.toString(UTF_8).contains("request_too_large"), "refusal still buffered during input drain")
         val busy = new Exchange("/v1/completions", unread, ByteArrayOutputStream())

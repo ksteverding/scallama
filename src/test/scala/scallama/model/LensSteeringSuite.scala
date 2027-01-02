@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.assertWaited
 import scallama.{Args, CardSuite, CompletionRequest, Device, Engine, EngineOptions, Fixtures, LensCommand, MadeUpGguf, Prompt, Rejection}
 import scallama.MadeUpGguf.{Meta, Tensor}
 import scallama.backend.{Backend, CpuBackend}
@@ -71,7 +72,7 @@ class LensSteeringSuite extends CardSuite:
     val child = Fixtures.testJvm("scallama.Main", arguments*).start()
     try
       val written = java.util.concurrent.CompletableFuture.supplyAsync(() => child.getInputStream.readAllBytes())
-      assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
       val output = new String(written.get(20, java.util.concurrent.TimeUnit.SECONDS), StandardCharsets.UTF_8)
       assertEquals(child.exitValue(), 2, output)
       val lines = output.linesIterator.toList

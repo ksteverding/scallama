@@ -254,6 +254,11 @@ class StyleSuite extends munit.FunSuite:
     assertEquals(sources.filter(s => seeded.findFirstIn(s.code).isDefined).map(_.name).sorted, Seq("Bench.scala", "sampling/Sampler.scala"))
   }
 
+  test("a command's options reach an engine through EngineArgs: made by hand elsewhere, they once left one out") {
+    val made = """(?<!class )\bEngineOptions\((?!\))""".r
+    limitOf("EngineOptions made", Map("EngineArgs.scala" -> 2, "EngineLoader.scala" -> 1))(s => made.findAllIn(s.code).size)
+  }
+
   test("no casts and no type tests") {
     limit("asInstanceOf")
     limit("isInstanceOf")
@@ -485,6 +490,22 @@ class StyleSuite extends munit.FunSuite:
         code.exists(line => asks.exists(line.contains)) && code.exists(line => line.startsWith("class ") && line.contains(" extends munit.FunSuite"))
       }
     assert(offences.isEmpty, offences.mkString("docs/rules.md: a suite that asks for a card extends CardSuite\n", "\n", ""))
+  }
+
+  // munit holds a lock of the suite while it works out the condition of `assert`.
+  private val WaitInAssert =
+    """(?<![\w.])assert\((?:[^(),]|\((?:[^()]|\((?:[^()]|\([^()]*\))*+\))*+\))*?\.(?:await|tryAcquire|waitFor|awaitTermination|(?:get|join|poll)(?=\([^()]*(?:SECONDS|ofSeconds|ofMillis)))\(""".r
+
+  test("no test waits inside assert: assertWaited waits before munit takes its lock") {
+    val tests = Path.of("src/test/scala")
+    assume(Files.isDirectory(tests), "the test sources are not where the tests run")
+    val offences = Using.resource(Files.walk(tests))(_.iterator.asScala.filter(_.toString.endsWith(".scala")).toList).sortBy(_.toString)
+      .flatMap(path => WaitInAssert.findAllIn(codeLines(path).mkString("\n")).map(found => s"$path: $found"))
+    assert(offences.isEmpty, offences.mkString("docs/rules.md: waits inside assert\n", "\n", ""))
+    def found(code: String) = WaitInAssert.findFirstIn(code).isDefined
+    val (open, wait) = ("assert(", "done.await(5, SECONDS)")
+    assert(Seq(s"$open$wait)", s"$open!$wait, 1)", s"${open}ended.get(3, TimeUnit.SECONDS).contains(1))", s"$open\n  f(x)(y) && $wait)").forall(found))
+    assert(!Seq(s"assertWaited($wait)", s"${open}ready); $wait", s"${open}map.get(3).isEmpty)", s"${open}ready, $wait)").exists(found))
   }
 
   test("the placeholder check finds a skipped and an empty test and lets a skip after a catch be") {

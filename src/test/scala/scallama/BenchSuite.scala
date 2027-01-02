@@ -72,7 +72,7 @@ class BenchSuite extends MadeUpStore:
         builder.environment().put("OLLAMA_MODELS", root.toString)
         val child = builder.start()
         try
-          assert(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
+          assertWaited(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
           (child.exitValue(), new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
         finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
       // The bundled decoder is an ordinary draft model. It drafts for four where it is asked for.
@@ -107,7 +107,7 @@ class BenchSuite extends MadeUpStore:
         lookup.fold(builder.environment().remove("SCALLAMA_LOOKUP"): Unit)(builder.environment().put("SCALLAMA_LOOKUP", _): Unit)
         val child = builder.start()
         try
-          assert(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
+          assertWaited(child.waitFor(40, java.util.concurrent.TimeUnit.SECONDS), "bench did not finish")
           val output = new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
           assertEquals(child.exitValue(), 0, output)
           output.linesIterator.filter(_.startsWith("Generation was timed with drafts")).toSeq

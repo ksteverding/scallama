@@ -35,7 +35,7 @@ class PrefixReuseSuite extends CardSuite:
         val broken = pool.submit(() => engine.complete(requests.head)(_ => throw java.io.IOException("disconnected")))
         val healthy = pool.submit(() => engine.complete(requests.last)().ok)
         assertEquals(healthy.get(60, TimeUnit.SECONDS).text, expected.last)
-        assert(intercept[java.util.concurrent.ExecutionException](broken.get(60, TimeUnit.SECONDS)).getCause.isInstanceOf[java.io.IOException])
+        assertWaited(intercept[java.util.concurrent.ExecutionException](broken.get(60, TimeUnit.SECONDS)).getCause.isInstanceOf[java.io.IOException])
         assertEquals(engine.complete(requests.head)().ok.text, expected.head)
       }
     }

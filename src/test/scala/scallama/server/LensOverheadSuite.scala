@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, CountDownLatch, TimeUnit}
@@ -340,7 +341,7 @@ class LensOverheadSuite extends munit.FunSuite:
             submitted.countDown()
         }
         assert(generation.isRight, generation)
-        assert(submitted.await(10, TimeUnit.SECONDS), "lens batch was not queued during generation")
+        assertWaited(submitted.await(10, TimeUnit.SECONDS), "lens batch was not queued during generation")
         for f <- lensFutures do
           val res = f.get(10, TimeUnit.SECONDS)
           assert(res.isRight, res)

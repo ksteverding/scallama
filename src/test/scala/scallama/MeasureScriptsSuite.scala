@@ -428,7 +428,7 @@ stop_engines
       val (status, said) = run(at, Seq("bash", "-c", harness),
         Map("PATH" -> s"$stub:${sys.env("PATH")}", "SCALLAMA_SCRATCH" -> dir.resolve("scratch").toString))
       assertEquals(status, 0, said)
-      assert(mine.waitFor(5, TimeUnit.SECONDS), s"the engine of this checkout was not stopped: $said")
+      assertWaited(mine.waitFor(5, TimeUnit.SECONDS), s"the engine of this checkout was not stopped: $said")
       assert(other.isAlive, s"an engine of another checkout was stopped: $said")
     finally
       mine.destroyForcibly(): Unit

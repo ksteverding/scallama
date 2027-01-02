@@ -7,11 +7,13 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - Tokens are ranked by `Top`, never by a `sortBy` on the logits: a ranking written by hand has its own order for equal scores and for NaN.
 - No `ListMap`, which walks all its entries for each one it finds: a map that keeps its order is a `VectorMap`.
 - `while` and `var` are restricted to explicitly justified numeric/stateful sites.
+- A command's options reach an engine through `EngineArgs`: no other place makes `EngineOptions` from them.
 - A wait sleeps. Only the wait for an upload spins (`Thread.onSpinWait`).
 - Main source files stay at or under 400 lines of code (excluding comments and blanks).
 - Public signatures return named types rather than tuples; nine older ones that do not are listed in the test.
 - Vector API code avoids `VO_MATHLIB` operators whose results vary across JVM compilation tiers.
 - A suite that asks for a card extends `CardSuite`, whose time limits are longer on the software card.
+- No test waits inside `assert`, whose lock would keep the test's other threads from theirs: `assertWaited` waits first.
 - No placeholder tests (`assume(false)` outside a `catch`, or empty/`()`/`???` test bodies).
 
 ## Rules on typed code (`TypedRulesSuite`)

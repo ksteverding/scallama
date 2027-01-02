@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
@@ -328,7 +329,7 @@ class LensPictureSuite extends munit.FunSuite:
             val child = Fixtures.testJvm("scallama.Main", "lens", "--from", saved.toString, "--html", later.toString).start()
             try
               val said = String(child.getInputStream.readAllBytes(), UTF_8)
-              assert(child.waitFor(20, TimeUnit.SECONDS), "lens --from did not end")
+              assertWaited(child.waitFor(20, TimeUnit.SECONDS), "lens --from did not end")
               assertEquals(child.exitValue(), 0, said)
             finally child.destroyForcibly(): Unit
             assertEquals(Files.readString(later), Files.readString(page))

@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.assertWaited
 import java.util.Arrays
 import scala.util.{Random, Using}
 
@@ -122,6 +123,6 @@ class CpuBatchSuite extends munit.FunSuite:
           true
         })
       }
-      checks.foreach(check => assert(check.get(20, TimeUnit.SECONDS)))
+      checks.foreach(check => assertWaited(check.get(20, TimeUnit.SECONDS)))
     }
   }

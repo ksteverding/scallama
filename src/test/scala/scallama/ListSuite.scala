@@ -74,7 +74,7 @@ class ListSuite extends MadeUpStore:
     builder.environment().put("OLLAMA_MODELS", root.toString)
     val process = builder.start()
     try
-      assert(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
       ChildRun(process.exitValue(), Files.readString(out), Files.readString(err))
     finally if process.isAlive then process.destroyForcibly().waitFor(): Unit
 

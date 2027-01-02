@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import scallama.CardSuite
 import java.lang.foreign.Arena
 import java.nio.file.Files
@@ -46,6 +47,23 @@ class ForeseenGuardCudaSuite extends CardSuite:
     ForeseenGuardProbe.tight()
   }
 
+  test("a rollback copy that does not fit takes no room from experts or conversations") {
+    assume(scallama.Fixtures.hasCuda, "requires CUDA")
+    val budget = DeviceBudget()
+    budget.withBackend(CudaBackend(exact = true)) { gpu =>
+      val state = gpu.memory(1, MemorySize(0, 256))
+      val cache = gpu.kvCache(KvLayout.dense(16, Seq(32)))
+      val (experts, conversations) = (AtomicInteger(), AtomicInteger())
+      gpu.arena.onShortage(() => { experts.incrementAndGet(); false })
+      gpu.onKvShortage(() => { conversations.incrementAndGet(); false })
+      budget.leave(512)
+      for step <- 0 to 3 do
+        gpu.expertPass(true)(gpu.launchEarly("step", Seq(cache -> step), () => (), Seq(state))(gpu.scale(CudaBackend.DevBuf(state.inputs, Some(256L)), 2f, 256)))
+      assertEquals((experts.get, conversations.get), (0, 0))
+      budget.lift()
+    }
+  }
+
   test("a step that needs the copy's space for attention advances the state just once") {
     assume(scallama.Fixtures.hasCuda, "requires CUDA")
     ForeseenGuardProbe.growing(checkState = true)
@@ -64,7 +82,7 @@ class ForeseenGuardCudaSuite extends CardSuite:
       env.put("SCALLAMA_TEST_CUDA_FAILURE", "decode")
       val trace = root.resolve("trace")
       val child = probe.redirectOutput(trace.toFile).start()
-      try assert(child.waitFor(60, TimeUnit.SECONDS), "the recording JVM did not finish")
+      try assertWaited(child.waitFor(60, TimeUnit.SECONDS), "the recording JVM did not finish")
       finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
       val lines = Files.readAllLines(trace).asScala.toList
       assertEquals(child.exitValue(), 0, lines.takeRight(100).mkString("\n"))

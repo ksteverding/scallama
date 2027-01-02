@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import scala.util.Using
 import scallama.{GptOssComparison, PromptEncoder, PredictionDifference, argMax, loop, topIndices}
 import scallama.backend.{Activation, Backend, CpuBackend, KvCacheType, KvLayout, Routing, Span}
-import scallama.cpu.{DenseProducts, ExpertArithmetic, ExpertKernel}
+import scallama.cpu.{ExpertArithmetic, ExpertKernel, MappedProducts}
 import scallama.cuda.CudaBackend
 import scallama.gguf.{GgmlType, GgufFile}
 import scallama.tokenizer.{ChatTemplate, Tokenizer}
@@ -23,7 +23,7 @@ object MoePrecision:
   private def benchPlan = sys.env.get("SCALLAMA_TEST_BENCH_PLAN").contains("1")
 
   private class Host(file: GgufFile, mode: Operands, batch: Int, jitter: Option[Long] = None)
-      extends CpuBackend(KvCacheType.Native, products = Some(DenseProducts.mapped(file.tensors.values))):
+      extends CpuBackend(KvCacheType.Native, products = Some(MappedProducts(file.tensors.values))):
     private val noise = jitter.map(scala.util.Random(_))
     private val label = jitter.fold(mode.toString)(seed => s"$mode+jitter-$seed")
     private val teams = scala.collection.mutable.Map.empty[(Int, Int, Int, Int), ExpertKernel]

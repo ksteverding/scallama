@@ -1,6 +1,7 @@
 package scallama
 
 import scallama.gguf.{GgmlType, GgufFile, MetaValue, TensorInfo}
+import scallama.tokenizer.Tokenizer
 import java.lang.foreign.ValueLayout
 import java.nio.{ByteBuffer, ByteOrder}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -75,6 +76,15 @@ private[scallama] object MadeUpGguf:
     Tensor("per_layer_model_proj.weight", Seq(2, 4)), Tensor("per_layer_proj_norm.weight", Seq(2)),
     Tensor("blk.0.inp_gate.weight", Seq(2, 4)), Tensor("blk.0.proj.weight", Seq(4, 2)), Tensor("blk.0.post_norm.weight", Seq(4)),
   )
+
+  /** A tokenizer with the printable ASCII characters, each a token, and `controls`. */
+  def withTokenizer[A](controls: Seq[String])(body: Tokenizer => A): A =
+    // GPT-2 spells a space, a newline and a tab as Ġ, Ċ and ĉ.
+    val letters = (('!' to '~') ++ Seq('Ġ', 'Ċ', 'ĉ')).map(_.toString)
+    val special = "<eos>" +: controls
+    val metadata = Seq("tokenizer.ggml.model" -> Meta.Str("gpt2"), "tokenizer.ggml.eos_token_id" -> Meta.Num(0),
+      "tokenizer.ggml.tokens" -> Meta.Strings(special ++ letters), "tokenizer.ggml.token_type" -> Meta.Ints(Seq.fill(special.size)(3) ++ Seq.fill(letters.size)(1)))
+    withFile(metadata, Nil)(file => body(Tokenizer.fromGguf(file)))
 
   def withFile[A](metadata: Seq[(String, Meta)], tensors: Seq[Tensor])(run: GgufFile => A): A =
     val path = Files.createTempFile("scallama-made-up", ".gguf")

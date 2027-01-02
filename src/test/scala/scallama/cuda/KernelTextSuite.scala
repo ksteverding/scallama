@@ -37,3 +37,18 @@ class KernelTextSuite extends munit.FunSuite:
     val long = """(?<!long )\blong\b(?! long)""".r
     assertEquals(for file <- sources; line <- code(file) if long.findFirstIn(line).isDefined yield s"${file.getFileName}: ${line.trim}", Vector.empty)
   }
+
+  // Callers read shared memory after such a sum. For a block of one warp a shuffle seems to do as well, and two repairs took it out again.
+  test("a helper that is named for the block waits for it on every path") {
+    val opens = """__device__ .*\b(\w*block_\w+)\(""".r
+    val waits = for
+      file       <- sources
+      lines      = code(file)
+      (line, at) <- lines.zipWithIndex
+      name       <- opens.findFirstMatchIn(line).map(_.group(1))
+      body       = lines.drop(at + 1).takeWhile(!_.startsWith("}"))
+      before     = body.takeWhile(!_.contains("__syncthreads();")) if before.sizeCompare(body) < 0
+    yield (name, before.exists(_.contains("return")))
+    assert(Seq("block_sum", "block_max").forall(waits.map(_(0)).contains), waits)
+    assertEquals(waits.filter(_(1)).map(_(0)), Vector.empty)
+  }

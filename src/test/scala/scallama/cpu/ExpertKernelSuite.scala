@@ -1,5 +1,6 @@
 package scallama.cpu
 
+import scallama.assertWaited
 import java.lang.classfile.{ClassFile, ClassTransform}
 import java.lang.classfile.instruction.InvokeInstruction
 import java.lang.constant.{ClassDesc, MethodTypeDesc}
@@ -131,7 +132,7 @@ class ExpertKernelSuite extends munit.FunSuite:
         case _: InterruptedException | _: IllegalStateException | _: IllegalArgumentException => rejected = true
       finally team.close()
     )
-    assert(dispatch.join(java.time.Duration.ofSeconds(5)), "expert dispatch or close stalled after the idle interrupt")
+    assertWaited(dispatch.join(java.time.Duration.ofSeconds(5)), "expert dispatch or close stalled after the idle interrupt")
     assert(completed || rejected)
   }
 
@@ -157,7 +158,7 @@ class ExpertKernelSuite extends munit.FunSuite:
         Boolean.box(true), ExpertArithmetic.Float32).asInstanceOf[AutoCloseable].close()
       catch case wrapped: InvocationTargetException => failure = Some(wrapped.getCause)
     )
-    assert(owner.join(java.time.Duration.ofSeconds(5)))
+    assertWaited(owner.join(java.time.Duration.ofSeconds(5)))
     val survivors = Thread.getAllStackTraces().keySet().asScala.filter(_.getThreadGroup == group).toList
     try
       assert(failure.exists(_.isInstanceOf[OutOfMemoryError]), clues(failure))

@@ -27,13 +27,13 @@ class GemmaAssistantServingSuite extends CardSuite:
     val request = CompletionRequest(count, greedy, maxTokens = 24, pastEnd = true)
     val reply = new FutureTask[Either[Rejection, CompletionResult]](() => engine.complete(request) { _ =>
       streaming.countDown()
-      assert(release.await(10, TimeUnit.SECONDS), "stream callback timed out waiting for close")
+      assertWaited(release.await(10, TimeUnit.SECONDS), "stream callback timed out waiting for close")
     })
     val closed = new FutureTask[Unit](() => engine.close())
     val closer = Thread.ofPlatform().daemon(true).unstarted(closed)
     Thread.startVirtualThread(reply)
     try
-      assert(streaming.await(10, TimeUnit.SECONDS), "native completion never streamed its first piece")
+      assertWaited(streaming.await(10, TimeUnit.SECONDS), "native completion never streamed its first piece")
       closer.start()
       // Engine.close sets the closed flag before joining the worker paused in the callback.
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

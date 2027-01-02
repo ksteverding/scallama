@@ -101,7 +101,7 @@ class LoopAttentionCudaSuite extends CardSuite:
     import scallama.backend.{RelativeHeads, Span}
     val (kvHeads, heads, headDim, sms) = (8, 24, 128, 70)
     // Equal lengths match rowSlices and stay within the 4-wave SM budget (4 * 70 / 8 = 35).
-    for (count, pos, win) <- Seq((4, 18000, Int.MaxValue), (4, 1024, 1024), (8, 3700, Int.MaxValue), (4, 260, Int.MaxValue), (2, 1200, Int.MaxValue)) do
+    for (count, pos, win) <- Seq((4, 18000, Int.MaxValue), (4, 1024, 1024), (8, 3700, Int.MaxValue), (4, 260, Int.MaxValue), (2, 1200, Int.MaxValue), (1, 0, Int.MaxValue)) do
       val spans = Seq.tabulate(count)(i => Span(i, 1, pos))
       val expected = LoopAttention.rowSlices(count * kvHeads, Math.min(pos + 1, win), sms)
       assertEquals(LoopAttention.runSlices(spans, win, kvHeads, heads, headDim, sms), IndexedSeq.fill(count)(expected), clues(count, pos, win))

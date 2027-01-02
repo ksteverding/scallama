@@ -163,7 +163,7 @@ object DenseProducts:
   /** Float products computed directly from a GGUF mapping. For GPT-OSS 20b the vocabulary
     * projection alone would occupy 2.3 GB when expanded on the heap.
     */
-  def mapped(tensors: Iterable[TensorInfo], @unroll minWidth: Int = 1): DenseProducts =
+  private[cpu] def mapped(tensors: Iterable[TensorInfo], minWidth: Int): DenseProducts =
     val width = tensors.iterator.filter(_.shape.length == 2).map(_.cols).foldLeft(minWidth)(_.max(_))
     DenseProducts(width, Runtime.getRuntime.availableProcessors(), ExpertArithmetic.Float32, repeatable = true)
 

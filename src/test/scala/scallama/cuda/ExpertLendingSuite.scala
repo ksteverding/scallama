@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import scala.collection.mutable
 import scala.util.Using
@@ -274,7 +275,7 @@ class ExpertLendingSuite extends munit.FunSuite with DeviceBlocksFixture:
       Seq(3, 5).foreach(e => tier.heat.observe(e, 10.0 - e))
       // One expert and a half are given to the copy thread; the rest of the second waits for a later pass.
       mover.between((1.5 * tier.bytes / ExpertPromotions.Share).ceil.toLong + 1, 1.0)((_, _) => ())
-      assert(entered.await(60, TimeUnit.SECONDS))
+      assertWaited(entered.await(60, TimeUnit.SECONDS))
       assertEquals(copies.size, 0)
       space.take(2 * slot)
       assertEquals((copies.map(_._2).sum, published, tier.slots), (tier.bytes * 3 / 2, 1, 0))

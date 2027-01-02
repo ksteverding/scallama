@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import scallama.backend.Footprint
 import java.lang.foreign.{Arena, MemorySegment, ValueLayout}
 import scala.util.Using
@@ -191,7 +192,7 @@ class ExpertTierSuite extends munit.FunSuite:
         def arrived(s: DevExperts, e: Int, to: DevPtr): Unit = ()
         def prepare(s: DevExperts, e: Int, offset: Long, bytes: Long): Unit =
           entered.countDown()
-          assert(release.await(5, TimeUnit.SECONDS), "the engine waited for the background worker")
+          assertWaited(release.await(5, TimeUnit.SECONDS), "the engine waited for the background worker")
           s.copyTo(e, offset, device.asSlice(offset, bytes))
         def upload(to: DevPtr, bytes: Long): Unit =
           if failOnce.getAndSet(false) then throw IllegalStateException("injected copy failure")
@@ -213,7 +214,7 @@ class ExpertTierSuite extends munit.FunSuite:
         tier.heat.observe(1, 2)
         tick(40960) // 8192 bytes
         try
-          assert(entered.await(5, TimeUnit.SECONDS))
+          assertWaited(entered.await(5, TimeUnit.SECONDS))
           tick(1_000_000)
           assertEquals(tier.heat.slot(0), None)
           assertEquals(tier.heat.slot(1), None)

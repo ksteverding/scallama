@@ -4,7 +4,7 @@ import scala.concurrent.duration.*
 import scala.util.Using
 import scallama.{CardSuite, Fixtures}
 import scallama.backend.{Backend, CpuBackend}
-import scallama.cpu.DenseProducts
+import scallama.cpu.MappedProducts
 import scallama.cuda.CudaBackend
 import scallama.gguf.GgufFile
 import scallama.sampling.Sampler
@@ -65,7 +65,7 @@ class Qwen35LogitsSuite extends CardSuite:
 
   test("Qwen3.6 35B on the CPU agrees with FP64") {
     // As the engine opens it: the weights are multiplied as the file stores them.
-    checkExperts(file => CpuBackend(products = Some(DenseProducts.mapped(file.tensors.values))), 0.0002)
+    checkExperts(file => CpuBackend(products = Some(MappedProducts(file.tensors.values))), 0.0002)
   }
 
   test("Qwen3.6 35B on exact CUDA agrees with FP64") {

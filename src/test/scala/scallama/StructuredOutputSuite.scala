@@ -43,6 +43,12 @@ class StructuredOutputSuite extends CardSuite:
       assertEquals(request.prompt, Prompt.Chat(Seq(scallama.tokenizer.Message(scallama.tokenizer.Role.User, "Where?")), tools = Seq(fn), choice = ToolChoice.Function("locate")))
       assert(request.grammar.get.start.step("""{"city":"Paris"}""".getBytes(UTF_8)).exists(_.complete))
     assertEquals(parse("tools" -> ujson.Arr(fn)).ok.request.autoTools.keySet, Set("locate"))
+    // After a thought the reader needs the whole call, with its name.
+    val demanded = CompletionRequest(Prompt.Chat(Nil, thinking = true, tools = Seq(fn), choice = ToolChoice.Function("locate")),
+      grammar = Some(JsonGrammar.compile(schema).ok), strictTool = Some("locate"))
+    val routed = demanded.nativeEnvelope(StrictToolFormat.Mistral, _ => true)
+    assertEquals(routed.autoTools.keySet, Set("locate"))
+    assert(routed.strictTool.isEmpty)
   }
 
   test("unsupported schema or output mode fails parsing before a stream starts") {

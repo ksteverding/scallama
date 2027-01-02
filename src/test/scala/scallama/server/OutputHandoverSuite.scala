@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
@@ -111,7 +112,7 @@ class OutputHandoverSuite extends munit.FunSuite:
         Using.resource(Executors.newVirtualThreadPerTaskExecutor()) { threads =>
           val first = threads.submit((() => stream(slow)): Runnable)
           try
-            assert(writing.await(10, TimeUnit.SECONDS))
+            assertWaited(writing.await(10, TimeUnit.SECONDS))
             val fast = ByteArrayOutputStream()
             threads.submit((() => stream(fast)): Runnable).get(3, TimeUnit.SECONDS)
             assert(fast.toString(UTF_8).contains("[DONE]"))
@@ -180,7 +181,7 @@ class OutputHandoverSuite extends munit.FunSuite:
           val ring = handoff.get(3, TimeUnit.SECONDS)
           gate.await(3, TimeUnit.SECONDS)
           scala.util.Try(ring.offer(part)): Unit
-          assert(closed.await(3, TimeUnit.SECONDS))
+          assertWaited(closed.await(3, TimeUnit.SECONDS))
           intercept[java.io.IOException](ring.offer(part))
           intercept[java.io.IOException](ring.reading(_ => fail("closed cell delivered"))(OutputHandover.await(CompletableFuture.completedFuture(()))))
         })

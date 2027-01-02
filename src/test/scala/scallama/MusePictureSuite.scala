@@ -97,7 +97,7 @@ class MusePictureSuite extends MadeUpStore:
     val child = builder.start()
     try
       val said = String(child.getInputStream.readAllBytes(), UTF_8)
-      assert(child.waitFor(120, TimeUnit.SECONDS), said)
+      assertWaited(child.waitFor(120, TimeUnit.SECONDS), said)
       assert(said.contains("runs without its encoder for images: the card has no room for it"), said)
       assertEquals(child.exitValue(), 0, said)
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit

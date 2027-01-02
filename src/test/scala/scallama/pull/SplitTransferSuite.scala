@@ -1,5 +1,6 @@
 package scallama.pull
 
+import scallama.assertWaited
 import scallama.Fixtures.ok
 import scallama.MadeUpGguf.{Meta as Value, Tensor, bytes, splitNumbers}
 import scallama.MadeUpStore
@@ -110,10 +111,10 @@ class SplitTransferSuite extends MadeUpStore:
       Using.resource(Executors.newFixedThreadPool(2)) { pool =>
         val a = pool.submit(() => try pull(root, transport) finally paused.countDown())
         try
-          assert(paused.await(5, TimeUnit.SECONDS))
+          assertWaited(paused.await(5, TimeUnit.SECONDS))
           assert(!a.isDone, "the first pull ended before the second part arrived")
           val b = pool.submit(() => pull(root, transport))
-          assert(hub.twoListings.await(5, TimeUnit.SECONDS))
+          assertWaited(hub.twoListings.await(5, TimeUnit.SECONDS))
           assert(ModelStore.resolve(ref, Seq(root)).isLeft)
           resume.countDown()
           assertEquals(Seq(a, b).map(_.get(10, TimeUnit.SECONDS).ok.fetched.size).sum, 2)

@@ -1,13 +1,13 @@
 package scallama.backend
 
 import scallama.VectorModule
-import scallama.cpu.DenseProducts
+import scallama.cpu.MappedProducts
 import scallama.gguf.{GgufFile, TensorInfo}
 import scallama.model.{Architecture, GroupedValues}
 
 private object CpuModel:
   import Architecture.*
-  /** The families whose products read the weights from the mapped file (`DenseProducts.mapped`). */
+  /** The families whose products read the weights from the mapped file (`MappedProducts`). */
   val Mapped = Set(GptOss, Qwen35Moe, Qwen4, NemoChonk, NemotronHMoe, Flint, Lfm2Moe)
 
   /** The families whose layer states can be refused for their size, and parked with `NemoParking`. */
@@ -31,7 +31,7 @@ private[backend] trait CpuModel:
     // many gigabytes of heap.
     val mapped = grouped || CpuModel.Mapped(family)
     VectorModule.demand(VectorModule.ComputePlace.Processor(products = mapped, experts = false), "this model")
-    val products = Option.when(mapped)(DenseProducts.mapped(tensors))
+    val products = Option.when(mapped)(MappedProducts(tensors))
     if !CpuModel.WithStates(family) then CpuBackend(kv, preparing, products)
     else new CpuBackend(kv, preparing, products):
       // The memory for the layers' states is allocated before the KV cache. A size that does not

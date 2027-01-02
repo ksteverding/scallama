@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.assertWaited
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
@@ -20,7 +21,7 @@ class LensWatchSuite extends munit.FunSuite:
     val child = Fixtures.testJvm("scallama.Main", arguments*).start()
     try
       val written = java.util.concurrent.CompletableFuture.supplyAsync(() => child.getInputStream.readAllBytes())
-      assert(child.waitFor(20, TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(child.waitFor(20, TimeUnit.SECONDS), arguments.mkString(" "))
       val output = new String(written.get(20, TimeUnit.SECONDS), UTF_8)
       assertEquals(child.exitValue(), 2, output)
       val lines = output.linesIterator.toList

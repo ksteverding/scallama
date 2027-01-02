@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{ConcurrentHashMap, CountDownLatch, Executors, TimeUnit}
@@ -39,7 +40,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         armed.set(true)
         val done = pool.submit((() => routes.route(ex)): Runnable)
         val duringReadback = try
-          assert(reading.await(5, TimeUnit.SECONDS))
+          assertWaited(reading.await(5, TimeUnit.SECONDS))
           poll.get().run()
           done.get(3, TimeUnit.SECONDS)
           assert(ex.closed.get() && ex.status < 0)
@@ -81,10 +82,10 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
             val log = ByteArrayOutputStream()
             val result = pool.submit(() => Console.withErr(log)(post(if overflow then 48 else 2, true, stalled)))
             if !overflow then
-              assert(entered.await(5, TimeUnit.SECONDS))
+              assertWaited(entered.await(5, TimeUnit.SECONDS))
               assertEquals(transfers.size(), 1)
               transfers.asScala.foreach(_.run())
-            assert(result.get(3, TimeUnit.SECONDS).closed.get())
+            assertWaited(result.get(3, TimeUnit.SECONDS).closed.get())
             val cancellations = log.toString(UTF_8).linesIterator.filter(_.startsWith("response cancelled request_id=")).toVector
             assertEquals(cancellations.size, 1)
             assert(cancellations.head.endsWith(if overflow then "reason=output_backlog" else "reason=write_timeout"))
@@ -125,7 +126,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         val ex = exchange()
         val done = pool.submit((() => routes.route(ex)): Runnable)
         try
-          assert(entered.await(5, TimeUnit.SECONDS))
+          assertWaited(entered.await(5, TimeUnit.SECONDS))
           // A stream has sent its status by its first pass, a whole answer has not.
           val begun = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
           while stream && ex.status < 0 && System.nanoTime() < begun do Thread.onSpinWait()
@@ -198,7 +199,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         }
         outlived.set(true)
       })): Runnable)
-      assert(blocked.await(5, TimeUnit.SECONDS))
+      assertWaited(blocked.await(5, TimeUnit.SECONDS))
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
       while !writer.isDone && System.nanoTime() < deadline do
         pending.asScala.toVector.foreach { fire => pending.remove(fire); fire.run() }
@@ -278,7 +279,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
         submit(Command.Encode(Seq(Array(1)), reply), reply, None, stage => if stage == "after" then offered.countDown()): Unit
       }): Runnable)
       try
-        assert(offered.await(5, TimeUnit.SECONDS))
+        assertWaited(offered.await(5, TimeUnit.SECONDS))
         assertEquals(inbox.size(), 1)
         observer.get().run()
         handle.get(5, TimeUnit.SECONDS)
@@ -310,7 +311,7 @@ class OutputCancellationSuite extends munit.FunSuite with TinyEncoderFixture:
           Thread.sleep(10000)
         }
       })): Runnable)
-      assert(entered.await(5, TimeUnit.SECONDS))
+      assertWaited(entered.await(5, TimeUnit.SECONDS))
       now.set(8 * second)
       writeAlarm.get().run()
       writer.get(5, TimeUnit.SECONDS)

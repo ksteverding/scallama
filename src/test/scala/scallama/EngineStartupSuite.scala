@@ -39,7 +39,7 @@ class EngineStartupSuite extends munit.FunSuite:
       val child = testJvm("scallama.Main", "generate", "--model", file.path.toString, "--backend", "cpu",
         "--parallel", "4", "--stable-batching", "--prompt", "abc", "--max-tokens", "1").start()
       try
-        assert(child.waitFor(20, TimeUnit.SECONDS))
+        assertWaited(child.waitFor(20, TimeUnit.SECONDS))
         val output = new String(child.getInputStream.readAllBytes(), UTF_8)
         assertEquals(child.exitValue(), 0, output)
         assert(output.contains("Stable batching is unavailable with the CPU backend."), output)
@@ -67,7 +67,7 @@ class EngineStartupSuite extends munit.FunSuite:
     val child = testJvm("scallama.Main", "generate", "--backend", "cpu", "--model", model.get.toString,
       "--prompt", "Hello").start()
     try
-      assert(child.waitFor(25, TimeUnit.SECONDS), "the engine loader was still waiting after the worker exited")
+      assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the engine loader was still waiting after the worker exited")
       val output = new String(child.getInputStream.readAllBytes(), UTF_8)
       // The command says what to do about it in a line, and has no trace of the JVM's.
       assert(child.exitValue() != 0 && output.contains("the Java heap is full") && output.contains("SCALLAMA_HEAP") && !output.contains("Exception in thread"), output)
@@ -83,7 +83,7 @@ class EngineStartupSuite extends munit.FunSuite:
         setting.fold(builder.environment().remove("SCALLAMA_LOOKUP"): Unit)(builder.environment().put("SCALLAMA_LOOKUP", _): Unit)
         val child = builder.start()
         try
-          assert(child.waitFor(25, TimeUnit.SECONDS), "the lookup completion did not finish")
+          assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the lookup completion did not finish")
           assertEquals(child.exitValue(), 0, new String(child.getInputStream.readAllBytes(), UTF_8))
         finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
     }

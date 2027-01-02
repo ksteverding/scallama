@@ -1,5 +1,6 @@
 package scallama.backend
 
+import scallama.assertWaited
 import java.nio.file.{Files, Path}
 import scallama.Fixtures
 import scala.util.Using
@@ -14,7 +15,7 @@ class HostMemorySuite extends munit.FunSuite:
     options.foreach(option => builder.command().add(builder.command().indexOf("-cp"), option))
     val child = builder.start()
     try
-      assert(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), s"$scenario timed out")
+      assertWaited(child.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), s"$scenario timed out")
       assertEquals(child.exitValue(), 0, String(child.getInputStream.readAllBytes()))
     finally if child.isAlive then child.destroyForcibly(): Unit
 

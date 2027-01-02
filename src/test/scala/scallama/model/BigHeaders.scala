@@ -10,7 +10,7 @@ import java.util.zip.ZipInputStream
 import scala.io.Source
 import scala.util.Using
 import scallama.backend.CpuBackend
-import scallama.cpu.DenseProducts
+import scallama.cpu.MappedProducts
 import scallama.gguf.{GgmlType, GgufFile, SplitParts}
 import scallama.vision.ImageInput
 
@@ -93,7 +93,7 @@ private[scallama] object BigHeaders:
       val synthetic = t.copy(data = MemorySegment.ofArray(Array.fill(64)(1f)))
       file.presented(file.metadata, file.tensors.updated(t.name, synthetic))
     }
-    Using.resource(CpuBackend(products = Some(DenseProducts.mapped(source.tensors.values)))) { cpu =>
+    Using.resource(CpuBackend(products = Some(MappedProducts(source.tensors.values)))) { cpu =>
       val weights = Weights[cpu.type](cpu, source, config)
       require(weights.output.rows == config.vocabSize)
       require(weights.lightningWeights.map(_.layers.length).orElse(weights.nano.map(_.layers.length)).getOrElse(weights.blocks.length) == config.layers)

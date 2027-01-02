@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.assertWaited
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
@@ -95,7 +96,7 @@ class WatchWordExperimentSuite extends munit.FunSuite:
     val proc = ProcessBuilder("bash", script.toString, "--help").redirectErrorStream(true).start()
     try
       val out = new String(proc.getInputStream.readAllBytes(), UTF_8)
-      assert(proc.waitFor(20, TimeUnit.SECONDS), "watch_eval.sh --help hung")
+      assertWaited(proc.waitFor(20, TimeUnit.SECONDS), "watch_eval.sh --help hung")
       assertEquals(proc.exitValue(), 2, out)
       assert(out.contains("usage: tools/jacobian/watch_eval.sh MODEL LENS_GGUF"), out)
     finally if proc.isAlive then proc.destroyForcibly().waitFor(): Unit

@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import java.lang.foreign.Arena
 import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
@@ -26,7 +27,7 @@ class SingletonPassSuite extends CardSuite:
       val _ = env.put("RECORDING_THERMAL_FLAG", root.resolve("hot").toString)
     val trace = root.resolve(mode)
     val child = process.redirectOutput(trace.toFile).start()
-    try assert(child.waitFor(120, TimeUnit.SECONDS), "the singleton probe did not finish")
+    try assertWaited(child.waitFor(120, TimeUnit.SECONDS), "the singleton probe did not finish")
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
     val lines = Files.readAllLines(trace).asScala.toList
     assertEquals(child.exitValue(), 0, lines.takeRight(40).mkString("\n"))

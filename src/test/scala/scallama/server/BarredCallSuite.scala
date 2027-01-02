@@ -2,7 +2,7 @@ package scallama.server
 
 import scallama.{CompletionRequest, CompletionResult, FinishReason, MadeUpGguf, Prompt, PromptEncoder, Rejection, StrictToolFormat}
 import scallama.sampling.{GrammarVocabulary, Sampler, SamplingParams}
-import scallama.tokenizer.{ChatTemplate, ResponseReader, SampledText, Tokenizer}
+import scallama.tokenizer.{ChatTemplate, ResponseReader, SampledText}
 import scallama.tokenizer.templates.Harmony
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable.ArrayBuffer
@@ -46,15 +46,6 @@ class BarredCallSuite extends munit.FunSuite:
       choices.last("finish_reason").str, again)
     Seq(whole, streamed)
 
-  private def withTokenizer(controls: Seq[String])(body: Tokenizer => Unit): Unit =
-    import MadeUpGguf.Meta
-    // GPT-2 spells a space, a newline and a tab as Ġ, Ċ and ĉ.
-    val letters = (('!' to '~') ++ Seq('Ġ', 'Ċ', 'ĉ')).map(_.toString)
-    val special = "<eos>" +: controls
-    val metadata = Seq("tokenizer.ggml.model" -> Meta.Str("gpt2"), "tokenizer.ggml.eos_token_id" -> Meta.Num(0),
-      "tokenizer.ggml.tokens" -> Meta.Strings(special ++ letters), "tokenizer.ggml.token_type" -> Meta.Ints(Seq.fill(special.size)(3) ++ Seq.fill(letters.size)(1)))
-    MadeUpGguf.withFile(metadata, Nil)(file => body(Tokenizer.fromGguf(file)))
-
   test("an answer in words goes out as it is") {
     assertEquals(answers("Nothing at all."), Seq.fill(2)(("Nothing at all.", false, "stop", 0)))
   }
@@ -79,7 +70,7 @@ class BarredCallSuite extends munit.FunSuite:
   }
 
   test("the prompt begins as the conversation did, and Llama 3 leaves out tools it has no place for") {
-    withTokenizer(Nil) { tokenizer =>
+    MadeUpGguf.withTokenizer(Nil) { tokenizer =>
       for template <- Seq(ChatTemplate.Qwen3, ChatTemplate.Llama3) do
         val encoder = PromptEncoder("made up", tokenizer, Some(template), None, None, stableHistory = false, videoRoom = 0)
         def text(request: CompletionRequest) = encoder.encode(request.prompt).fold(r => fail(r.message), e => tokenizer.decode(e.inputs.map(_.fold(identity)((_, _) => -1))))
@@ -92,7 +83,7 @@ class BarredCallSuite extends munit.FunSuite:
   }
 
   test("Harmony reasons among its tools and is then led into its answer, which no call can follow") {
-    withTokenizer(Harmony.frameTokens) { tokenizer =>
+    MadeUpGguf.withTokenizer(Harmony.frameTokens) { tokenizer =>
       val encoder = PromptEncoder("made up", tokenizer, Some(Harmony.fromTemplate(None)), None, None, stableHistory = false, videoRoom = 0)
       def text(request: CompletionRequest) = encoder.encode(request.prompt).fold(r => fail(r.message), e => tokenizer.decode(e.inputs.map(_.fold(identity)((_, _) => -1))))
       assertEquals(text(barred()), text(parse(question)) + "<|channel|>analysis<|message|>")
@@ -116,7 +107,7 @@ class BarredCallSuite extends munit.FunSuite:
   }
 
   test("a call marker that is one token is not sampled where no call is taken") {
-    withTokenizer(Seq("<tool_call>", "</tool_call>")) { tokenizer =>
+    MadeUpGguf.withTokenizer(Seq("<tool_call>", "</tool_call>")) { tokenizer =>
       val vocabulary = GrammarVocabulary(tokenizer, Set(0))
       def held(template: ChatTemplate, request: CompletionRequest) =
         PromptEncoder("made up", tokenizer, Some(template), None, None, stableHistory = false, videoRoom = 0).afterReasoning(request, None, vocabulary)

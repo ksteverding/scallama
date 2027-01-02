@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
@@ -21,7 +22,7 @@ class PagedPassCallsSuite extends munit.FunSuite:
       env.put("CUDA_HOME", root.toString)
       env.put("SCALLAMA_CACHE_DIR", "")
       val child = probe.redirectOutput(root.resolve("trace").toFile).start()
-      try assert(child.waitFor(60, TimeUnit.SECONDS), "the recording JVM did not finish")
+      try assertWaited(child.waitFor(60, TimeUnit.SECONDS), "the recording JVM did not finish")
       finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
       val status = child.exitValue()
       val trace = Files.readAllLines(root.resolve("trace")).asScala.toList
@@ -52,7 +53,7 @@ class PagedPassCallsSuite extends munit.FunSuite:
       env.put("SCALLAMA_CACHE_DIR", "")
       env.put("RECORDING_PAGED_ARGS", "1")
       val child = probe.redirectOutput(root.resolve("trace").toFile).start()
-      try assert(child.waitFor(60, TimeUnit.SECONDS), "the argument probe did not finish")
+      try assertWaited(child.waitFor(60, TimeUnit.SECONDS), "the argument probe did not finish")
       finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
       val trace = Files.readAllLines(root.resolve("trace")).asScala.toList
       assertEquals(child.exitValue(), 0, trace.mkString("\n"))

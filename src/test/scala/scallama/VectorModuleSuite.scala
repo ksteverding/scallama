@@ -19,7 +19,7 @@ class VectorModuleSuite extends munit.FunSuite:
     record.foreach(at => builder.environment().put("SCALLAMA_VECTOR_RECORD", at.toString): Unit)
     val child = builder.start()
     try
-      assert(child.waitFor(25, TimeUnit.SECONDS), s"the $mode probe did not finish")
+      assertWaited(child.waitFor(25, TimeUnit.SECONDS), s"the $mode probe did not finish")
       child.exitValue() -> new String(child.getInputStream.readAllBytes(), UTF_8)
     finally if child.isAlive then { child.destroyForcibly().waitFor(); () }
 
@@ -152,7 +152,7 @@ class VectorModuleSuite extends munit.FunSuite:
       for name <- Seq("SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR_RECORD", "SCALLAMA_VECTOR") do builder.environment().remove(name)
       val child = builder.start()
       try
-        assert(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
+        assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
         val output = new String(child.getInputStream.readAllBytes(), UTF_8)
         assertEquals(child.exitValue(), 0, output)
         assert(!output.contains("vector module"), output)
@@ -169,7 +169,7 @@ class VectorModuleSuite extends munit.FunSuite:
       for name <- Seq("SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR_RECORD", "SCALLAMA_VECTOR") do builder.environment().remove(name)
       val child = builder.start()
       try
-        assert(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
+        assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
         val output = new String(child.getInputStream.readAllBytes(), UTF_8)
         assertEquals(child.exitValue(), 0, output)
         assert(!output.contains("vector module"), output)
@@ -194,7 +194,7 @@ class VectorModuleSuite extends munit.FunSuite:
     val child = ProcessBuilder("python3", "-B", "tools/measure/test_launcher.py",
       "LauncherTest.test_a_reader_of_the_cache_keeps_the_writers_recording_lock").redirectErrorStream(true).start()
     try
-      assert(child.waitFor(30, TimeUnit.SECONDS), "launcher did not finish")
+      assertWaited(child.waitFor(30, TimeUnit.SECONDS), "launcher did not finish")
       assertEquals(child.exitValue(), 0, new String(child.getInputStream.readAllBytes(), UTF_8))
     finally if child.isAlive then { child.destroyForcibly().waitFor(); () }
   }
@@ -207,7 +207,7 @@ class VectorModuleSuite extends munit.FunSuite:
     builder.environment().put("SCALLAMA_VECTOR_RECORD", at.toString): Unit
     val child = builder.start()
     try
-      assert(child.waitFor(25, TimeUnit.SECONDS), "the expert guard probe did not finish")
+      assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the expert guard probe did not finish")
       val output = new String(child.getInputStream.readAllBytes(), UTF_8)
       assertEquals(child.exitValue(), VectorModule.RestartStatus, output)
       assert(at.toFile.isFile, "the hybrid admission did not keep the record")
@@ -233,7 +233,7 @@ class VectorModuleSuite extends munit.FunSuite:
       builder.environment().put("SCALLAMA_VECTOR_RECORD", at.toString): Unit
       val child = builder.start()
       try
-        assert(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
+        assertWaited(child.waitFor(25, TimeUnit.SECONDS), "the load did not finish")
         val output = new String(child.getInputStream.readAllBytes(), UTF_8)
         assertEquals(child.exitValue(), VectorModule.RestartStatus, output)
         assert(at.toFile.isFile, "the CLI boundary did not keep the record")
@@ -244,7 +244,7 @@ class VectorModuleSuite extends munit.FunSuite:
       for name <- Seq("SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR", "SCALLAMA_VECTOR_RECORD") do refused.environment().remove(name)
       val refusedChild = refused.start()
       try
-        assert(refusedChild.waitFor(25, TimeUnit.SECONDS), "the refused load did not finish")
+        assertWaited(refusedChild.waitFor(25, TimeUnit.SECONDS), "the refused load did not finish")
         val output = new String(refusedChild.getInputStream.readAllBytes(), UTF_8)
         assertEquals(refusedChild.exitValue(), 2, output)
         assert(output.contains(s"--add-modules=${VectorModule.Module}"), output)

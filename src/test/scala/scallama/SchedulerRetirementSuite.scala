@@ -352,7 +352,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         assertEquals(observed.join().slotsCreated, 0, "the session whose cleanup failed stayed in service")
         assertEquals(healthy.result.join().map(_.completionTokens), Right(2))
         assertEquals(metrics.occupancy.slotsCreated, 1)
-        assert(retired.await(1, TimeUnit.SECONDS), "the first request was never retired")
+        assertWaited(retired.await(1, TimeUnit.SECONDS), "the first request was never retired")
       }
     }
   }
@@ -570,7 +570,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
           Set.empty, inbox, onFatal = (_, _) => failed.set(true))
         val running = Future(Try(scheduler.run()))
         try
-          assert(freeing.await(10, TimeUnit.SECONDS))
+          assertWaited(freeing.await(10, TimeUnit.SECONDS))
           assert(failed.get(), "slot release preceded failure publication")
           assert(jobs.forall(_.result.isDone))
           jobs.foreach(j => assertEquals(j.result.join(), Left(Rejection.Closed)))
@@ -610,10 +610,10 @@ class SchedulerRetirementSuite extends munit.FunSuite:
           onFatal = (_, _) => failed.set(true))
         val running = Future(Try(scheduler.run()))
         try
-          assert(taken.await(10, TimeUnit.SECONDS))
+          assertWaited(taken.await(10, TimeUnit.SECONDS))
           CudaError.observed(device, CudaError("shared context", terminal = true))
           resume.countDown()
-          assert(freeing.await(10, TimeUnit.SECONDS))
+          assertWaited(freeing.await(10, TimeUnit.SECONDS))
           assert(failed.get())
           assert(request.result.isDone, "dequeued command was lost")
           assertEquals(request.result.join(), Left(Rejection.Closed))
@@ -979,7 +979,7 @@ class SchedulerRetirementSuite extends munit.FunSuite:
       builder.environment().put("SCALLAMA_PAGE_HOST_MB", "1")
       val child = builder.redirectOutput(output.toFile).start()
       try
-        assert(child.waitFor(60, TimeUnit.SECONDS), "host paging probe timed out")
+        assertWaited(child.waitFor(60, TimeUnit.SECONDS), "host paging probe timed out")
         assertEquals(child.exitValue(), 0, Files.readString(output))
       finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
     finally Files.delete(output)

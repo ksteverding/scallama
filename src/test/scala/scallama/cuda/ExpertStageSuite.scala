@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import java.util.concurrent.{ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
@@ -105,9 +106,9 @@ class ExpertStageSuite extends munit.FunSuite:
   test("a layer's turn does not wait for experts that are not on their way yet") {
     val begun = CountDownLatch(1)
     val go = CountDownLatch(1)
-    withStage(item => if item.set.id == 1 && item.expert >= 4 then { begun.countDown(); assert(go.await(10, TimeUnit.SECONDS)) }) { (sets, stage, sent) =>
+    withStage(item => if item.set.id == 1 && item.expert >= 4 then { begun.countDown(); assertWaited(go.await(10, TimeUnit.SECONDS)) }) { (sets, stage, sent) =>
       stage.addresses(pass, sets(0), Seq(0), bytes(sets(0)), Some(ExpertStage.Next(sets(1), Seq(4, 5, 6, 7, 0, 1, 2), of = 1)))
-      assert(begun.await(10, TimeUnit.SECONDS))
+      assertWaited(begun.await(10, TimeUnit.SECONDS))
       go.countDown()
       // Whatever was begun has arrived whole, and the rest comes only if it is asked for.
       val next = stage.addresses(pass, sets(1), Seq(4, 2), bytes(sets(1)), None)
@@ -136,7 +137,7 @@ class ExpertStageSuite extends munit.FunSuite:
       val forgetting = Thread.ofPlatform().start(() => stage.forget())
       val early = forgetting.join(java.time.Duration.ofMillis(50))
       go.countDown()
-      assert(under && !early && forgetting.join(java.time.Duration.ofSeconds(10)), clues(under, early))
+      assertWaited(under && !early && forgetting.join(java.time.Duration.ofSeconds(10)), clues(under, early))
       val copied = sent.items.size
       Thread.sleep(50)
       assertEquals(sent.items.size, copied, "a copy came after the memory was given up")

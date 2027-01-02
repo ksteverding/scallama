@@ -117,7 +117,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           }
         }
         try
-          assert(inCallback.await(5, TimeUnit.SECONDS))
+          assertWaited(inCallback.await(5, TimeUnit.SECONDS))
           val (_, closing) = fork(engine.close())
           awaitCondition("close did not withdraw readiness")(engine.state == EngineState.Closed)
           recheck.countDown()
@@ -168,14 +168,14 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
       Using.resource(engineAt(file, backend)) { engine =>
         val (_, answer) = fork(engine.complete(callbackRequest)())
         val queries = Vector.fill(calls) {
-          assert(ready.tryAcquire(5, TimeUnit.SECONDS))
+          assertWaited(ready.tryAcquire(5, TimeUnit.SECONDS))
           engine.submitHook.set { case "after" => offered.release(); case _ => () }
           fork(between(engine) {
             if reads.incrementAndGet() < calls then another()
           })._2
         }
         queries.foreach(_.get(5, TimeUnit.SECONDS))
-        assert(answer.get(5, TimeUnit.SECONDS).isRight)
+        assertWaited(answer.get(5, TimeUnit.SECONDS).isRight)
         assertEquals(reads.get(), calls)
         assert(atDecode.get() > 0 && atDecode.get() < calls, s"queries before first decode: ${atDecode.get()}")
       }
@@ -203,8 +203,8 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         }._2
       }
       // An extra close on the test thread would itself join a deadlocked worker.
-      assert(entered.await(5, TimeUnit.SECONDS))
-      assert(closed.await(5, TimeUnit.SECONDS), "both callbacks entered but close did not return")
+      assertWaited(entered.await(5, TimeUnit.SECONDS))
+      assertWaited(closed.await(5, TimeUnit.SECONDS), "both callbacks entered but close did not return")
       answers.foreach(_.get(5, TimeUnit.SECONDS))
       engines.foreach { (engine, mapping) =>
         assert(engine.awaitWorker(5000))
@@ -233,8 +233,8 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         }._2
         val answers = Seq(query(a, b), query(b, a))
         try
-          assert(entered.await(5, TimeUnit.SECONDS))
-          answers.foreach(answer => assert(answer.get(5, TimeUnit.SECONDS).isRight))
+          assertWaited(entered.await(5, TimeUnit.SECONDS))
+          answers.foreach(answer => assertWaited(answer.get(5, TimeUnit.SECONDS).isRight))
           assertEquals(refused.get(), 1)
         finally if answers.exists(!_.isDone) then workers.forEach(_.interrupt())
       }
@@ -254,7 +254,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           }
         }
         try
-          assert(inCallback.await(5, TimeUnit.SECONDS))
+          assertWaited(inCallback.await(5, TimeUnit.SECONDS))
           val offered = new CountDownLatch(1)
           engine.submitHook.set { case "after" => offered.countDown(); case _ => () }
           val (caller, attempt) = fork {
@@ -263,9 +263,9 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
               false
             catch case _: InterruptedException => true
           }
-          assert(offered.await(5, TimeUnit.SECONDS))
+          assertWaited(offered.await(5, TimeUnit.SECONDS))
           caller.interrupt()
-          assert(attempt.get(5, TimeUnit.SECONDS), "the caller did not receive its interrupt")
+          assertWaited(attempt.get(5, TimeUnit.SECONDS), "the caller did not receive its interrupt")
           releaseCallback.countDown()
           generating.get(5, TimeUnit.SECONDS): Unit
           // A later query establishes that the queue has moved past the interrupted command.
@@ -310,7 +310,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           }
         }
         try
-          assert(inCallback.await(5, TimeUnit.SECONDS))
+          assertWaited(inCallback.await(5, TimeUnit.SECONDS))
           val (closer, closing) = fork {
             try engine.close()
             catch case _: InterruptedException => ()
@@ -368,7 +368,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         Using.resource(engineAt(gguf, backend)) { engine =>
           try
             val answer = Future(engine.complete(CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 100, pastEnd = true))())
-            assert(inPass.await(30, TimeUnit.SECONDS), "the engine did not enter a pass")
+            assertWaited(inPass.await(30, TimeUnit.SECONDS), "the engine did not enter a pass")
             engine.failDevice(CudaError("injected", terminal = true))
             release.countDown()
             assert(engine.awaitWorker(30000), "the worker did not stop")
@@ -399,13 +399,13 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
             engine.beforeTeardown.set(() => { inTeardown.countDown(); require(releaseTeardown.await(30, TimeUnit.SECONDS)) })
             try
               val paused = Future(engine.complete(CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 10, pastEnd = true))())
-              assert(atCheck.await(30, TimeUnit.SECONDS))
+              assertWaited(atCheck.await(30, TimeUnit.SECONDS))
               val oom = OutOfMemoryError("Java heap space")
               engine.failWorker(oom)
-              assert(inTeardown.await(30, TimeUnit.SECONDS))
+              assertWaited(inTeardown.await(30, TimeUnit.SECONDS))
               assertEquals(engine.state, EngineState.Failed)
               go.countDown()
-              assert(enqueued.await(30, TimeUnit.SECONDS))
+              assertWaited(enqueued.await(30, TimeUnit.SECONDS))
               if drainFirst then
                 releaseTeardown.countDown()
                 assert(engine.awaitWorker(30000))
@@ -437,11 +437,11 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           val request = CompletionRequest(Prompt.Raw("aaaa"), SamplingParams.Greedy, maxTokens = 100, pastEnd = true)
           val active = Future(engine.complete(request)())
           try
-            assert(began.await(30, TimeUnit.SECONDS), "the engine did not enter decode")
+            assertWaited(began.await(30, TimeUnit.SECONDS), "the engine did not enter decode")
             val queued = new CountDownLatch(1)
             engine.submitHook.set { case "after" => queued.countDown(); case _ => () }
             val waiting = Future(engine.complete(request.copy(prompt = Prompt.Raw("bbbb")))())
-            assert(queued.await(30, TimeUnit.SECONDS), "the second request was not queued")
+            assertWaited(queued.await(30, TimeUnit.SECONDS), "the second request was not queued")
             release.countDown()
             for caller <- Seq(active, waiting) do
               val refusal = Await.result(caller, Duration(30, "s")).swap.toOption.get
@@ -505,12 +505,12 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
             began.countDown()
             release.await(30, TimeUnit.SECONDS): Unit
           })
-          assert(began.await(30, TimeUnit.SECONDS), "the engine did not begin the request")
+          assertWaited(began.await(30, TimeUnit.SECONDS), "the engine did not begin the request")
           // One request waits in the queue while the first holds the engine in its callback.
           val enqueued = new CountDownLatch(1)
           engine.submitHook.set { case "after" => enqueued.countDown(); case _ => () }
           val queued = Future(engine.complete(request.copy(prompt = Prompt.Raw("bbbb")))())
-          assert(enqueued.await(30, TimeUnit.SECONDS), "the second request was not queued")
+          assertWaited(enqueued.await(30, TimeUnit.SECONDS), "the second request was not queued")
           val oom = OutOfMemoryError("Java heap space")
           engine.failWorker(oom)
           release.countDown()
@@ -583,11 +583,11 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           }
         }
         try
-          assert(paused.await(5, TimeUnit.SECONDS))
+          assertWaited(paused.await(5, TimeUnit.SECONDS))
           b.submitHook.set(_ => ())
           a.submitHook.set { case "after" => resume.countDown(); case _ => () }
           between(b)(between(a)(()))
-          assert(answer.get(5, TimeUnit.SECONDS).isRight)
+          assertWaited(answer.get(5, TimeUnit.SECONDS).isRight)
         finally resume.countDown()
       }
     }
@@ -611,7 +611,7 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
           catch case _: InterruptedException => ()
         }
       }
-      assert(shutdown.await(5, TimeUnit.SECONDS))
+      assertWaited(shutdown.await(5, TimeUnit.SECONDS))
       answer.get(5, TimeUnit.SECONDS): Unit
       assert(engine.awaitWorker(5000))
       assertEquals(engine.state, EngineState.Closed)

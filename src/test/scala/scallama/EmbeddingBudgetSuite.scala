@@ -178,7 +178,7 @@ class EmbeddingBudgetSuite extends munit.FunSuite with TinyEncoderFixture:
           val first = CompletableFuture.anyOf(calls*).get(3, TimeUnit.SECONDS)
           assert(calls.filter(_.isDone).exists(_.join().left.exists(e => e.status == 503 && e.code == "server_busy")), first)
         finally release.countDown()
-        assert(running.get(5, TimeUnit.SECONDS).isRight)
+        assertWaited(running.get(5, TimeUnit.SECONDS).isRight)
       }
     }
   }

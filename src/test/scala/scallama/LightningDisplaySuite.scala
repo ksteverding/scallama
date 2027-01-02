@@ -40,7 +40,7 @@ class LightningDisplaySuite extends munit.FunSuite:
     val child = Fixtures.testJvm("scallama.Main", arguments*).redirectErrorStream(false).start()
     try
       val output = CompletableFuture.supplyAsync(() => child.getInputStream.readAllBytes())
-      assert(child.waitFor(30, TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(child.waitFor(30, TimeUnit.SECONDS), arguments.mkString(" "))
       assertEquals(child.exitValue(), 0, String(child.getErrorStream.readAllBytes(), UTF_8))
       String(output.get(30, TimeUnit.SECONDS), UTF_8)
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit

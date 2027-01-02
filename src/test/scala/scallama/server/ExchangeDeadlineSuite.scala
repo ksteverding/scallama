@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, CountDownLatch, Executors, LinkedBlockingQueue, TimeUnit, TimeoutException}
@@ -30,7 +31,7 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
       pause.set(true)
       val handler = threads.submit(() => scope.reason)
       try
-        assert(checking.await(5, TimeUnit.SECONDS))
+        assertWaited(checking.await(5, TimeUnit.SECONDS))
         now.set(6 * second)
         scope.progressed()
         now.set(7 * second)
@@ -57,7 +58,7 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
         fail("expired work resumed")
       }): Runnable)
       try
-        assert(preparing.await(5, TimeUnit.SECONDS))
+        assertWaited(preparing.await(5, TimeUnit.SECONDS))
         Option(workAlarm.get()).getOrElse(fail("missing post-upload deadline")).run()
         handling.get(5, TimeUnit.SECONDS)
         assertEquals(ex.status, 504)
@@ -89,7 +90,7 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
         recovery.embeddings(tokens, () => false)(Left(Rejection.Closed)): Unit
       }): Runnable)
       try
-        assert(opening.await(5, TimeUnit.SECONDS))
+        assertWaited(opening.await(5, TimeUnit.SECONDS))
         val second = pool.submit((() => ingress.handle(ex, Some("POST"), true) { _ =>
           val scope = WorkScope.current.get
           recovery.embeddings(tokens, () => {
@@ -99,7 +100,7 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
           })(Left(Rejection.Closed)): Unit
           WorkScope.check()
         }): Runnable)
-        assert(replaying.await(5, TimeUnit.SECONDS))
+        assertWaited(replaying.await(5, TimeUnit.SECONDS))
         Option(alarm.get()).getOrElse(fail("missing exchange work alarm")).run()
         try second.get(5, TimeUnit.SECONDS)
         catch case _: TimeoutException => fail("the expired exchange is still waiting for the processor load")
@@ -191,18 +192,18 @@ class ExchangeDeadlineSuite extends munit.FunSuite:
           assertEquals(response._2("error")("code").str, code)
         val active = threads.submit(() => post("aaaa"))
         try
-          assert(firstPass.await(10, TimeUnit.SECONDS))
+          assertWaited(firstPass.await(10, TimeUnit.SECONDS))
           def submitted(prompt: String) =
             val offered = CountDownLatch(1)
             engine.submitHook.set { case "after" => offered.countDown(); case _ => () }
             val queued = threads.submit(() => post(prompt, stream = true))
-            assert(offered.await(10, TimeUnit.SECONDS))
+            assertWaited(offered.await(10, TimeUnit.SECONDS))
             queued
           val waiting = submitted("bbbb")
           assertEquals(engine.queued, 1)
           refused(post("cccc", stream = true), "server_busy")
           toWaiting.countDown()
-          assert(secondPass.await(10, TimeUnit.SECONDS))
+          assertWaited(secondPass.await(10, TimeUnit.SECONDS))
           assertEquals(engine.queued, 0, "the worker moved the reservation to waiting")
           refused(post("dddd"), "server_busy")
           clock.addAndGet(TimeUnit.SECONDS.toNanos(limits.queueSeconds))

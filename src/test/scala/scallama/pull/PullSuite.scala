@@ -1,5 +1,6 @@
 package scallama.pull
 
+import scallama.assertWaited
 import scallama.{MadeUpGguf, MadeUpStore}
 import scallama.MadeUpGguf.Meta
 import scallama.model.ModelStore
@@ -652,7 +653,7 @@ class PullSuite extends MadeUpStore:
     val publishing  = CountDownLatch(1)
     Using.resource(Executors.newSingleThreadExecutor()) { pool =>
       val second = pool.submit(() =>
-        assert(publishing.await(30, TimeUnit.SECONDS), "the first pull never reached publication")
+        assertWaited(publishing.await(30, TimeUnit.SECONDS), "the first pull never reached publication")
         puller(secondRegistry).pull(secondName, root)
       )
       val disk = PullDisk(root, beforeMove = target =>
@@ -684,12 +685,12 @@ class PullSuite extends MadeUpStore:
           second.getOutputStream.flush()
           val ready = java.util.concurrent.CompletableFuture.supplyAsync(() =>
             second.inputReader().lines().anyMatch(_ == "locked"))
-          assert(ready.get(10, TimeUnit.SECONDS), "the other JVM did not find the file locked")
+          assertWaited(ready.get(10, TimeUnit.SECONDS), "the other JVM did not find the file locked")
         made.fetch(url, headers)(sink)
     try
       val result = puller(transfer, tries = 1).pull(name("tiny:1b"), root)
       assert(result.isRight, clues(result))
-      assert(second.waitFor(10, TimeUnit.SECONDS))
+      assertWaited(second.waitFor(10, TimeUnit.SECONDS))
       assertEquals(second.exitValue(), 0)
       assert(Files.readAllBytes(blob).sameElements(weights))
       assert(!Files.exists(part))

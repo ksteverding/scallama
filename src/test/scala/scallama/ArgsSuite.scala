@@ -8,7 +8,7 @@ class ArgsSuite extends munit.FunSuite:
     try
       // Read while it runs: a system short of pipe memory gives a pipe of 4 KiB, which the help does not fit.
       val written = java.util.concurrent.CompletableFuture.supplyAsync(() => child.getInputStream.readAllBytes())
-      assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
       val output = new String(written.get(20, java.util.concurrent.TimeUnit.SECONDS), java.nio.charset.StandardCharsets.UTF_8)
       assertEquals(child.exitValue(), status, if status == 0 then output.take(200) else output)
       output
@@ -481,7 +481,7 @@ class ArgsSuite extends munit.FunSuite:
   test("the installer's usage ends before its shell settings"):
     val root = java.nio.file.Path.of("").toAbsolutePath
     val process = ProcessBuilder("bash", root.resolve("install.sh").toString, "--help").directory(root.toFile).redirectErrorStream(true).start()
-    assert(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), "install.sh --help")
+    assertWaited(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), "install.sh --help")
     val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
     assertEquals(process.exitValue(), 2, output)
     assert(output.contains("./install.sh --uninstall"), output)
@@ -511,7 +511,7 @@ class ArgsSuite extends munit.FunSuite:
       builder.environment().put("SCALLAMA_CACHE_DIR", dir.resolve("cache").toString)
       builder.environment().put("SCALLAMA_TEST_JAVA_LOG", log.toString)
       val process = builder.start()
-      assert(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
+      assertWaited(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), arguments.mkString(" "))
       val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
       assertEquals(process.exitValue(), 0, output)
       java.nio.file.Files.readString(log)
@@ -527,6 +527,7 @@ class ArgsSuite extends munit.FunSuite:
       assertEquals(invocation.options.required(CliOption.Prompt), "--help")
     assertEquals(CommandLine.run("m", List("--model", "other")).options.required(CliOption.Model), "other")
     assert(intercept[UsageError](CommandLine.run("m", List("p", "--prompt=q"))).message.contains("given twice"))
+    assert(refusal("run", "absent", "one", "--prompt", "two").contains("given twice"))
 
   test("an option bypassed by another mode is refused with the reason"):
     for (command, words, contains) <- Seq(

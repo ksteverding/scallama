@@ -15,7 +15,7 @@ class HeapRestartSuite extends munit.FunSuite:
     env.foreach { (name, value) => value.foreach(builder.environment().put(name, _): Unit) }
     val child = builder.start()
     try
-      assert(child.waitFor(25, TimeUnit.SECONDS), s"the $mode probe did not finish")
+      assertWaited(child.waitFor(25, TimeUnit.SECONDS), s"the $mode probe did not finish")
       child.exitValue() -> new String(child.getInputStream.readAllBytes(), UTF_8)
     finally if child.isAlive then { child.destroyForcibly().waitFor(); () }
 

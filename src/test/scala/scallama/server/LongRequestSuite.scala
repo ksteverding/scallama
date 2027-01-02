@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, CountDownLatch, Executors, LinkedBlockingQueue, TimeUnit}
@@ -166,7 +167,7 @@ class LongRequestSuite extends CardSuite:
     val log = silent(full, (delay, fire) => { alarms.put(fire, delay); () => { alarms.remove(fire); () } }) { (_, beat, _) =>
       beat()
       beat()
-      assert(writing.await(5, TimeUnit.SECONDS))
+      assertWaited(writing.await(5, TimeUnit.SECONDS))
       alarms.asScala.toVector.filter(_._2 <= seconds(10)).foreach(_._1.run())
     }
     assert(log.contains("reason=write_timeout"), log)

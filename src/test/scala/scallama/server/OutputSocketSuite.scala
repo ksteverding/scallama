@@ -1,5 +1,6 @@
 package scallama.server
 
+import scallama.assertWaited
 import java.io.{BufferedReader, InputStreamReader}
 import java.net.{HttpURLConnection, InetSocketAddress, Socket, SocketException, URI}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -132,7 +133,7 @@ class OutputSocketSuite extends munit.FunSuite:
     serve() { host =>
       val (id, ended) = host.pending()
       Using.resource(host.raw(900, true, id))(host.first)
-      assert(ended.get(5, TimeUnit.SECONDS).contains("response cancelled"))
+      assertWaited(ended.get(5, TimeUnit.SECONDS).contains("response cancelled"))
       assert(host.fast(4) > 0)
     }
   }
@@ -145,8 +146,8 @@ class OutputSocketSuite extends munit.FunSuite:
       host.pass.set(() => { entered.countDown(); require(release.await(10, TimeUnit.SECONDS)) })
       val (id, ended) = host.pending()
       try
-        Using.resource(host.raw(100, false, id))(_ => assert(entered.await(5, TimeUnit.SECONDS)))
-        assert(ended.get(3, TimeUnit.SECONDS).contains("reason=peer_gone"))
+        Using.resource(host.raw(100, false, id))(_ => assertWaited(entered.await(5, TimeUnit.SECONDS)))
+        assertWaited(ended.get(3, TimeUnit.SECONDS).contains("reason=peer_gone"))
       finally release.countDown()
       assert(host.fast(4) > 0)
     }

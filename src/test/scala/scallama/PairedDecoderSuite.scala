@@ -54,7 +54,7 @@ class PairedDecoderSuite extends MadeUpStore:
     builder.environment().put("OLLAMA_MODELS", root.toString)
     val child = builder.start()
     try
-      assert(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS))
+      assertWaited(child.waitFor(20, java.util.concurrent.TimeUnit.SECONDS))
       assertEquals(child.exitValue(), 0, new String(child.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
     finally if child.isAlive then child.destroyForcibly().waitFor(): Unit
   }

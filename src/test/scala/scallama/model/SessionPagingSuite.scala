@@ -240,6 +240,9 @@ abstract class SessionPagingTests(format: KvCacheType) extends CardSuite:
     val end = Iterator.iterate(0) { at =>
       val n = math.min(256, sc.passRoom(at, 5000 - at))
       assert(n > 0 && sc.room(at + n, at), s"room for a pass of $n rows at position $at")
+      // The last rows of a prompt are its question. They choose the pages in a pass of their own.
+      val left = 5000 - at - n
+      assert(sc.cutAway == 0 || n <= SessionCache.PromptTail || left >= SessionCache.PromptTail, s"$n rows at position $at leave $left")
       for l <- wide(context).layers.indices do backend.kvStore(sc.cache, l, Span(0, n, sc.row(at)), keys(l, at, n), values(l, at, n))
       at + n
     }.dropWhile(_ < 5000).next()

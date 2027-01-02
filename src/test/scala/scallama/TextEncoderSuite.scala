@@ -309,13 +309,13 @@ class TextEncoderSuite extends CardSuite with EncoderChecks with TinyEncoderFixt
           catch case _: InterruptedException | _: java.util.concurrent.CancellationException => stopped.complete(true): Unit
         })
         try
-          assert(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
+          assertWaited(entered.await(10, java.util.concurrent.TimeUnit.SECONDS))
           if disconnect then abandoned.set(true)
           else
             caller.interrupt()
-            assert(stopped.get(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertWaited(stopped.get(10, java.util.concurrent.TimeUnit.SECONDS))
         finally resume.countDown()
-        assert(stopped.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertWaited(stopped.get(10, java.util.concurrent.TimeUnit.SECONDS))
         assert(engine.embed("bolt").isRight)
         assertEquals(passes.get(), 2)
       }
@@ -332,7 +332,7 @@ class TextEncoderSuite extends CardSuite with EncoderChecks with TinyEncoderFixt
         catch case _: java.util.concurrent.CancellationException => copied.complete(true): Unit
       })
     }
-    assert(!copied.get(5, java.util.concurrent.TimeUnit.SECONDS))
+    assertWaited(!copied.get(5, java.util.concurrent.TimeUnit.SECONDS))
   }
 
   test("a sticky driver fault switches current and future requests to the processor once") {

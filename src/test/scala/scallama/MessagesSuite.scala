@@ -70,7 +70,7 @@ class MessagesSuite extends munit.FunSuite:
         for name <- Seq("SCALLAMA_LAUNCHER", "SCALLAMA_VECTOR_RECORD", "SCALLAMA_VECTOR") do builder.environment().remove(name)
         val child = builder.start()
         try
-          assert(child.waitFor(90, TimeUnit.SECONDS), "read-out did not finish")
+          assertWaited(child.waitFor(90, TimeUnit.SECONDS), "read-out did not finish")
           val report = new String(child.getInputStream.readAllBytes(), UTF_8)
           assertEquals(child.exitValue(), 0, report)
           assert(Files.size(output) > 44, report)

@@ -3,6 +3,7 @@ package scallama
 import java.lang.foreign.MemorySegment
 import java.nio.file.Path
 import scallama.backend.{CpuBackend, ExpertBias, KvCacheType, StartProgress}
+import scallama.cpu.MappedProducts
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.Architecture
 
@@ -31,10 +32,9 @@ object VectorModuleProbe:
       case "requirement-refused" =>
         throw VectorModule.Requirement("probe", again = false)
       case "processor-products" =>
-        // Before `DenseProducts.mapped` is constructed, as `CpuBackend.forModel` checks it.
         CpuBackend.forModel(Architecture.GptOss, Iterable.empty, KvCacheType.Auto, StartProgress.Silent).close()
       case "split-vision" =>
-        LoadParts.visionProducts(Iterable.empty, 3): Unit
+        MappedProducts(Iterable.empty, 3): Unit
       case "processor-dense" =>
         CpuBackend.forModel(Architecture.Gemma4, Iterable.empty, KvCacheType.Auto, StartProgress.Silent).close()
       case "processor-experts" =>

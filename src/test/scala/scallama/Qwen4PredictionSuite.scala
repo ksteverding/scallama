@@ -1196,7 +1196,7 @@ class Qwen4PredictionSuite extends CardSuite:
         def served(prompts: (String, String)*)(cached: Int*)(drafted: Boolean*) =
           Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options, Some(() => Resident()))) { engine =>
             val answers = prompts.map((text, salt) =>
-              engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = 8, pastEnd = true, cacheSalt = salt))().ok)
+              engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = text.length.min(8), pastEnd = true, cacheSalt = salt))().ok)
             assertEquals(answers.map(_.cachedTokens), cached)
             assertEquals(answers.map(_.draftedTokens > 0), drafted.map(_ && chosen))
             answers.map(_.sampled)
@@ -1210,7 +1210,9 @@ class Qwen4PredictionSuite extends CardSuite:
         val other = served((long + "b" * 500, ""), (long + "c" * 500, ""), (long + "d" * 500, ""), (long + "e" * 500, "other"))(0, 0, 300, 0)(true, true, true, true)
         // The layer read this beginning last under another salt. What it has of that is not taken over.
         val apart = served((turn + "b" * 300, ""), (turn + "c" * 300, "other"), (turn + "d" * 300, ""))(0, 0, 64)(true, true, false)
-        same ++ other ++ apart
+        // An answer of two tokens is not drafted for. What the layer has read of the other slot's text stays.
+        val between = served((turn + "b" * 300, ""), ("no", ""), (turn + "c" * 300, ""))(0, 0, 64)(true, false, true)
+        same ++ other ++ apart ++ between
       assertEquals(run(true), run(false))
     }
   }

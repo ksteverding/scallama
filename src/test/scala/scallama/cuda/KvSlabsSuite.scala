@@ -1,5 +1,6 @@
 package scallama.cuda
 
+import scallama.assertWaited
 import scallama.{Engine, EngineOptions}
 import scallama.backend.{EncoderLayout, ExpertLoad, Footprint, KvCacheType, KvPages, KvFormatNeeds, MemoryUse, PageAllocation}
 
@@ -501,7 +502,7 @@ class KvSlabsSuite extends munit.FunSuite with DeviceBlocksFixture:
       scala.util.Using.resource(new Engine("decoder", scallama.gguf.GgufFile.open(file.path), _ => None, None,
           EngineOptions(contextSize = 16), Some(() => backend))) { engine =>
         CudaError.observed(ordinal, CudaError("sticky readback", terminal = true))
-        assert(stopped.await(3, java.util.concurrent.TimeUnit.SECONDS), "idle worker still owns its backend")
+        assertWaited(stopped.await(3, java.util.concurrent.TimeUnit.SECONDS), "idle worker still owns its backend")
         assert(engine.nextTokenLogProbs(scallama.Prompt.Raw("a"), 1).left.exists(_.code == "device_unavailable"))
       }
     }
