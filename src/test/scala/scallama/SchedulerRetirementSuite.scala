@@ -1,9 +1,10 @@
 package scallama
 
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CpuBackend, KvLayout, KvOut, Span}
+import scallama.backend.{Backend, CheckingCpu, CpuBackend, KvLayout, KvOut, Span}
 import scallama.cuda.CudaError
-import scallama.model.{Input, Reading, RecurrentFixture, SlidingWindowFixture, SourceId, Transformer}
+import scallama.gguf.GgufFile
+import scallama.model.{DensePlacement, Input, Reading, RecurrentFixture, SlidingWindowFixture, SourceId, Transformer}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import scallama.vision.{Gemma3Vision, Image, ImageEncoder, PreparedImage}
@@ -377,6 +378,30 @@ class SchedulerRetirementSuite extends munit.FunSuite:
           val failure = intercept[java.util.concurrent.CompletionException](failing.result.join())
           assert(failure.getCause.isInstanceOf[CudaError], failure.getCause)
         assertEquals(healthy.result.join().map(_.completionTokens), Right(2))
+      }
+    }
+  }
+
+  test("a split makes no new slot for one that its cleanup lost: the memory was shared out before serving") {
+    PredictionFixture.file(6, full = 2) { file =>
+      Using.resource(CpuBackend()) { host =>
+        val split = DensePlacement(3, host, None, "split")
+        val card = new CheckingCpu():
+          override private[scallama] def splitting: Boolean = true
+          override private[scallama] def densePlacement(file: GgufFile): Option[DensePlacement] = Some(split)
+        val model     = Transformer(card, file, maxBatch = 4)
+        val tokenizer = Tokenizer.fromGguf(file)
+        val metrics   = Metrics()
+        val inbox     = new LinkedBlockingQueue[Command]
+        val first     = job(tokenizer, metrics, Array(5, 6, 7, 8), tokens = 2)
+        val next      = job(tokenizer, metrics, Array(8, 7, 6, 5), tokens = 2)
+        first.result.whenComplete((_, _) => inbox.add(Command.Generate(next)): Unit): Unit
+        next.result.whenComplete((_, _) => inbox.add(Command.Shutdown): Unit): Unit
+        inbox.add(Command.Generate(first))
+        run(Scheduler(model, None, None, None, None, options, sharing = false, metrics, Set.empty, inbox,
+          retirement = job => if job eq first then throw new IllegalStateException("injected cleanup failure")))
+        assertEquals(first.result.join().map(_.completionTokens), Right(2))
+        assert(next.result.join().left.exists { case Rejection.NoCapacity(_) => true; case _ => false }, next.result.join())
       }
     }
   }

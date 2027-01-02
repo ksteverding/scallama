@@ -176,6 +176,11 @@ class StableDecodeAttentionSuite extends CardSuite:
         val got = new Array[Float](heads * dim)
         gpu.read(out, 0, got)
         assert(got.forall(x => x.isFinite && math.abs(x - 3f) < 1e-2), clues(route, dim, got.take(4).toSeq))
+        // Where every score lies below what a float holds, all rows share the weight.
+        gpu.kvStore(cache, 0, Span(0, n, 0), upload(gpu, Array.fill(n * width)(65504f)), v)
+        gpu.attention(upload(gpu, Array.fill(heads * dim)(-1e35f)), cache, 0, Span(0, 1, n - 1), heads, kvHeads, dim, 1f, Int.MaxValue, out)
+        gpu.read(out, 0, got)
+        assert(got.forall(x => math.abs(x - (n + 2f) / n) < 1e-2), clues(route, dim, got.take(4).toSeq))
       }
   }
 

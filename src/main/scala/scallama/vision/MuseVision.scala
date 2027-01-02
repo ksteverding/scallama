@@ -75,7 +75,7 @@ object MuseVision:
 final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) extends ImageEncoder:
   import model.{dim, file, headDim, heads, layers, merge, normEps, patch, width}
 
-  private val group    = merge * merge // patches per input row of the language model
+  private val group    = Sizes.elements(merge, merge) // patches per input row of the language model
   private val maxCells = Math.multiplyExact(model.maxTokens, group)
   private val vit      = VisionTransformer[backend.type](backend, file, width, heads, layers, normEps, maxCells, perImage = true,
     activation = Activation.GeluErf, asStored = true)
@@ -85,7 +85,7 @@ final class MuseVisionEncoder(val model: MuseVision, val backend: Backend) exten
   // Three matrix products from four patches' states to the language model's width, without biases.
   private val projector = Seq("mm.0", "mm.1", "mm.2").map(name => vit.tensor(s"$name.weight"))
   private val middle    = projector.head.rows
-  require(projector.head.cols == group * width && projector.last.rows == dim,
+  require(projector.head.cols == group.toLong * width && projector.last.rows == dim,
     s"the projector turns ${projector.head.cols} values into ${projector.last.rows}, where the encoder gives ${group * width} and the language model takes $dim")
   // The second product is written over the input that the first product read.
   require(projector.init.forall(_.rows <= group * width), s"the projector is ${projector.init.map(_.rows).max} values wide inside, and there is room for ${group * width}")

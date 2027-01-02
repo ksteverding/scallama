@@ -99,11 +99,11 @@ object Idefics3Vision:
 private final class Idefics3VisionEncoder(model: Idefics3Vision, backend: Backend) extends ImageEncoder:
   import model.{file, merge, patch, side, width}
   private val grid = side / patch
-  private val n = grid * grid
+  private val n = Sizes.elements(grid, grid)
   private val rows = model.frameFloor
   private val vit = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.eps, n)
   private val positions = Dequant.all(file.tensor("v.position_embd.weight"))
-  require(positions.length == n * width, "Idefics3 position count differs from its patch count")
+  require(positions.length == n.toLong * width, "Idefics3 position count differs from its patch count")
   private val post = vit.Norm("v.post_ln")
   private val project = vit.weights.half("mm.model.fc.weight")
   private val dim = file.tensor("mm.model.fc.weight").rows

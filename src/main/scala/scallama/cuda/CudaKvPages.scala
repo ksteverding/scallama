@@ -23,7 +23,7 @@ final class CudaKvPages private[cuda] (
   private val addresses = arena.scratch(replace = true)
   arena.onRollback(() => addresses.discard())
   if pool.hasReserve(bytes) then addresses(CacheStorage.bucket(Math.ceilDiv(layout.positions, BlockSize)) * 8L): Unit
-  private var uploaded = Option.empty[Published]
+  private val uploaded = Uploaded[Published](_.pages eq _.pages)
 
   private[cuda] def shareFrom(source: CudaKvPages, tokens: Int): Unit =
     require((arena eq source.arena) && layout.layers.map(_.width) == source.layout.layers.map(_.width), "incompatible CUDA KV pages")
@@ -31,7 +31,7 @@ final class CudaKvPages private[cuda] (
 
   /** Drop the table's references. Pages that another cache still maps stay. */
   private[cuda] def release(): Unit =
-    uploaded = None
+    uploaded.forget()
     Closing.inOrder(() => table.truncate(0), () => addresses.discard())
 
   /** The snapshot is immutable, and it changes identity only when the page mapping changes.
@@ -40,13 +40,7 @@ final class CudaKvPages private[cuda] (
   private[cuda] def published: Published =
     val pages = table.pages
     val block = addresses.allocation(CacheStorage.bucket(pages.size.toLong) * 8L)
-    uploaded.filter(u => (u.pages eq pages) && (u.block eq block)).getOrElse {
-      uploaded = None
-      driver.upload(block.ptr, pages.iterator.map(_.base.address).toArray)
-      val now = Published(pages, block)
-      uploaded = Some(now)
-      now
-    }
+    uploaded(Published(pages, block), block)(now => driver.upload(block.ptr, now.pages.iterator.map(_.base.address).toArray))
 
   private[cuda] def deviceTable: DevPtr = published.at
 

@@ -10,7 +10,11 @@
 //  - device and shared memory that nothing has written (0x7f bytes: NaN or a huge number),
 //  - shared memory read before `cp.async` was waited for,
 //  - a result that depends on the order of threads or blocks (every second one runs backwards, and
-//    in every second pair a warp goes ahead of the others as far as it can).
+//    in every second pair a warp goes ahead of the others as far as it can),
+//  - work that should have waited for other work: each queue (the card's own and every stream) does what
+//    it is given as late as the calls allow. A copy on a stream of its own that nothing waits for arrives
+//    after the kernel that reads it, and one that waits for nothing overwrites what a kernel still reads.
+//    Which calls wait for what: https://docs.nvidia.com/cuda/cuda-driver-api/api-sync-behavior.html
 #include <dlfcn.h>
 #include <algorithm>
 #include <setjmp.h>
@@ -27,6 +31,8 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include <atomic>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -67,6 +73,7 @@ long played = 0; int ofHost = 0; // the generation and whether the card is part 
 long refuseAfter = 0, refusals = 0; // so many allocations are still made, then so many are refused
 int retained = 0; // how often the card's context is held
 thread_local void* current = nullptr; // the context that a thread has bound: without one, a card refuses what it is asked
+std::map<void*, size_t> pinned; // memory of the host that was taken for copies
 std::map<const char*, const char*> registered; // memory of the host that the card may read by itself
 #define BOUND if (!current) return NO_CONTEXT
 bool refused() { if (!refusals) return false; if (refuseAfter > 0) { refuseAfter--; return false; } refusals--; return true; }
@@ -276,9 +283,7 @@ template<typename Each> void touched(const Function* f, void** args, Each each) 
 }
 void leaveWord(); // leaves a file beside the library, by which the workflow knows that tests ran here and did not all skip
 struct Launch { const Function* function; unsigned x, y, z, bx, by, bz, shared; };
-int launch(const Launch& l, void** args) {
-    std::lock_guard<std::recursive_mutex> guard(lock);
-    static long launches = 0; static const bool log = number("SOFTCARD_LOG", 0) != 0;
+int refusal(const Launch& l) {
     const size_t threads = (size_t)l.bx * l.by * l.bz;
     const char* name = l.function->kernel->name;
     if (!threads || threads > MaxThreads || l.by != 1 || l.bz != 1) return complain(INVALID, "%s with blocks of %u x %u x %u threads", name, l.bx, l.by, l.bz);
@@ -286,6 +291,13 @@ int launch(const Launch& l, void** args) {
     // What a card says of itself (CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y and _Z); the first of the three goes to 2^31 - 1.
     if (l.x > 0x7fffffffu || l.y > 65535 || l.z > 65535) return complain(INVALID, "%s with a grid of %u x %u x %u blocks", name, l.x, l.y, l.z);
     if (l.shared > l.function->sharing) return complain(INVALID, "%s with %u bytes of shared memory", name, l.shared);
+    return OK;
+}
+int launch(const Launch& l, void** args) {
+    std::lock_guard<std::recursive_mutex> guard(lock);
+    static long launches = 0; static const bool log = number("SOFTCARD_LOG", 0) != 0;
+    const size_t threads = (size_t)l.bx * l.by * l.bz;
+    const char* name = l.function->kernel->name;
     if (log) complain(0, "launch %s %ux%ux%u of %u", name, l.x, l.y, l.z, l.bx);
     leaveWord();
     const double began = clocked();
@@ -320,6 +332,45 @@ int launch(const Launch& l, void** args) {
     auto& row = tally().rows[name]; row.launches++; row.blocks += grid; row.seconds += ran - began; row.checks += clocked() - ran;
     return failure;
 }
+
+// ---- queues
+struct Work { std::function<int()> act; const char *from, *to; }; // and the memory of the host that it reads or writes
+struct Queue { std::deque<Work> waiting; long given = 0, done = 0; };
+struct Event { std::shared_ptr<Queue> of; long upto = 0; };
+const std::shared_ptr<Queue> own = std::make_shared<Queue>();
+std::vector<std::shared_ptr<Queue>> others;
+int broke = OK; // what went wrong in work whose giver has long returned: the next call that waits says it
+constexpr size_t MostWaiting = 4096;
+void reach(Queue& q, long upto) {
+    while (q.done < upto) { Work next = std::move(q.waiting.front()); q.waiting.pop_front(); q.done++; if (const int rc = next.act()) if (!broke) broke = rc; }
+}
+int told() { const int rc = broke; broke = OK; return rc; }
+int finish(Queue& q) { reach(q, q.given); return told(); }
+int finishAll() {
+    static bool turned = false; turned = !turned; // two queues that do not wait for each other: now the one, now the other goes first
+    if (turned) reach(*own, own->given);
+    for (const auto& q : others) reach(*q, q->given);
+    return finish(*own);
+}
+// No stream and the one that CUDA calls the legacy stream are the card's own queue.
+std::shared_ptr<Queue> queue(void* stream) { return (uintptr_t)stream < 2 ? own : *(std::shared_ptr<Queue>*)stream; }
+int give(void* stream, std::function<int()> act, const void* host = nullptr, size_t bytes = 0) {
+    Queue& q = *queue(stream); q.waiting.push_back({std::move(act), (const char*)host, (const char*)host + bytes}); q.given++;
+    if (q.waiting.size() > MostWaiting) reach(q, q.given - (long)MostWaiting / 2);
+    return OK;
+}
+bool awaited(const void* at, size_t bytes) { // whether work that is still to be done uses this memory of the host
+    const char *from = (const char*)at, *to = from + bytes; auto uses = [&](const Queue& q) { for (const Work& w : q.waiting) if (w.from < to && from < w.to) return true; return false; };
+    if (uses(*own)) return true;
+    for (const auto& q : others) if (uses(*q)) return true;
+    return false;
+}
+using Values = std::vector<std::vector<char>>;
+Values taken(const Function* f, void** args) { Values all; for (int i = 0; i < f->kernel->count; i++) all.emplace_back((char*)args[i], (char*)args[i] + f->kernel->sizes[i]); return all; }
+int launchLater(void* stream, const Launch& l, std::shared_ptr<Values> values) {
+    if (const int rc = refusal(l)) return rc;
+    return give(stream, [l, values] { std::vector<void*> args; for (auto& v : *values) args.push_back(v.data()); return launch(l, args.data()); });
+}
 }
 
 #define API extern "C" __attribute__((visibility("default")))
@@ -347,7 +398,7 @@ API int cuDevicePrimaryCtxRelease_v2(int) { GUARD; if (!retained) return NO_CONT
 API int cuDevicePrimaryCtxGetState(int, unsigned* flags, int* active) { GUARD; *flags = 0; *active = retained > 0; return OK; }
 API int cuCtxSetCurrent(void* to) { current = to; return OK; }
 API int cuCtxGetCurrent(void** out) { *out = current; return OK; }
-API int cuCtxSynchronize() { BOUND; return OK; }
+API int cuCtxSynchronize() { BOUND; GUARD; return finishAll(); }
 API int cuGetErrorName(int code, const char** out) {
     *out = code == INVALID ? "CUDA_ERROR_INVALID_VALUE" : code == NO_MEMORY ? "CUDA_ERROR_OUT_OF_MEMORY" : code == 101 ? "CUDA_ERROR_INVALID_DEVICE" :
            code == NOT_FOUND ? "CUDA_ERROR_NOT_FOUND" : code == NO_CONTEXT ? "CUDA_ERROR_INVALID_CONTEXT" :
@@ -375,7 +426,8 @@ API int cuMemAlloc_v2(uint64_t* out, size_t bytes) {
 }
 API int cuMemFree_v2(uint64_t at) {
     BOUND;
-    GUARD; auto it = blocks.find(at);
+    GUARD; if (const int rc = finishAll()) return rc;
+    auto it = blocks.find(at);
     if (it == blocks.end()) return complain(INVALID, "an address is freed that is not allocated");
     const bool good = intact(at, it->second);
     used -= paged(it->second.bytes); munmap(it->second.map, it->second.mapped); if (gone.size() > 4096) gone.clear(); gone[it->first] = it->second.bytes; blocks.erase(it);
@@ -390,22 +442,34 @@ API int cuPointerGetAttribute(void* out, int id, uint64_t at) {
     if (id == 7) *(long long*)out = b->second.id; else if (id == 18) *(size_t*)out = paged(b->second.bytes); else return INVALID;
     return OK;
 }
-API int cuMemsetD32_v2(uint64_t to, unsigned v, size_t n) { BOUND; GUARD; if (!holds(to, 4 * n, "a fill")) return INVALID; for (size_t i = 0; i < n; i++) ((unsigned*)to)[i] = v; return OK; }
-API int cuMemcpyHtoD_v2(uint64_t to, const void* from, size_t n) { BOUND; GUARD; if (!holds(to, n, "an upload")) return INVALID; memcpy((void*)to, from, n); return OK; }
-API int cuMemcpyDtoH_v2(void* to, uint64_t from, size_t n) { BOUND; GUARD; if (!holds(from, n, "a download")) return INVALID; memcpy(to, (void*)from, n); return OK; }
-API int cuMemcpyDtoD_v2(uint64_t to, uint64_t from, size_t n) { BOUND; GUARD; if (!holds(to, n, "a copy") || !holds(from, n, "a copy")) return INVALID; memmove((void*)to, (void*)from, n); return OK; }
-API int cuMemcpyHtoDAsync_v2(uint64_t to, const void* from, size_t n, void*) { return cuMemcpyHtoD_v2(to, from, n); }
-API int cuMemcpyDtoHAsync_v2(void* to, uint64_t from, size_t n, void*) { return cuMemcpyDtoH_v2(to, from, n); }
-API int cuMemcpyDtoDAsync_v2(uint64_t to, uint64_t from, size_t n, void*) { return cuMemcpyDtoD_v2(to, from, n); }
-API int cuMemAllocHost_v2(void** out, size_t bytes) { BOUND; GUARD; if (refused()) return NO_MEMORY; *out = aligned_alloc(Page, paged(bytes ? bytes : 1)); if (!*out) return NO_MEMORY; if (bytes < (64u << 20)) memset(*out, Garbage, bytes); held++; return OK; }
-API int cuMemFreeHost(void* at) { BOUND; free(at); held--; return OK; }
+API int cuMemsetD32_v2(uint64_t to, unsigned v, size_t n) {
+    BOUND; GUARD; if (!holds(to, 4 * n, "a fill")) return INVALID;
+    return give(nullptr, [=] { for (size_t i = 0; i < n; i++) ((unsigned*)to)[i] = v; return OK; });
+}
+// Those without "Async" in the name wait for the card's own queue where the host has a part in the copy, and for no other queue.
+API int cuMemcpyHtoD_v2(uint64_t to, const void* from, size_t n) { BOUND; GUARD; if (!holds(to, n, "an upload")) return INVALID; const int rc = finish(*own); memcpy((void*)to, from, n); return rc; }
+API int cuMemcpyDtoH_v2(void* to, uint64_t from, size_t n) { BOUND; GUARD; if (!holds(from, n, "a download")) return INVALID; const int rc = finish(*own); memcpy(to, (void*)from, n); return rc; }
+API int cuMemcpyHtoDAsync_v2(uint64_t to, const void* from, size_t n, void* s) { BOUND; GUARD; if (!holds(to, n, "an upload")) return INVALID; return give(s, [=] { memcpy((void*)to, from, n); return OK; }, from, n); }
+API int cuMemcpyDtoHAsync_v2(void* to, uint64_t from, size_t n, void* s) { BOUND; GUARD; if (!holds(from, n, "a download")) return INVALID; return give(s, [=] { memcpy(to, (void*)from, n); return OK; }, to, n); }
+API int cuMemcpyDtoDAsync_v2(uint64_t to, uint64_t from, size_t n, void* s) { BOUND; GUARD; if (!holds(to, n, "a copy") || !holds(from, n, "a copy")) return INVALID; return give(s, [=] { memmove((void*)to, (void*)from, n); return OK; }); }
+API int cuMemcpyDtoD_v2(uint64_t to, uint64_t from, size_t n) { return cuMemcpyDtoDAsync_v2(to, from, n, nullptr); }
+API int cuMemAllocHost_v2(void** out, size_t bytes) { BOUND; GUARD; if (refused()) return NO_MEMORY; *out = aligned_alloc(Page, paged(bytes ? bytes : 1)); if (!*out) return NO_MEMORY; if (bytes < (64u << 20)) memset(*out, Garbage, bytes); pinned[*out] = bytes; held++; return OK; }
+API int cuMemFreeHost(void* at) {
+    BOUND; GUARD; auto it = pinned.find(at); if (it == pinned.end()) return complain(INVALID, "memory of the host is given back that was not taken");
+    if (awaited(at, it->second)) return complain(INVALID, "memory of the host is given back while a copy that uses it is still to be done");
+    pinned.erase(it); free(at); held--; return OK;
+}
 API int cuMemHostRegister_v2(void* at, size_t bytes, unsigned) {
     GUARD; BOUND;
     const char *from = (char*)at, *to = from + bytes;
     for (auto& [start, end] : registered) if (from < end && start < to) return ALREADY_REGISTERED;
     registered[from] = to; return OK;
 }
-API int cuMemHostUnregister(void* at) { GUARD; BOUND; return registered.erase((char*)at) ? OK : NOT_REGISTERED; }
+API int cuMemHostUnregister(void* at) {
+    GUARD; BOUND; auto it = registered.find((char*)at); if (it == registered.end()) return NOT_REGISTERED;
+    if (awaited(at, it->second - it->first)) return complain(INVALID, "memory of the host is unpinned while a copy that uses it is still to be done");
+    registered.erase(it); return OK;
+}
 
 // ---- what only this card can do, for the tests (SoftCard.scala)
 API void softcard_memory(size_t bytes) { GUARD; smaller = bytes; }
@@ -414,15 +478,21 @@ API void softcard_refuse(long after, long count) { GUARD; refuseAfter = after; r
 API long softcard_refusals_left() { GUARD; return refusals; }
 API long softcard_held() { GUARD; return (long)blocks.size() + held; }
 
-// ---- streams and events: every call is done when it returns
-API int cuStreamCreate(void** out, unsigned) { BOUND; held++; *out = new int(0); return OK; }
-API int cuStreamDestroy_v2(void* s) { held--; delete (int*)s; return OK; }
-API int cuStreamSynchronize(void*) { return OK; }
-API int cuStreamWaitEvent(void*, void*, unsigned) { return OK; }
-API int cuEventCreate(void** out, unsigned) { BOUND; held++; *out = new int(0); return OK; }
-API int cuEventDestroy_v2(void* e) { held--; delete (int*)e; return OK; }
-API int cuEventRecord(void*, void*) { return OK; }
-API int cuEventSynchronize(void*) { return OK; }
+// ---- streams and events
+API int cuStreamCreate(void** out, unsigned flags) {
+    BOUND; GUARD; if (flags != 1) return complain(INVALID, "a stream that waits for the card's own queue by itself is not played here");
+    held++; others.push_back(std::make_shared<Queue>()); *out = new std::shared_ptr<Queue>(others.back()); return OK;
+}
+API int cuStreamDestroy_v2(void* s) {
+    GUARD; const auto q = queue(s); reach(*q, q->given); others.erase(std::find(others.begin(), others.end(), q)); held--; delete (std::shared_ptr<Queue>*)s; return told();
+}
+API int cuStreamSynchronize(void* s) { GUARD; return finish(*queue(s)); }
+// A wait is for the mark that the event has now: one that is set later does not change it.
+API int cuStreamWaitEvent(void* s, void* event, unsigned) { GUARD; const Event e = *(Event*)event; return e.of ? give(s, [e] { reach(*e.of, e.upto); return OK; }) : OK; }
+API int cuEventCreate(void** out, unsigned) { BOUND; held++; *out = new Event; return OK; }
+API int cuEventDestroy_v2(void* e) { held--; delete (Event*)e; return OK; }
+API int cuEventRecord(void* event, void* s) { GUARD; const auto q = queue(s); *(Event*)event = {q, q->given}; return OK; }
+API int cuEventSynchronize(void* event) { GUARD; const Event& e = *(Event*)event; if (e.of) reach(*e.of, e.upto); return told(); }
 
 // ---- the compiler
 namespace {
@@ -472,7 +542,7 @@ API int cuModuleLoadData(void** out, const void* image) {
     *out = new Module{library, (const soft::Kernel*)dlsym(library, "soft_kernels"), (soft::Thread**)dlsym(library, "soft_self"), (const soft::Runtime**)dlsym(library, "soft_runtime"), strstr(mark, "// bounded") != nullptr};
     return OK;
 }
-API int cuModuleUnload(void* m) { GUARD; delete (Module*)m; return OK; }
+API int cuModuleUnload(void* m) { GUARD; const int rc = finishAll(); delete (Module*)m; return rc; }
 API int cuModuleGetFunction(void** out, void* module, const char* name) {
     const Module* m = (const Module*)module;
     for (const soft::Kernel* k = m->kernels; k->name; k++) if (!strcmp(k->name, name)) { *out = new Function{m, k}; return OK; }
@@ -493,26 +563,30 @@ API int cuOccupancyMaxActiveBlocksPerMultiprocessor(int* out, void* f, int threa
     const Function* of = (const Function*)f; const bool fewer = strstr(of->kernel->name, "paged") && !of->module->bounded;
     *out = threads ? (fewer ? 1536 : 2048) / threads : 1; return OK;
 }
-API int cuLaunchKernel(void* f, unsigned x, unsigned y, unsigned z, unsigned bx, unsigned by, unsigned bz, unsigned shared, void*, void** args, void**) {
-    return launch({(const Function*)f, x, y, z, bx, by, bz, shared}, args);
+API int cuLaunchKernel(void* f, unsigned x, unsigned y, unsigned z, unsigned bx, unsigned by, unsigned bz, unsigned shared, void* stream, void** args, void**) {
+    BOUND; GUARD; const Function* of = (const Function*)f;
+    return launchLater(stream, {of, x, y, z, bx, by, bz, shared}, std::make_shared<Values>(taken(of, args)));
 }
 
-// ---- graphs: the launches in their order, each with a copy of its arguments
+// ---- graphs: the launches in their order, each with a copy of its arguments. New arguments are for the launches after them.
 namespace {
 struct Params { Launch launch; void** args; };
-struct Node { Launch launch; std::vector<std::vector<char>> args; };
-struct Graph { std::vector<std::shared_ptr<Node>> nodes; };
-Node taken(const Params& p) { Node n{p.launch, {}}; const soft::Kernel* k = p.launch.function->kernel; for (int i = 0; i < k->count; i++) n.args.emplace_back((char*)p.args[i], (char*)p.args[i] + k->sizes[i]); return n; }
+struct Node { void* name; Launch launch; std::shared_ptr<Values> args; };
+struct Graph { std::vector<Node> nodes; };
+void set(Node& n, const Params& p) { n.launch = p.launch; n.args = std::make_shared<Values>(taken(p.launch.function, p.args)); }
 }
 API int cuGraphCreate(void** out, unsigned) { *out = new Graph; return OK; }
-API int cuGraphAddKernelNode_v2(void** out, void* graph, void* const*, size_t, const Params* p) { auto& nodes = ((Graph*)graph)->nodes; nodes.push_back(std::make_shared<Node>(taken(*p))); *out = nodes.back().get(); return OK; }
+API int cuGraphAddKernelNode_v2(void** out, void* graph, void* const*, size_t, const Params* p) {
+    static std::atomic<uintptr_t> names{0}; auto& nodes = ((Graph*)graph)->nodes; *out = (void*)++names;
+    nodes.push_back({*out, {}, nullptr}); set(nodes.back(), *p); return OK;
+}
 API int cuGraphInstantiateWithFlags(void** out, void* graph, uint64_t) { *out = new Graph(*(Graph*)graph); return OK; }
 API int cuGraphExecKernelNodeSetParams_v2(void* graph, void* node, const Params* p) {
-    for (auto& n : ((Graph*)graph)->nodes) if (n.get() == node) { *n = taken(*p); return OK; }
+    GUARD; for (auto& n : ((Graph*)graph)->nodes) if (n.name == node) { set(n, *p); return OK; }
     return INVALID;
 }
-API int cuGraphLaunch(void* graph, void*) {
-    for (auto& n : ((Graph*)graph)->nodes) { std::vector<void*> args; for (auto& a : n->args) args.push_back(a.data()); if (const int rc = launch(n->launch, args.data())) return rc; }
+API int cuGraphLaunch(void* graph, void* stream) {
+    BOUND; GUARD; for (auto& n : ((Graph*)graph)->nodes) if (const int rc = launchLater(stream, n.launch, n.args)) return rc;
     return OK;
 }
 API int cuGraphExecDestroy(void* g) { delete (Graph*)g; return OK; }
@@ -529,12 +603,10 @@ static std::vector<float> dense(uint64_t at, int rows, int cols, int lead, int t
     for (int j = 0; j < cols; j++) for (int i = 0; i < rows; i++) { const size_t k = (size_t)j * lead + i; r[(size_t)j * rows + i] = type ? (float)((const _Float16*)at)[k] : ((const float*)at)[k]; }
     return r;
 }
-API int cublasGemmEx(void*, int ta, int tb, int m, int n, int k, const void* alpha, uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const void* beta, uint64_t c, int ct, int ldc, int, int) {
-    GUARD;
+static int product(int ta, int tb, int m, int n, int k, float scale, uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, float keep, uint64_t c, int ct, int ldc) {
     if ((at | bt | ct) & ~2) return complain(3, "a cuBLAS product of types %d, %d and %d", at, bt, ct);
     const int ar = ta ? k : m, ac = ta ? m : k, br = tb ? n : k, bc = tb ? k : n;
     if (!holds(a, extent(ar, ac, lda, at), "a product's first matrix") || !holds(b, extent(br, bc, ldb, bt), "a product's second matrix") || !holds(c, extent(m, n, ldc, ct), "a product's result")) return 7;
-    const float scale = *(const float*)alpha, keep = *(const float*)beta;
     const std::vector<float> A = dense(a, ar, ac, lda, at), B = dense(b, br, bc, ldb, bt); std::vector<float> column(m);
     for (int j = 0; j < n; j++) {
         std::fill(column.begin(), column.end(), 0.0f);
@@ -547,10 +619,18 @@ API int cublasGemmEx(void*, int ta, int tb, int m, int n, int k, const void* alp
     }
     return 0;
 }
-API int cublasGemmBatchedEx(void* h, int ta, int tb, int m, int n, int k, const void* alpha, uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const void* beta, uint64_t c, int ct, int ldc, int batch, int compute, int algo) {
+// The two factors are read when the product is given; the matrices, and the lists of them, when it is done.
+API int cublasGemmEx(void*, int ta, int tb, int m, int n, int k, const void* alpha, uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const void* beta, uint64_t c, int ct, int ldc, int, int) {
+    GUARD; const float scale = *(const float*)alpha, keep = *(const float*)beta;
+    return give(nullptr, [=] { return product(ta, tb, m, n, k, scale, a, at, lda, b, bt, ldb, keep, c, ct, ldc) ? LAUNCH_FAILED : OK; });
+}
+API int cublasGemmBatchedEx(void*, int ta, int tb, int m, int n, int k, const void* alpha, uint64_t a, int at, int lda, uint64_t b, int bt, int ldb, const void* beta, uint64_t c, int ct, int ldc, int batch, int, int) {
     GUARD; if (!holds(a, 8 * (size_t)batch, "a list of matrices") || !holds(b, 8 * (size_t)batch, "a list of matrices") || !holds(c, 8 * (size_t)batch, "a list of matrices")) return 7;
-    for (int i = 0; i < batch; i++) if (const int rc = cublasGemmEx(h, ta, tb, m, n, k, alpha, ((uint64_t*)a)[i], at, lda, ((uint64_t*)b)[i], bt, ldb, beta, ((uint64_t*)c)[i], ct, ldc, compute, algo)) return rc;
-    return 0;
+    const float scale = *(const float*)alpha, keep = *(const float*)beta;
+    return give(nullptr, [=] {
+        for (int i = 0; i < batch; i++) if (product(ta, tb, m, n, k, scale, ((uint64_t*)a)[i], at, lda, ((uint64_t*)b)[i], bt, ldb, keep, ((uint64_t*)c)[i], ct, ldc)) return LAUNCH_FAILED;
+        return OK;
+    });
 }
 
 // ---- the management library: a quiet card at a steady clock

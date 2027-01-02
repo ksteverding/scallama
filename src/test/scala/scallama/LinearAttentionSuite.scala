@@ -168,19 +168,25 @@ class LinearAttentionSuite extends CardSuite:
     intercept[IllegalArgumentException](b.shortConv(emptyBuf, Seq(b.Continued(emptyMem, Span(0, 1, 0))), 0, shortTaps, 4, 0, emptyOut))
   }
 
-  test("tiny normal values survive a chunk and its partial tail without overflowing a reciprocal") {
-    val shape = DeltaShape(1, 1, 128, 1)
-    val rows = 65
-    val in = Inputs(shape, rows, 478)
-    for i <- in.mixed.indices do in.mixed(i) = if i % shape.mixedDim < 2 * shape.keyDim then 1f else 1e-36f
-    val pass = Seq(Seq((0, 0, rows)))
-    val want = outputs(cpu, in, pass)
-    val got = outputs(gpu, in, pass)
-    val peak = want.iterator.map(_.abs).max
-    assert(peak > 0f && got.forall(_.isFinite), clues(peak, got.take(4).toSeq))
-    val error = got.indices.iterator.map(i => math.abs(got(i).toDouble - want(i))).max / peak
-    assert(error < 0.005, clues(error))
-  }
+  // The second case has larger values in the other columns, and no later chunk that repeats the strip.
+  for (rows, beside) <- Seq(65 -> 1e-36f, 64 -> 1e-33f) do
+    test(s"tiny normal values beside values of $beside survive $rows rows without overflowing a reciprocal") {
+      val shape = DeltaShape(1, 1, 128, 1)
+      val in = Inputs(shape, rows, 478)
+      for i <- in.mixed.indices do
+        val column = i % shape.mixedDim - 2 * shape.keyDim
+        in.mixed(i) = if column < 0 then 1f else if column < 64 then 1e-36f else beside
+      val pass = Seq(Seq((0, 0, rows)))
+      val want = outputs(cpu, in, pass)
+      val got = outputs(gpu, in, pass)
+      assert(got.forall(_.isFinite), clues(got.take(4).toSeq))
+      for columns <- Seq(0 until 64, 64 until 128) do
+        val at = for row <- 0 until rows; column <- columns yield row * shape.valueDim + column
+        val peak = at.iterator.map(i => want(i).abs).max
+        assert(peak > 0f)
+        val error = at.iterator.map(i => math.abs(got(i).toDouble - want(i))).max / peak
+        assert(error < 0.005, clues(columns, error))
+    }
 
   test("a late value outlier cannot erase the earlier outputs of a chunk") {
     val shape = DeltaShape(1, 1, 128, 1)

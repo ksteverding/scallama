@@ -16,6 +16,8 @@ private[typed] final case class Hit(rule: Rule, file: String, line: Int):
   */
 private[typed] enum Rule(val why: String):
   case UncheckedSize extends Rule("the size of an allocation is a product of Ints that can overflow: Sizes.elements(a, b)")
+  case NamedSize extends Rule("the size of an allocation has a name whose value is a product of Ints that can overflow: Sizes.elements(a, b)")
+  case CheckedProduct extends Rule("what is required of a product of Ints can hold after it has overflowed: a factor as Long")
   case LateWidening extends Rule("a product of Ints is widened after it has overflowed: widen a factor first")
   case FileProduct extends Rule("a product of two numbers of a model file can overflow, and the file is then read wrongly: Sizes.elements(a, b), or a factor as Long")
   case BackendFault extends Rule("a fault of one backend is named outside of it: match MemoryFault, which every backend raises")
@@ -139,9 +141,30 @@ private[typed] object TypedRules:
             case _ => foldOverTree(None, tree)(owner))
         found.foldTree(None, body)(Symbol.spliceOwner)
 
+      /** Values that are named for a product of Ints. */
+      val products = mutable.Set.empty[Symbol]
+      val naming = new TreeTraverser:
+        override def traverseTree(tree: Tree)(owner: Symbol): Unit =
+          tree match
+            case named @ ValDef(_, _, Some(value)) if product(value) => products += named.symbol
+            case _ => ()
+          super.traverseTree(tree)(owner)
+      def byName(t: Term): Boolean =
+        val found = new TreeAccumulator[Boolean]:
+          def foldTree(seen: Boolean, tree: Tree)(owner: Symbol): Boolean = seen || (tree match
+            case at: Ref if products(at.symbol) => true
+            case _ => foldOverTree(seen, tree)(owner))
+        found.foldTree(false, t)(Symbol.spliceOwner)
+      def compares(t: Term): Boolean = t match
+        case Apply(Select(a, "==" | "<=" | ">=" | "<" | ">" | "!="), List(b)) => product(a) || product(b)
+        case Apply(Select(a, "&&" | "||"), List(b)) => compares(a) || compares(b)
+        case Inlined(None, _, inner) => compares(inner)
+        case _ => false
+
       final class Rules(file: String) extends TreeTraverser:
         private val inCuda = file.contains("/cuda/")
         // Dequant only fills arrays that are there.
+        private val ofModels = Seq("/model/", "/vision/", "/audio/").exists(file.contains) || file.startsWith("scallama/typed/")
         private val readsFiles = file.contains("/gguf/") && !file.endsWith("/Dequant.scala") || file.endsWith("Config.scala")
         private def hit(rule: Rule, at: Tree): Unit = hits += Hit(rule, file, at.pos.startLine + 1)
 
@@ -154,6 +177,8 @@ private[typed] object TypedRules:
         override def traverseTree(tree: Tree)(owner: Symbol): Unit =
           tree match
             case Apply(function, args) if args.exists { case t: Term => product(t); case null => false } && allocates(function.symbol) => hit(Rule.UncheckedSize, tree)
+            case Apply(function, args) if args.exists { case t: Term => byName(t); case null => false } && ofModels && (allocates(function.symbol) || multiplies(function.symbol)) => hit(Rule.NamedSize, tree)
+            case Apply(function, List(asked, _*)) if ofModels && function.symbol.fullName == "scala.Predef$.require" && compares(asked) => hit(Rule.CheckedProduct, tree)
             case Select(Apply(TypeApply(Select(made, "apply"), _), List(body)), name) if Dropping(name) && made.symbol.fullName == "scala.util.Try" && calls(body) =>
               hit(Rule.FaultDropped, tree)
             case made @ Apply(Select(a, "*"), List(b)) if readsFiles && ofInt(made) && !constant(a) && !constant(b) => hit(Rule.FileProduct, tree)
@@ -168,11 +193,15 @@ private[typed] object TypedRules:
             case _ => ()
           super.traverseTree(tree)(owner)
 
+        /** What refuses a product that an Int cannot hold, which comes too late for a factor that is one itself. */
+        private def multiplies(s: Symbol): Boolean = s.name == "multiplyExact" || s.owner.fullName == "scallama.Sizes$"
+
         private def allocates(s: Symbol): Boolean =
           s.isClassConstructor && s.owner.fullName == "scala.Array" ||
             (s.name == "ofDim" || s.name == "fill") && s.owner.fullName == "scala.Array$" ||
-            (s.name == "alloc" || s.name == "scratch") && s.owner.fullName.startsWith("scallama")
+            (s.name.startsWith("alloc") || s.name == "scratch") && s.owner.fullName.startsWith("scallama")
 
+      for tree <- trees do naming.traverseTree(tree.ast)(Symbol.spliceOwner)
       for tree <- trees do
         val path = tree.ast.pos.sourceFile.path
         Rules(path.drop(path.lastIndexOf("/scallama/") + 1)).traverseTree(tree.ast)(Symbol.spliceOwner)

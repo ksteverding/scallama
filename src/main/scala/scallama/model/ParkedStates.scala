@@ -28,7 +28,7 @@ private[scallama] final class ParkedStates[M <: Transformer & Singleton](val mod
 
   /** Copies page `page` of `session`, with the positions it holds, to `to`. */
   def out(session: model.Session, page: Int, to: via.Page): Unit =
-    require(page >= 0 && (page + 1) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions")
+    require(page >= 0 && (page + 1L) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions")
     via.out(rows(session), page, to)
 
   /** Copies the state of `session` at one of the marks `markPositions` returns to `to`. */

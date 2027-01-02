@@ -33,7 +33,7 @@ StyleSuite.scala	4
 TextEncoderSuite.scala	4
 TextSuite.scala	1
 ToplistSuite.scala	1
-VideoSuite.scala	10
+VideoSuite.scala	5
 VisionSuite.scala	10
 backend/FootprintSuite.scala	1
 cpu/ExpertIntegerSuite.scala	1

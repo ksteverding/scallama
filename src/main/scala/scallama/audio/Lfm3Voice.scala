@@ -255,7 +255,7 @@ final class Lfm3Speaker(val model: Lfm3Voice, val backend: Backend) extends scal
   private val attending = codec.map(_.mixer).collect { case a: Mixer.Attention => a }
   private val kernel    = codec.map(_.mixer).collectFirst { case c: Mixer.Convolution => c.kernel }.getOrElse(1)
   private val cHidden   = codec.map(_.hidden).max
-  private val positions = Part * Stack
+  private val positions = Sizes.elements(Part, Stack)
 
   private val cx     = backend.allocRows(positions, Math.max(cWidth, 2 * bins))
   private val ch     = backend.allocRows(positions, Math.max(cWidth, 2 * bins))

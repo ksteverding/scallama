@@ -523,7 +523,7 @@ private[model] final class Layers[B <: Backend & Singleton](val weights: Weights
   private lazy val joinedOutput = backend.alloc(sized(joinedRows, dim, "the convolution output with left context"))
 
   private def sourceConv(c: weights.ShortConv, span: Span, memory: backend.Memory, tails: ConvTails, kernel: Int): Unit =
-    val width = 3 * dim
+    val width = Sizes.elements(3, dim)
     val prefix = tails.before(c.slot, span)
     val previous = prefix.fold(0)(_.values.length / width)
     val (input, first) = prefix match

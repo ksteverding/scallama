@@ -4,8 +4,7 @@ package scallama.cuda
   * launches can alternate without invalidating each other's tables.
   */
 private final class DeviceRows[A](driver: DeviceBlocks, storage: DeviceMemory#Scratch, wordsPerRow: Int):
-  private final class Uploaded(val rows: Seq[A], val block: DeviceMemory.Allocation)
-  private var uploaded = Option.empty[Uploaded]
+  private val uploaded = Uploaded[Seq[A]](_ == _)
 
   def apply(rows: Seq[A])(words: A => Iterator[Long]): DevPtr = all(rows, 1)(_.iterator.flatMap(words))
 
@@ -14,8 +13,5 @@ private final class DeviceRows[A](driver: DeviceBlocks, storage: DeviceMemory#Sc
     */
   def all(rows: Seq[A], each: Int)(words: Seq[A] => Iterator[Long]): DevPtr =
     val block = storage.allocation(CacheStorage.bucket(rows.size.toLong * each) * wordsPerRow * 8L)
-    if !uploaded.exists(previous => (block eq previous.block) && previous.rows == rows) then
-      uploaded = None
-      driver.upload(block.ptr, words(rows).toArray)
-      uploaded = Some(Uploaded(rows, block))
+    uploaded(rows, block)(rows => driver.upload(block.ptr, words(rows).toArray)): Unit
     block.ptr

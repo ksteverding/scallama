@@ -1,6 +1,6 @@
 package scallama.model
 
-import scallama.{dot, loop}
+import scallama.{Sizes, dot, loop}
 import scallama.backend.Backend
 import scallama.gguf.{GgufFile, TensorInfo}
 
@@ -78,7 +78,7 @@ object LensSteering:
       */
     def onDevice[B <: Backend & Singleton](layer: Int, backend: B, target: backend.Buf, scratch: backend.Buf, rows: Int): Unit =
       directions.get(layer).foreach { dir =>
-        val count = rows * dim
+        val count = Sizes.elements(rows, dim)
         val host  = new Array[Float](count)
         backend.read(target, 0, host)
         val delta = new Array[Float](count)

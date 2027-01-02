@@ -1,11 +1,9 @@
 package scallama.video
 
 import scallama.Fixtures.ok
-import scallama.audio.AudioInput
 import scallama.model.{BigHeaders, ModelStore}
 import scallama.gguf.GgufFile
 import scallama.tokenizer.Segment
-import scallama.vision.ImageInput
 import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
 
@@ -15,11 +13,6 @@ import scala.jdk.CollectionConverters.*
   * Reads files and the image encoder's settings only; no device.
   */
 class VideoKeySuite extends munit.FunSuite:
-  private def opened(file: GgufFile): Option[(ImageInput, Option[AudioInput])] =
-    ImageInput.open(file, 1024, 4096, 8).map(_ -> AudioInput.open(file))
-  /** The encoders' settings, from the head of the published file. */
-  private def inputs(model: String): (ImageInput, Option[AudioInput]) = BigHeaders.projector(model)(file => opened(file).get)
-
   /** A video of `names.length` seconds, one colour a second, 320 × 240 at twelve frames a second, with a tone. */
   private def colours(names: String*): Array[Byte] =
     val pictures = names.flatMap(colour => Seq("-f", "lavfi", "-i", s"color=c=$colour:s=320x240:r=12:d=1"))
@@ -37,7 +30,7 @@ class VideoKeySuite extends munit.FunSuite:
   test("two excerpts that begin together and differ in length do not share the names of their pairs of frames or their sound") {
     val model = "lfm3-omni:2b"
     assume(Ffmpeg.available, "needs ffmpeg")
-    val (eyes, ears) = inputs(model)
+    val (eyes, ears) = BigHeaders.inputs(model)
     def read(seconds: Double, from: Double = 0.0) = Video.read(video, eyes, ears, 4096, Some(Segment(from, seconds))).ok
     def pictures(shown: Seq[VideoPiece]) = shown.collect { case VideoPiece.Picture(image) => image }
     def sounds(shown: Seq[VideoPiece]) = shown.collect { case VideoPiece.Sound(audio, _, _) => audio.digest }.distinct
@@ -59,7 +52,7 @@ class VideoKeySuite extends munit.FunSuite:
   test("frames one by one identify both the decoded stretch and its sampling rate") {
     val model = "gemma4:e2b"
     assume(Ffmpeg.available, "needs ffmpeg")
-    val (eyes, _) = inputs(model)
+    val (eyes, _) = BigHeaders.inputs(model)
     def digests(seconds: Double, room: Int) = Video.read(video, eyes, None, room, Some(Segment(0.0, seconds))).ok.collect { case VideoPiece.Picture(image) => image.digest }
     val one = digests(1.0, 100000)
     assertEquals(one.size, 4)
@@ -73,7 +66,7 @@ class VideoKeySuite extends munit.FunSuite:
   test("fractional stretches with the same rounded frame count identify their own sound and frames") {
     val model = "lfm3-omni:2b"
     assume(Ffmpeg.available, "needs ffmpeg")
-    val (eyes, ears) = inputs(model)
+    val (eyes, ears) = BigHeaders.inputs(model)
     def read(seconds: Double) = Video.read(video, eyes, ears, 4096, Some(Segment(0.0, seconds))).ok
     val short = read(1.0)
     val long = read(1.03)
@@ -89,7 +82,7 @@ class VideoKeySuite extends munit.FunSuite:
     import scallama.tokenizer.{ChatTemplate, Media, Message, Role, Tokenizer}
     val model = "lfm3-omni:2b"
     assume(Ffmpeg.available && ModelStore.resolve(model).isRight, s"needs ffmpeg and the tokenizer of $model")
-    val (eyes, ears) = inputs(model)
+    val (eyes, ears) = BigHeaders.inputs(model)
     scala.util.Using.resource(GgufFile.open(ModelStore.resolve(model).ok)) { weights =>
       val tokenizer = Tokenizer.fromGguf(weights)
       val encoder = PromptEncoder(model, tokenizer, Some(ChatTemplate.Lfm3), Some(eyes), ears, false, 4096)

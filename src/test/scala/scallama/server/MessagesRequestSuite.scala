@@ -146,6 +146,9 @@ class MessagesRequestSuite extends munit.FunSuite:
     assertEquals(asChat(jsonFormat).thinking, false)
     val thinkingFormat = parse(body("thinking" -> ujson.Obj("type" -> "enabled"), "output_config" -> ujson.Obj("format" -> ujson.Obj("type" -> "json_object"))), parser(thinksUnasked = true)).fold(error => fail(error.message), identity)
     assertEquals(asChat(thinkingFormat).thinking, false)
+    val thinkingTools = parse(body("thinking" -> ujson.Obj("type" -> "enabled"), "tools" -> ujson.Arr(tool("Read")), "output_config" -> ujson.Obj("format" -> ujson.Obj("type" -> "json_object"))), parser(StrictToolFormat.QwenJson)).fold(error => fail(error.message), identity)
+    assert(asChat(thinkingTools).tools.nonEmpty)
+    assertEquals(asChat(thinkingTools).thinking, false)
 
     assertEquals(parse(body("max_tokens" -> ujson.Num(0))).left.toOption.map(_.status), Some(400))
     assertEquals(parse(body("max_tokens" -> ujson.Num(32000))).toOption.get.parsed.request.maxTokens, 32000)

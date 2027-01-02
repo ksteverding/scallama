@@ -158,8 +158,8 @@ int main(int, char** args) {
     auto run = [&](const char* name, unsigned blocks, int n, unsigned rows = 1) {
         void* kernel; if (function<int (*)(void**, void*, const char*)>("cuModuleGetFunction")(&kernel, module, name)) { fprintf(stderr, "no kernel %s\n", name); exit(2); }
         void* arguments[] = {&in, &out, &n};
-        const int code = function<int (*)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void*, void**, void**)>("cuLaunchKernel")(kernel, blocks, rows, 1, 64, 1, 1, 0, nullptr, arguments, nullptr);
-        function<int (*)(void*, uint64_t, size_t)>("cuMemcpyDtoH_v2")(got, out, sizeof got);
+        int code = function<int (*)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void*, void**, void**)>("cuLaunchKernel")(kernel, blocks, rows, 1, 64, 1, 1, 0, nullptr, arguments, nullptr);
+        const int later = function<int (*)(void*, uint64_t, size_t)>("cuMemcpyDtoH_v2")(got, out, sizeof got); if (!code) code = later; // what goes wrong in a kernel is said by the call that waits for it
         return code;
     };
     auto shared = [&](const char* name, unsigned bytes, int given) {
@@ -205,5 +205,29 @@ int main(int, char** args) {
     function<void (*)(long, long)>("softcard_refuse")(1, 1);
     uint64_t a, b, c;
     say(alloc(&a, 64) == 0 && alloc(&b, 64) != 0 && alloc(&c, 64) == 0, "an allocation that is to be refused");
+    // What waits for nothing comes as late as the calls allow.
+    void *beside, *mark, *again; int *host, sums[3];
+    function<int (*)(void**, unsigned)>("cuStreamCreate")(&beside, 1);
+    function<int (*)(void**, unsigned)>("cuEventCreate")(&mark, 0); function<int (*)(void**, unsigned)>("cuEventCreate")(&again, 0);
+    function<int (*)(void**, size_t)>("cuMemAllocHost_v2")((void**)&host, sizeof numbers);
+    auto record = function<int (*)(void*, void*)>("cuEventRecord"); auto wait = function<int (*)(void*, void*, unsigned)>("cuStreamWaitEvent");
+    auto settle = function<int (*)(void*)>("cuStreamSynchronize");
+    auto fill = [&](int with) { for (int i = 0; i < 512; i++) host[i] = with; function<int (*)(uint64_t, const void*, size_t, void*)>("cuMemcpyHtoDAsync_v2")(in, host, sizeof numbers, beside); };
+    auto zero = [&] { settle(beside); int none[512] = {}; function<int (*)(uint64_t, const void*, size_t)>("cuMemcpyHtoD_v2")(in, none, sizeof none); };
+    module = first; auto total = [&] { run("right", 4, 128); return got[0]; };
+    zero(); fill(1); sums[0] = total();
+    zero(); fill(1); record(mark, beside); wait(nullptr, mark, 0); sums[1] = total();
+    say(sums[0] == 0 && sums[1] == 128, "a kernel that does not wait for a copy on another stream");
+    zero(); fill(1); record(mark, beside); wait(nullptr, mark, 0); settle(beside); fill(2); record(mark, beside); sums[2] = total();
+    say(sums[2] == 128, "a wait is for the mark that was set before it");
+    auto launched = [&](bool follows) { // a copy that is done before the kernel whose input it overwrites
+        void* kernel; int n = 128; void* arguments[] = {&in, &out, &n}; function<int (*)(void**, void*, const char*)>("cuModuleGetFunction")(&kernel, module, "right");
+        zero(); function<int (*)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void*, void**, void**)>("cuLaunchKernel")(kernel, 4, 1, 1, 64, 1, 1, 0, nullptr, arguments, nullptr);
+        if (follows) { record(again, nullptr); wait(beside, again, 0); }
+        fill(1); settle(beside); function<int (*)(void*, uint64_t, size_t)>("cuMemcpyDtoH_v2")(got, out, sizeof got); return got[0];
+    };
+    say(launched(false) == 128 && launched(true) == 0, "a copy on another stream that overwrites what a kernel still reads");
+    fill(3); auto back = function<int (*)(void*)>("cuMemFreeHost");
+    say(back(host) != 0 && settle(beside) == 0 && back(host) == 0, "memory of the host that is given back before the copy from it is done");
     return wrong != 0;
 }

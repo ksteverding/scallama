@@ -57,7 +57,7 @@ private[scallama] final class GemmaAssistant[B <: Backend & Singleton](
     val scale    = Dequant.all(file.tensor(s"blk.$i.layer_output_scale.weight"))(0)
 
   private val blocks = Array.tabulate(config.layers)(Block(_))
-  private val qWidth = heads * blocks.map(_.shape.headDim).max
+  private val qWidth = Sizes.elements(heads, blocks.map(_.shape.headDim).max)
   private val hidden = backend.alloc(Sizes.elements(lanes, target.dim))
   private val input  = backend.alloc(Sizes.elements(lanes, 2, target.dim))
   private val x      = backend.alloc(Sizes.elements(lanes, dim))

@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.Sizes
 import scallama.backend.{Backend, LogScale, LoopGate, LoopQkv, RelativeHeads, WeightLoader}
 import scallama.gguf.{Dequant, GgmlType, GgufFile, TensorInfo}
 import scallama.model.inkling2.Inkling2Config
@@ -15,8 +16,8 @@ private[model] final class LoopWeights[B <: Backend & Singleton](val backend: B,
   import backend.Weight
   import shape.{headDim, nConv, nEmbd, nExpert, nHead, nHeadKv, nRelative}
   require(backend.loopOps.isDefined, s"${backend.name} has no operations for a looped model")
-  val kvDim: Int = nHeadKv * headDim
-  val qDim: Int  = nHead * headDim
+  val kvDim: Int = Sizes.elements(nHeadKv, headDim)
+  val qDim: Int  = Sizes.elements(nHead, headDim)
 
   private val load = WeightLoader[backend.type](backend, gguf)
   private def matrix(name: String, rows: Int, cols: Int): Weight = load.matrix(name, rows, cols)

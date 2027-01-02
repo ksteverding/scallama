@@ -4,15 +4,11 @@ import scallama.backend.{KvCacheType, Rotation, Span}
 
 private[cuda] final class CudaRotation(driver: DeviceBlocks, arena: DeviceMemory, axisPlaces: DeviceMemory#Scratch):
   /** The positions uploaded last and where they are stored: the calls of one pass share an array. */
-  private final class Uploaded(val at: Array[Int], val block: DeviceMemory.Allocation)
-  private var uploadedPlaces = Option.empty[Uploaded]
+  private val uploadedPlaces = Uploaded[Array[Int]](_ eq _)
 
   private def devicePlaces(at: Array[Int]): DevPtr =
     val block = axisPlaces.allocation(at.length * 4L)
-    if !uploadedPlaces.exists(previous => (block eq previous.block) && (at eq previous.at)) then
-      uploadedPlaces = None
-      driver.upload(block.ptr, at)
-      uploadedPlaces = Some(Uploaded(at, block))
+    uploadedPlaces(at, block)(driver.upload(block.ptr, _)): Unit
     block.ptr
 
   /** What the kernels that rotate head vectors take: the frequencies, how the pairs are laid

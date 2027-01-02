@@ -5,7 +5,7 @@ import java.time.LocalDate
 import scallama.*
 import scallama.MadeUpGguf.Meta
 import scallama.sampling.{GrammarVocabulary, Sampler, SamplingParams}
-import scallama.tokenizer.{PromptText, SampledText, Tokenizer}
+import scallama.tokenizer.{Message, PromptText, Role, SampledText, Tokenizer}
 import scallama.tokenizer.templates.MuseGlimmer
 
 /** Muse Glimmer 1.5 behind the routes of the coding agents: what a history becomes, and what an answer becomes. */
@@ -73,6 +73,13 @@ class MuseGlimmerAgentSuite extends munit.FunSuite:
       "<|start|>tool read<|message|><tool_output name=\"read\">\ntext\n</tool_output><|eot|>" +
       "<|start|>tool mcp__files__stat<|message|><tool_output name=\"mcp__files__stat\">\n12 bytes\n</tool_output><|eot|>" +
       "<|start|>system<|message|>Be brief.<|eot|><|start|>assistant"), said)
+  }
+
+  test("a turn that a conversation keeps has the call that only the end of the turn closed") {
+    val asked = Prompt.Chat(Seq(Message(Role.User, "Look")), tools = names.map(name => ujson.Obj("type" -> "function", "function" -> ujson.Obj("name" -> name, "parameters" -> schema))))
+    val said  = Chat.said(encoder.reader(asked), answered(turn))
+    assertEquals(said.toolCalls.map(_.name), Seq("read", "mcp__files__stat"))
+    assertEquals((said.reasoning, said.content), (Some("Two files."), ""))
   }
 
   test("commentary of Codex without a call behind it stays commentary") {

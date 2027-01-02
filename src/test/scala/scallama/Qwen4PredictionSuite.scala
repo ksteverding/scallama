@@ -765,6 +765,25 @@ class Qwen4PredictionSuite extends CardSuite:
     }
   }
 
+  test("where the engine takes the layer by itself, trials without memory load the model without it, and a fault ends the load") {
+    withBlock { file =>
+      val options = EngineOptions(device = Device.Cuda, parallel = 1, contextAsFits = true, assistantAsComes = true)
+      def attempt(failure: Throwable): (String, Int) =
+        val opens = new java.util.concurrent.atomic.AtomicInteger
+        def open() =
+          val first = opens.incrementAndGet() == 1
+          new CheckingCpu():
+            override def deviceMemory = Some(scallama.backend.MemoryUse(1L << 30, 1L << 30))
+            override private[scallama] def residentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+            override private[scallama] def lentKvRoom(reserved: Long, first: Long, state: Seq[Long]) = Some(1L << 30)
+            override def calibrateAttention(heads: Seq[Heads], positions: Int, rows: Int): Unit = if first then throw failure
+        Using.resource(Engine("target", GgufFile.open(file.path), _ => None, None, options, Some(() => open())))(engine => (engine.assistantMode, opens.get))
+      assertEquals(attempt(cuda.CudaError("attention trial", outOfMemory = true)), ("none", 2))
+      val fault = IllegalArgumentException("invalid attention trial")
+      assert(intercept[IllegalArgumentException](attempt(fault)) eq fault)
+    }
+  }
+
   test("the first target slot can reuse the memory from deferred attention trials") {
     withBlock { file =>
       val options = EngineOptions(device = Device.Cuda, parallel = 1, contextAsFits = true, assistantModel = Some("auto"))
@@ -1174,22 +1193,24 @@ class Qwen4PredictionSuite extends CardSuite:
       def run(chosen: Boolean) =
         val options = EngineOptions(device = Device.Cuda, contextSize = 1024, parallel = 2, assistantAsComes = chosen, promptLookup = false)
         // Four answers of eight tokens end before the engine has timed enough rounds to judge the head.
-        def served(prompts: (String, String)*)(cached: Int*) =
+        def served(prompts: (String, String)*)(cached: Int*)(drafted: Boolean*) =
           Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options, Some(() => Resident()))) { engine =>
             val answers = prompts.map((text, salt) =>
               engine.complete(CompletionRequest(Prompt.Raw(text), SamplingParams.Greedy, maxTokens = 8, pastEnd = true, cacheSalt = salt))().ok)
             assertEquals(answers.map(_.cachedTokens), cached)
-            assertEquals(answers.map(_.draftedTokens > 0), prompts.map(_ => chosen))
+            assertEquals(answers.map(_.draftedTokens > 0), drafted.map(_ && chosen))
             answers.map(_.sampled)
           }
         // A turn ends within what they share, so the second prompt continues the slot of the first.
         val turn = "a" * 63 + "z"
-        val same = served((turn + "b" * 300, ""), (turn + "c" * 300, ""))(0, 64)
+        val same = served((turn + "b" * 300, ""), (turn + "c" * 300, ""))(0, 64)(true, true)
         // No turn ends here. The second prompt takes the free slot and leaves a mark where the two
         // part. The third begins in the first slot with a copy up to that mark. The last has another salt.
         val long  = "a" * 300
-        val other = served((long + "b" * 500, ""), (long + "c" * 500, ""), (long + "d" * 500, ""), (long + "e" * 500, "other"))(0, 0, 300, 0)
-        same ++ other
+        val other = served((long + "b" * 500, ""), (long + "c" * 500, ""), (long + "d" * 500, ""), (long + "e" * 500, "other"))(0, 0, 300, 0)(true, true, true, true)
+        // The layer read this beginning last under another salt. What it has of that is not taken over.
+        val apart = served((turn + "b" * 300, ""), (turn + "c" * 300, "other"), (turn + "d" * 300, ""))(0, 0, 64)(true, true, false)
+        same ++ other ++ apart
       assertEquals(run(true), run(false))
     }
   }

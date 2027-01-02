@@ -75,7 +75,7 @@ final class Gemma3VisionEncoder(val model: Gemma3Vision, val backend: Backend) e
   private val vit  = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, n)
 
   private val positions = Dequant.all(file.tensor("v.position_embd.weight"))
-  require(positions.length == n * width, "the position table does not match the image size")
+  require(positions.length == n.toLong * width, "the position table does not match the image size")
   private val postNorm = vit.Norm("v.post_ln")
   private val gain     = vit.weights.vector("mm.soft_emb_norm.weight")
   // Stored transposed: from the model's width to the encoder's.

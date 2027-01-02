@@ -1,5 +1,6 @@
 package scallama.model
 
+import java.lang.foreign.ValueLayout.JAVA_FLOAT_UNALIGNED
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
 import scallama.*
 import scallama.Fixtures.ok
@@ -92,6 +93,39 @@ class SharedDraftSuite extends munit.FunSuite:
           assertEquals(passes, 0L)
           // The assistant ran, and was never sure enough of its first token.
           if mode == "confidence gate" then assert(draftTimes.exists(_ > 0) && results.forall(_.draftedTokens == 0))
+    }
+  }
+
+  /** Drafts fixed tokens, so most checks keep fewer rows than they computed, and compares each start with the
+    * state it names: a greedy answer's next token is the likeliest one behind that state.
+    */
+  private final class FixedDrafts[M <: Transformer & Singleton](val model: M) extends Proposer[M]:
+    val starts = mutable.ArrayBuffer.empty[(Int, Int)]
+    private val output = model.gguf.tensor("output.weight").data
+    private def likeliest(row: Int): Int =
+      val state = new Array[Float](dim)
+      model.backend.read(model.finalStates, row * dim, state)
+      (0 until vocab).maxBy(token => state.indices.map(i => state(i) * output.getAtIndex(JAVA_FLOAT_UNALIGNED, token * dim.toLong + i)).sum)
+    def draftBatch(from: Seq[Start], length: Int, k: Option[Int])(propose: (Int, Array[Float] | Top) => Option[Int]): Unit =
+      for (start, lane) <- from.zipWithIndex do
+        starts += start.token -> likeliest(start.row)
+        for step <- 0 until length do propose(lane, Top(Array((start.token + step) % vocab), Array(1f))): Unit
+
+  test("each draft starts from the state behind the last row that its conversation kept") {
+    modelFile(55, assistant = true) { file =>
+      val model   = Transformer(CpuBackend(), file, maxBatch = context)
+      val watch   = FixedDrafts[model.type](model)
+      val inbox   = new LinkedBlockingQueue[Command]
+      val metrics = Metrics()
+      val request = CompletionRequest(Prompt.Raw("abcd"), SamplingParams.Greedy, maxTokens = 12, pastEnd = true)
+      val jobs    = Seq(2, 9).map(seed => Job(request, Encoded(Input.tokens(tokens(4, seed)), Nil), _ => (), metrics, Tokenizer.fromGguf(file)))
+      jobs.foreach(job => inbox.put(Command.Generate(job)))
+      CompletableFuture.allOf(jobs.map(_.result)*).whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+      val options = EngineOptions(contextSize = context, parallel = 2, draftLength = 3, assistantMinConfidence = 0)
+      Scheduler(model, None, None, None, None, options, false, metrics, Set.empty, inbox, ahead = Some(watch)).run()
+      val results = jobs.map(_.result.join().ok)
+      assert(results.exists(_.draftedTokens > 0), results)
+      assertEquals(watch.starts.map(_(0)).toSeq, watch.starts.map(_(1)).toSeq)
     }
   }
 

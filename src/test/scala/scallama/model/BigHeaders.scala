@@ -1,5 +1,6 @@
 package scallama.model
 
+import scallama.audio.AudioInput
 import java.io.RandomAccessFile
 import java.lang.foreign.MemorySegment
 import java.nio.file.{Files, Path}
@@ -11,6 +12,7 @@ import scala.util.Using
 import scallama.backend.CpuBackend
 import scallama.cpu.DenseProducts
 import scallama.gguf.{GgmlType, GgufFile, SplitParts}
+import scallama.vision.ImageInput
 
 /** GGUF directories without the weights. Each part keeps its own offsets and exactly
   * the original number of bytes after its header. The ZIP entries omit long lists of
@@ -52,6 +54,9 @@ private[scallama] object BigHeaders:
   )
   def projector[A](model: String)(run: GgufFile => A): A =
     zipped("projector-headers", Model(model.replace(':', '-'), model, Seq(projectors(model))))(paths => Using.resource(GgufFile.open(paths.head))(run))
+  /** What a model takes of pictures and, where it hears, of sound. */
+  def inputs(model: String): (ImageInput, Option[AudioInput]) =
+    projector(model)(file => ImageInput.open(file, 1024, 4096, 8).getOrElse(throw AssertionError(s"$model has no eyes")) -> AudioInput.open(file))
 
   def full[A](model: Model, directory: Path)(run: GgufFile => A): A =
     sparse(model) { i =>

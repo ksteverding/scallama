@@ -401,14 +401,12 @@ class StyleSuite extends munit.FunSuite:
       "backend/CpuBackend.scala"         -> 2, // the four sums of the dot product; the pool a cache is given
       "backend/CpuKvOut.scala"           -> 1, // the first page not yet let go
       "backend/KvPages.scala"            -> 3, // each table's mappings and prepared extent, and each page's owner count
+      "cuda/Uploaded.scala"              -> 1, // what was uploaded last and where
       "cuda/CudaBackend.scala"           -> 1, // the pool a cache is given
-      "cuda/CudaRotation.scala"          -> 1, // positions uploaded last
       "cuda/CacheStorage.scala"          -> 1, // whose rows the block for gathered rows holds a copy of
       "cuda/DenseDevice.scala"            -> 1, // current staging-slot occupant
       "backend/HeapMemory.scala"         -> 2, // headroom for one search and the last collection across placement and serving
       "cuda/DenseTarget.scala"            -> 1, // loaded target the backend must close
-      "cuda/DeviceRows.scala"            -> 1, // descriptor uploaded for the previous group of decode rows
-      "cuda/CudaKvPages.scala"           -> 1, // page ownership snapshot last uploaded to the device
       "cuda/Attention.scala"             -> 1, // the plans the calibration measured
       "cuda/Foresight.scala"             -> 11, // the launches walked and those before; the pass before; what stands as foreseen and its graph; the walk; two counts; a program's length, upload count and use of physical page addresses
       "cuda/DecodedWeights.scala"        -> 5, // what is reserved and wanted; the memory and whether it was asked for; where the next weight is written

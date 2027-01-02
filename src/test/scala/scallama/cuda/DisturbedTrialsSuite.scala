@@ -36,6 +36,31 @@ class DisturbedTrialsSuite extends CardSuite:
         assert(!readings.hasNext)
   }
 
+  test("float16 and bfloat16 rows whose trial was refused count as not timed until one succeeds") {
+    import scallama.backend.TrialConditions
+    import scallama.cuda.CudaBackend.DevWeight
+    import scallama.gguf.GgmlType
+    assume(scallama.Fixtures.hasCuda, "needs CUDA")
+    scala.util.Using.resource(CudaBackend()) { gpu =>
+      import gpu.setup.driver
+      val kernels = gpu.setup.products.kernels
+      val trials  = Trials(driver, kernels, None)
+      val cols    = 64
+      for (tpe, what) <- Seq(GgmlType.F16 -> "tiles", GgmlType.BF16 -> "rows") do
+        val rows   = RowProducts(driver, kernels, None, None, throttled = false)
+        val weight = Seq(DevWeight(DevPtr(4096), tpe, 32, cols))
+        def calibrate(launch: => Unit) =
+          if what == "tiles" then rows.calibrateHalf(weight, None, trials)((_, _, _, _, _) => launch)
+          else rows.calibrateFloatRows(weight, None, trials)((_, _, _, _, _) => launch)
+        assert(rows.ready(tpe, cols))
+        calibrate(throw TrialConditions.Disturbed("clock"))
+        assert(!rows.ready(tpe, cols) && !rows.complete, tpe)
+        if what == "rows" then
+          calibrate(())
+          assert(rows.ready(tpe, cols) && rows.complete, tpe)
+    }
+  }
+
   test("the driver can report a clock and a process count on a card that exposes them") {
     assume(scallama.Fixtures.hasCuda, "needs CUDA")
     scala.util.Using.resource(Driver()) { driver =>

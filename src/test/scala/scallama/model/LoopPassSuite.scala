@@ -84,6 +84,19 @@ class LoopPassSuite extends munit.FunSuite:
     }
   }
 
+  test("a correction that is not stored in FP32 is refused by its name") {
+    Using.resource(GgufFile.open(Inkling2Fixtures.tiny)) { file =>
+      val values  = Dequant.all(file.tensor(Bias))
+      val tensors = LoopPassSuite.tensors(file).map(t => if t.name == Bias then MadeUpGguf.half(Bias, t.dims, values) else t)
+      MadeUpGguf.withFile(LoopPassSuite.settings(file), tensors) { copy =>
+        Using.resource(CpuBackend()) { cpu =>
+          val error = intercept[IllegalArgumentException](Transformer(cpu, copy, maxBatch = 8))
+          assert(error.getMessage.contains(Bias), error.getMessage)
+        }
+      }
+    }
+  }
+
   test("a checked pass on the processor restores the convolution state at each saved prefix") {
     Using.resources(GgufFile.open(Inkling2Fixtures.tiny), CheckingCpu()) { (file, cpu) =>
       val model  = Transformer(cpu, file, maxBatch = 16)

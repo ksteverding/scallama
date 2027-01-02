@@ -28,7 +28,7 @@ private[scallama] sealed abstract class ParkedRows[M <: Transformer & Singleton]
     * every position of the page.
     */
   def out(session: model.Session, page: Int, to: via.Page): Unit =
-    require(parks(session) && page >= 0 && (page + 1) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions that parks")
+    require(parks(session) && page >= 0 && (page + 1L) * BlockSize <= session.position, s"page $page of a sequence of ${session.position} positions that parks")
     via.out(cache(session), page, to)
 
   protected def reserve(session: model.Session, rows: Int): Boolean =

@@ -219,7 +219,7 @@ final class VisionTransformer[B <: Backend](
     def mergePatches(columns: Int, lines: Int, merge: Int, joined: Buf): Unit =
       val n = Math.multiplyExact(columns, lines)
       check(n)
-      val group = merge * merge
+      val group = Sizes.elements(merge, merge)
       val states = new Array[Float](Sizes.elements(n, width))
       backend.read(x, 0, states)
       val rows = n / group

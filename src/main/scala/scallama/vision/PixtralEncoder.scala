@@ -63,10 +63,10 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     backend.readArray(from, 0, count)
 
   private def run(image: PreparedImage, observe: Option[(String, Array[Float]) => Unit]): Array[Float] =
-    val cells = image.columns * image.rows
+    val cells = Sizes.elements(image.columns, image.rows)
     require(cells <= model.maxTokens, s"image of $cells cells exceeds the limit of ${model.maxTokens}")
     require(image.tokens == cells + image.rows - 1, "Pixtral needs one break between rows of the image")
-    val n       = cells * group
+    val n       = Sizes.elements(cells, group)
     val columns = image.columns * merge
     val span    = Span(0, n, 0, causal = false)
     // One span needs no index table. Its table argument can borrow the idle input buffer.
@@ -134,7 +134,7 @@ final class PixtralEncoder(val model: PixtralVision, val backend: Backend) exten
     * The patches in each row of squares can change order independently of the other rows.
     */
   private def unfold(columns: Int, rows: Int): Unit =
-    val stride = columns * group * width
+    val stride = Sizes.elements(columns, group, width)
     val states = read(x, rows * stride)
     val strip  = new Array[Float](stride)
     loop(rows) { row =>

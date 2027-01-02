@@ -44,6 +44,12 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
   private val missing = scala.collection.mutable.Set.empty[(GgmlType, Int)]
   def complete: Boolean = missing.isEmpty
   def ready(tpe: GgmlType, cols: Int): Boolean = !missing(tpe -> cols)
+  /** Keeps what a trial of such weights found. Without a result they count as not timed, and nothing
+    * that is measured beside them takes their default for a measured choice.
+    */
+  private def tried[A](what: (GgmlType, Int), found: Option[A])(keep: A => Unit): Unit =
+    if found.isEmpty then missing += what else missing -= what
+    found.foreach(keep)
 
   // The number of input rows from which float16 weights of a width go to tiles, where measured.
   private val halfFrom = scala.collection.mutable.HashMap.empty[Int, Int]
@@ -213,9 +219,7 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
           made
         }
         if ready(GgmlType.F16, cols) then
-          saved.orElse(measure) match
-            case Some(from) => halfFrom(cols) = from
-            case None       => missing += GgmlType.F16 -> cols
+          tried(GgmlType.F16 -> cols, saved.orElse(measure))(halfFrom(cols) = _)
 
   /** Finds the number of input rows from which float16 and bfloat16 weights of a width go
     * to their multi-row kernels instead of `floatMatmul`. Those kernels read each weight
@@ -227,15 +231,12 @@ private final class RowProducts(driver: Driver, kernels: Kernels, fixed: Option[
   ): Unit =
     def measureFormat(same: Seq[DevWeight], cols: Int, what: String, dest: scala.collection.mutable.HashMap[Int, Int]): Unit =
       val saved = remembered.flatMap(_(what)).flatMap(_.toIntOption)
-      saved.orElse(Trials.accepted(what) {
+      val found = saved.orElse(Trials.accepted(what) {
         val made = floatThreshold(same, trials)(multiply)
         remembered.foreach(_(what) = made.toString)
         made
-      }) match
-        case Some(from) =>
-          dest(cols) = from
-          missing -= same.head.tpe -> cols
-        case None => missing += same.head.tpe -> cols
+      })
+      tried(same.head.tpe -> cols, found)(dest(cols) = _)
     if (!throttled || adaptive.isDefined) && fixed.isEmpty && tilesFrom.isEmpty then
       if halfRows.isEmpty && kernels.halfRows.nonEmpty then
         for (cols, same) <- weights.filter(_.tpe == GgmlType.F16).groupBy(_.cols) do

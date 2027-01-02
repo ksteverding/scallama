@@ -21,7 +21,7 @@ private[model] final class DFlashConvolution[B <: Backend & Singleton](val backe
   loop(blocks)(i => backend.copy(current, 0, shifted, i * blockSize * dim, dim))
 
   private def checkRows(rows: Int): Unit =
-    require(rows > 0 && rows <= blocks * blockSize && rows % blockSize == 0,
+    require(rows > 0 && rows <= blocks.toLong * blockSize && rows % blockSize == 0,
       s"DFlash2 convolution needs whole blocks of $blockSize rows, at most $blocks blocks, got $rows rows")
 
   /** Convolves the normalized input and keeps the coefficients for `finish`. */

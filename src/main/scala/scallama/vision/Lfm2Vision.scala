@@ -118,8 +118,8 @@ object Lfm2Vision:
 final class Lfm2VisionEncoder(val model: Lfm2Vision, val backend: Backend) extends ImageEncoder:
   import model.{dim, file, merge, patch, width}
 
-  private val group    = merge * merge
-  private val maxCells = model.maxTokens * group
+  private val group    = Sizes.elements(merge, merge)
+  private val maxCells = Sizes.elements(model.maxTokens, group)
   private val vit      = VisionTransformer[backend.type](backend, file, width, model.heads, model.layers, model.normEps, maxCells)
   private val postNorm = vit.Norm("v.post_ln")
   private val (first, second) = (vit.linear("mm.1"), vit.linear("mm.2"))

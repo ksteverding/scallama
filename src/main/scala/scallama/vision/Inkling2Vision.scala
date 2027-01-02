@@ -66,7 +66,7 @@ object Inkling2Vision:
 final class Inkling2VisionEncoder(val model: Inkling2Vision, val backend: Backend) extends ImageEncoder:
   import model.{dim, file, headDim, heads, layers, merge, normEps, patch, width}
 
-  private val group   = merge * merge // patches per input row of the language model
+  private val group   = Sizes.elements(merge, merge) // patches per input row of the language model
   private val maxRows = model.maxTokens
   /** The number of patch states for so many input rows, plus the row that stands for the picture. */
   private def states(rows: Int): Int = Math.multiplyExact(rows, group) + 1
@@ -77,13 +77,13 @@ final class Inkling2VisionEncoder(val model: Inkling2Vision, val backend: Backen
   // Two matrix products turn the states of four patches into the language model's width, without biases.
   private val Seq(joining, leaving) = Seq("mm.1", "mm.2").map(name => vit.tensor(s"$name.weight"))
   private val middle                = joining.rows
-  require(joining.cols == group * width && leaving.cols == middle && leaving.rows == dim,
+  require(joining.cols == group.toLong * width && leaving.cols == middle && leaving.rows == dim,
     s"the projector turns ${joining.cols} values into $middle and ${leaving.cols} into ${leaving.rows}, where the encoder gives ${group * width} and the language model takes $dim")
   private val (first, second) = (vit.product("mm.1"), vit.product("mm.2"))
 
   private val positions = Dequant.all(vit.tensor("v.position_embd.weight"))
   private val tableSide = Math.round(Math.sqrt(positions.length.toDouble / width)).toInt
-  require(tableSide * tableSide * width == positions.length, s"v.position_embd.weight has ${positions.length / width} positions, which are no square")
+  require(tableSide.toLong * tableSide * width == positions.length, s"v.position_embd.weight has ${positions.length / width} positions, which are no square")
   private val whole = Dequant.all(vit.tensor("v.class_embd")).lazyZip(Dequant.all(vit.tensor("v.class_position_embd.weight"))).map(_ + _)
 
   // Neighbouring components rotate together. The first half of the pairs are rotated by the column

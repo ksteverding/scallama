@@ -2,6 +2,7 @@ package scallama
 
 import scallama.audio.AudioInput
 import Fixtures.ok
+import scallama.model.BigHeaders
 import scallama.server.OpenAiServer
 import scallama.tokenizer.{Media, Message, Role}
 import scallama.video.{Ffmpeg, VideoPiece, Video}
@@ -309,18 +310,11 @@ class VideoSuite extends CardSuite:
     }
   }
 
-  /** The inputs of a model that is here, with its encoder file. */
-  private def inputs(model: String): Option[(ImageInput, Option[AudioInput])] =
-    scallama.model.ModelStore.projector(model).map(scallama.gguf.GgufFile.open).flatMap { file =>
-      ImageInput.open(file, 1024, 4096, 8).map(_ -> AudioInput.open(file))
-    }
-
   test("delayed video audio is heard with the later frames") {
     assume(Ffmpeg.available, "needs ffmpeg and ffprobe with the fd protocol")
     val model = "lfm3-omni:2b"
-    val encoders = inputs(model).flatMap((eyes, ears) => ears.map(eyes -> _))
-    assume(encoders.isDefined, s"needs the $model projector")
-    val (eyes, ears) = encoders.get
+    val (eyes, heard) = BigHeaders.inputs(model)
+    val ears          = heard.get
     val video = made(
       ".mkv",
       "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=12:d=4",
@@ -340,8 +334,8 @@ class VideoSuite extends CardSuite:
 
   test("a video is laid out as pairs of frames with their times, and its sound between them") {
     val model = "lfm3-omni:2b"
-    assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
-    val (eyes, ears) = inputs(model).get
+    assume(Ffmpeg.available, "needs ffmpeg")
+    val (eyes, ears) = BigHeaders.inputs(model)
     val video        = withSpeech(sound => clip("blue", 11, Some(sound)))
     val shown        = Video.read(video, eyes, ears, 4096).ok
     // Twenty-two frames in eleven pairs: a time, a picture and the sound up to the next pair.
@@ -375,8 +369,8 @@ class VideoSuite extends CardSuite:
 
   test("frames one by one are as many per second as there is room for") {
     val model = "gemma4:e2b"
-    assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
-    val (eyes, _) = inputs(model).get
+    assume(Ffmpeg.available, "needs ffmpeg")
+    val (eyes, _) = BigHeaders.inputs(model)
     val video     = clip("red", 6)
     def frames(room: Int) = Video.read(video, eyes, None, room).ok.collect { case VideoPiece.Picture(image) => image }
     def words(room: Int)  = Video.read(video, eyes, None, room).ok.collect { case VideoPiece.Words(text) => text }
@@ -475,9 +469,7 @@ class VideoSuite extends CardSuite:
   test("video part planning refuses a soundtrack over the request sample budget") {
     assume(Ffmpeg.available, "needs ffmpeg and ffprobe with the fd protocol")
     val model = "lfm3-omni:2b"
-    val encoders = inputs(model)
-    assume(encoders.exists(_._2.nonEmpty), s"needs the $model projector")
-    val (eyes, ears) = encoders.get
+    val (eyes, ears) = BigHeaders.inputs(model)
     val video = made(
       ".mkv",
       "-f", "lavfi", "-i", "color=c=blue:s=128x128:r=2:d=192",
@@ -494,9 +486,9 @@ class VideoSuite extends CardSuite:
   }
 
   test("a long video is cut into parts that fit, and a part is shown with the times of the whole") {
-    val model = "lfm3-vl:2b"
-    assume(Ffmpeg.available && inputs(model).isDefined, s"needs ffmpeg and $model")
-    val (eyes, ears) = inputs(model).get
+    val model = "lfm3-omni:2b"
+    assume(Ffmpeg.available, "needs ffmpeg")
+    val (eyes, ears) = BigHeaders.inputs(model)
     val video = colours(8, "red", "green", "blue")
     // With room for all of it there is one part; with less, parts of the same length that cover it.
     assertEquals(Video.parts(video, eyes, ears, 100000).ok, Seq(scallama.tokenizer.Segment(0.0, 24.0)))

@@ -12,6 +12,15 @@ private object TypedSamples:
   def checked(rows: Int, width: Int): Array[Float] = new Array[Float](scallama.Sizes.elements(rows, width))
   def constant: Array[Float] = new Array[Float](2 * 16)
 
+  final class Patches(side: Int, most: Int, heads: Int, width: Int, rows: Int):
+    private val patch = side * side * 3
+    private val cells = scallama.Sizes.elements(side, side)
+    val all           = new Array[Float](scallama.Sizes.elements(most, patch)) // NamedSize
+    val right         = new Array[Float](scallama.Sizes.elements(most, cells))
+    require(heads * width == rows, "heads") // CheckedProduct
+    require(rows > 0 && heads * width <= rows, "heads") // CheckedProduct
+    require(heads.toLong * width == rows, "heads")
+
   def widened(rows: Int, width: Int): Long = (rows * width).toLong // LateWidening
   def wide(rows: Int, width: Int): Long = rows.toLong * width
 

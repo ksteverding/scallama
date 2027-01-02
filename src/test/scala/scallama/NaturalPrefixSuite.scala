@@ -2,7 +2,8 @@ package scallama
 
 import scallama.Fixtures.ok
 import scallama.cuda.CudaBackend
-import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, Transformer}
+import scallama.backend.CpuBackend
+import scallama.model.{DenseRequest, DeviceNeeds, Input, ModelConfig, SlidingWindowFixture, Transformer}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
 import java.util.concurrent.{CompletableFuture, LinkedBlockingQueue}
@@ -23,6 +24,23 @@ class NaturalPrefixSuite extends CardSuite:
 
   test("one fast slot replays a short sibling from its original shape when a seed is supplied") {
     check(stable = false, common = 23, kept = 0, seed = Some(2321L))
+  }
+
+  // The rule is the scheduler's, so that the processor can show it with a made-up model.
+  for (seed, kept) <- Seq(None -> 23, Some(2321L) -> 0) do test(s"a short sibling goes on behind what the slot holds of it unless it has a seed (seed = $seed)") {
+    SlidingWindowFixture.modelFile(7, everywhere = true, assistant = true) { file =>
+      val model     = Transformer(CpuBackend(), file, maxBatch = 32)
+      val tokenizer = Tokenizer.fromGguf(file)
+      val prefix    = SlidingWindowFixture.tokens(23, 3)
+      val metrics   = Metrics()
+      val inbox     = new LinkedBlockingQueue[Command]
+      val jobs = Seq(1, 2).map(last => Job(CompletionRequest(Prompt.Raw("fixture"), SamplingParams.Greedy.copy(seed = seed), 2, pastEnd = true),
+        Encoded(Input.tokens(prefix :+ last :+ 3), Nil), _ => (), metrics, tokenizer))
+      jobs.last.result.whenComplete((_, _) => inbox.put(Command.Shutdown)): Unit
+      jobs.foreach(job => inbox.add(Command.Generate(job)))
+      Scheduler(model, None, None, None, None, EngineOptions(contextSize = 64, parallel = 1), false, metrics, Set.empty, inbox).run()
+      assertEquals(jobs.map(_.result.join().ok.cachedTokens), Seq(0, kept))
+    }
   }
 
   test("one fast slot reads only what is new where a prompt goes on from all the slot holds") {

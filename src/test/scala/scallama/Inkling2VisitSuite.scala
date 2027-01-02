@@ -1,6 +1,6 @@
 package scallama
 
-import scallama.model.inkling2.{Inkling2Visit, SlotState}
+import scallama.model.inkling2.{Inkling2Layer, Inkling2Visit, SlotState}
 
 /** What one visit of one inkling2 layer computes against the reference dumps: layers 0, 1
   * and 2 of the tiny file, each visited over the whole batch of a prompt, land on what
@@ -36,3 +36,18 @@ class Inkling2VisitSuite extends munit.FunSuite:
         Inkling2Fixtures.assertClose(s"$p l_out-2", two.cur,
           Inkling2Fixtures.split(Inkling2Fixtures.tensor(p, "l_out-2"), c.nEmbd), 1e-4)
       }
+
+  test("a full first layer applies the input norm of each projection to its raw input"):
+    Inkling2Fixtures.withTiny { (c, w) =>
+      val full      = (0 until c.nLayer).find(!c.isSwa(_)).getOrElse(fail("the tiny file has no full layer"))
+      val first     = w.layers(full).copy(attnResQuery = None)
+      val positions = Inkling2Fixtures.prompt("p1").indices.toVector
+      val inp       = Inkling2Fixtures.embeddings(c, w, "p1")
+      def out(layer: Inkling2Layer) =
+        Inkling2Visit.visit(c, w.copy(layers = w.layers.updated(full, layer)), full, full, inp, Vector.empty, positions, SlotState.empty(c), None).cur.flatten.toSeq
+      def tilted(norm: Option[Array[Float]]) = norm.map(_.zipWithIndex.map((x, i) => if i % 2 == 0 then 2 * x else x))
+      val usual = out(first)
+      for (name, changed) <- Seq("query" -> first.copy(attnQInpNorm = tilted(first.attnQInpNorm)), "key" -> first.copy(attnKInpNorm = tilted(first.attnKInpNorm)),
+          "value" -> first.copy(attnVInpNorm = tilted(first.attnVInpNorm))) do
+        assertNotEquals(out(changed), usual, s"the norm of the $name does nothing")
+    }
