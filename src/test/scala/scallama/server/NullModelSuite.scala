@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 
 class NullModelSuite extends munit.FunSuite:
   private val parser = RequestParser("decoder", false, false, false, checkModel = true)
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
   private def messages = ujson.Obj("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> "hi")))
 
   private def check(body: ujson.Obj)(read: Array[Byte] => Either[HttpError, Parsed]): Unit =

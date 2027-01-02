@@ -35,5 +35,12 @@ class CutAnswerSuite extends munit.FunSuite:
       s"The conversation can go no further, after 30000 positions: this answer was cut, and no further message can be taken until /clear begins a new conversation. ${cutoff.capitalize}",
     )
 
+  test("an answer has no limit unless one is given, and what ended it is said behind it"):
+    assertEquals(Main.answerLimit(Args.parse(Nil)), Int.MaxValue)
+    assertEquals(Main.answerLimit(Args.parse(List("--max-tokens", "7"))), 7)
+    val full = CompletionResult("", FinishReason.Context, 1000, 0, 24, 1, 1)
+    assertEquals(Messages.ended(full, Int.MaxValue, 1024, 2048), Messages.cut(FinishReason.Context, Int.MaxValue, 1024, 1024, 2048).toSeq)
+    assertEquals(Messages.ended(full.copy(finish = FinishReason.Stop), 7, 1024, 2048), Nil)
+
   test("both cuts are `length` to an HTTP client"):
     assertEquals(FinishReason.values.toSeq.map(_.tag), Seq("stop", "length", "length"))

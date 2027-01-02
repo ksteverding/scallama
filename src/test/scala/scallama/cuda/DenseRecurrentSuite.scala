@@ -90,6 +90,7 @@ class DenseRecurrentSuite extends munit.FunSuite:
       val kv = DeviceNeeds(file, None, c, batch, c.trainedContext, _ * 4L)
       val plain = DenseRequest(file, c, batch, 64, 4)
       val shared = plain.copy(draft = Some(file), predictionMode = DenseRequest.Prediction.Draft)
+      assertEquals(shared.attentionRows(2), 8)
       val row = 4L * c.vocabSize
       assertEquals(DenseBudget.fixedHeap(shared, None) - DenseBudget.fixedHeap(plain, None),
         row * shared.slots * (shared.verificationLimit + 1))

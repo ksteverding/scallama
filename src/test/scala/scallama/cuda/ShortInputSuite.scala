@@ -4,7 +4,7 @@ import java.lang.foreign.{Arena, ValueLayout}
 import java.nio.{ByteBuffer, ByteOrder}
 import scala.concurrent.duration.Duration
 import scala.util.Using
-import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf}
+import scallama.{CardSuite, ExpertFixture, Fixtures, MadeUpGguf, SoftCard}
 import scallama.backend.{Activation, Backend, CpuBackend, StablePass}
 import scallama.gguf.{GgmlType, GgufFile, TensorInfo}
 import scallama.model.{Architecture, DenseRequest, ExpertShape, ModelConfig, SlidingWindowFixture}
@@ -249,6 +249,16 @@ class ShortInputSuite extends CardSuite:
       assert(kernels.wideInputs && kernels.wideExperts && kernels.extendedWide && kernels.added.isEmpty)
       assertEquals(kernels.integer.filter(_._2.experts.isDefined).keySet, Set(GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q8_0))
       for tpe <- Seq(GgmlType.Q5_K, GgmlType.Q8_0) do assertEquals(gpu.setup.products.rowsThrough(tpe), 96)
+    }
+  }
+
+  // On a card without tensor cores the two formats have no wide tiles, and the rows have to do it: float16 moved Qwen4 past its bound there.
+  test("small batches of Qwen4 stay on 16-bit integers on every kind of card") {
+    assume(Fixtures.hasCuda, "requires CUDA")
+    for kind <- SoftCard.kinds do SoftCard.as(kind) {
+      WideRows.withDevice(Architecture.Qwen4) { gpu =>
+        for tpe <- Seq(GgmlType.Q4_K, GgmlType.Q6_K) do assertEquals(gpu.setup.products.rowsThrough(tpe), 96, clues(kind, tpe))
+      }
     }
   }
 

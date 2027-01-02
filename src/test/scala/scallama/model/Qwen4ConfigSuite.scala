@@ -20,6 +20,9 @@ class Qwen4ConfigSuite extends munit.FunSuite:
   test("an index budget covering every possible context cannot request an index"):
     assertEquals(IndexerShape(1, 64, Int.MaxValue - 1, 3).exactUntil, Int.MaxValue)
 
+  test("an indexer's plane size cannot wrap for a large layer count"):
+    intercept[ArithmeticException](IndexerShape(1, 1, 1, 1).planes(Int.MaxValue, Int.MaxValue, raw = false))
+
   test("dilated convolution history cannot wrap"):
     intercept[ArithmeticException](published.copy(kernel = 1431655767).history)
 

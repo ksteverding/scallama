@@ -463,6 +463,16 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
     assert(error.getMessage.toLowerCase.contains("worker"), error.getMessage)
   }
 
+  test("a wait that ran out looks at the deadline again, which progress may have moved") {
+    // By this clock no time passes, as if each look found progress just made.
+    val scope = WorkScope(TimeUnit.MILLISECONDS.toNanos(20), () => 0L)
+    val reply = new CompletableFuture[String]()
+    reply.completeOnTimeout("late", 200, TimeUnit.MILLISECONDS): Unit
+    val answer = AtomicReference("")
+    scope.run(answer.set(Futures.await(reply)))
+    assertEquals(answer.get, "late")
+  }
+
   test("a stopped encoder makes the listener unavailable too") {
     fixture() { encoderPath =>
       SlidingWindowFixture.modelFile(54, everywhere = true, assistant = true, constantOutput = true) { file =>
@@ -591,6 +601,13 @@ class EngineFailureSuite extends munit.FunSuite with TinyEncoderFixture:
         finally resume.countDown()
       }
     }
+  }
+
+  test("a worker that dies without an answer fails the start with what ended it") {
+    val lifecycle = EngineLifecycle(new java.util.concurrent.LinkedBlockingQueue[Command](), () => throw OutOfMemoryError("no heap left"))
+    val (_, started) = fork(lifecycle.start(CompletableFuture[Unit]())(identity))
+    val ended = intercept[java.util.concurrent.ExecutionException](started.get(20, TimeUnit.SECONDS))
+    assertEquals(ended.getCause.getMessage, "no heap left")
   }
 
   test("an interrupted load still counts as a wait while the new worker shuts down") {

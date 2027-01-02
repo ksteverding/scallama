@@ -1,6 +1,6 @@
 package scallama.cuda
 
-import scallama.backend.HeapMemory
+import scallama.backend.{CpuAttention, HeapMemory}
 import scallama.backend.TrialConditions.Result
 import scallama.cpu.{DenseLayout, DenseTimes, DenseTrial, ExpertTrial}
 import scallama.cpu.DenseLayout.{Prepared, Q8}
@@ -57,6 +57,16 @@ class DenseBudgetSuite extends munit.FunSuite:
           val resident = (sizes.toVector :+ verifiedStates).map(b => Math.ceilDiv(b, unit) * unit).sum
           assertEquals(DenseBudget.activations(file, model.config, n, unit), resident)
         cpu.close()
+    }
+  }
+
+  test("the heap of a split holds what the processor's layers hand on and what its attention works in, both at once") {
+    SlidingWindowFixture.modelFile(31, independent = true) { file =>
+      val config = ModelConfig.fromGguf(file)
+      for batch <- Seq(4, 32) do
+        val handed = DenseBudget.activations(file, config, batch, 1)
+        val worked = CpuAttention.scratchBytes(config.attention.map(_.headDim).max, config.heads, batch)
+        assert(DenseBudget.fixedHeap(DenseRequest(file, config, batch, 64, 1), None) >= handed + worked, clues(batch, handed, worked))
     }
   }
 

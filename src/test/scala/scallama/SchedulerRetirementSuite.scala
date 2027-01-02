@@ -1,7 +1,7 @@
 package scallama
 
 import scallama.Fixtures.ok
-import scallama.backend.{Backend, CheckingCpu, CpuBackend, KvLayout, KvOut, Span}
+import scallama.backend.{Backend, CheckingCpu, CpuBackend, KvLayout, KvOut, Span, StablePass}
 import scallama.cuda.CudaError
 import scallama.gguf.GgufFile
 import scallama.model.{DensePlacement, Input, Reading, RecurrentFixture, SlidingWindowFixture, SourceId, Transformer}
@@ -11,6 +11,7 @@ import scallama.vision.{Gemma3Vision, Image, ImageEncoder, PreparedImage}
 import java.lang.reflect.{InvocationTargetException, Proxy}
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
 import java.util.concurrent.{CompletableFuture, CountDownLatch, LinkedBlockingQueue, TimeUnit}
+import scala.collection.mutable.ArrayBuffer
 import scala.concurrent.{Await, Future}
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.concurrent.duration.Duration
@@ -952,8 +953,9 @@ class SchedulerRetirementSuite extends munit.FunSuite:
             }
             jobs.foreach(j => inbox.put(Command.Generate(j)))
             CompletableFuture.allOf(jobs.map(_.result)*).orTimeout(45, TimeUnit.SECONDS).whenComplete((_, _) => inbox.put(Command.Shutdown))
+            // Nothing says what becomes of the oldest pages: by default they go out and can come back.
             val scheduler = Scheduler(model, None, None, None, None,
-              EngineOptions(device = Device.Cpu, contextSize = 320, parallel = 2, pastContext = true, pagesOut = Some(true)),
+              EngineOptions(device = Device.Cpu, contextSize = 320, parallel = 2, pastContext = true),
               false, metrics, Set.empty, inbox)
             scheduler.run()
             jobs.foreach { j =>
@@ -1082,6 +1084,21 @@ class SchedulerRetirementSuite extends munit.FunSuite:
         assertEquals(later.pending.length, 4)
         assertEquals(later.result.join(), Left(Rejection.Closed))
       }
+    }
+  }
+
+  test("a prompt's blocks are read in the prefill pass, whose kernels their rows need") {
+    SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      val seen = ArrayBuffer.empty[StablePass]
+      val backend = new CpuBackend():
+        override def stablePass[A](pass: StablePass)(run: => A): A =
+          seen += pass
+          run
+      Using.resource(backend) { backend =>
+        val model = Transformer(backend, file, maxBatch = 4)
+        Using.resource(model.newSession(64))(session => model.evalPromptBlock(Seq(session -> Input.tokens(Array(1))), 1, None, () => ()))
+      }
+      assert(seen.contains(StablePass.Prefill), seen)
     }
   }
 

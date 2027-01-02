@@ -8,8 +8,8 @@ import scallama.tokenizer.{ChatTemplate, ReasoningEffort, ResponseReader, Role, 
 import scallama.tokenizer.templates.Harmony
 
 class ResponsesRequestSuite extends munit.FunSuite:
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
-  private val gptCaps = AgentHistory.Capabilities(images = false, commentary = true)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
+  private val gptCaps = AgentHistory.Capabilities(images = false, template = Some(Harmony.fromTemplate(None)))
 
   private def parser(format: StrictToolFormat = StrictToolFormat.Unsupported, thinksUnasked: Boolean = false,
       images: Boolean = false): RequestParser =
@@ -282,7 +282,7 @@ class ResponsesRequestSuite extends munit.FunSuite:
     assertEquals(asChat(stringInput).messages.map(message => (message.role, message.content)), Seq((Role.User, "just text")))
 
     val image = ujson.Obj("type" -> "input_image", "image_url" -> "data:image/png;base64,aGk=")
-    val withImage = parse(ujson.Obj("input" -> ujson.Arr(ujson.Obj("type" -> "message", "role" -> "user", "content" -> ujson.Arr(image)))), parser(images = true), AgentHistory.Capabilities(images = true, commentary = false)).fold(error => fail(error.message), identity)
+    val withImage = parse(ujson.Obj("input" -> ujson.Arr(ujson.Obj("type" -> "message", "role" -> "user", "content" -> ujson.Arr(image)))), parser(images = true), AgentHistory.Capabilities(images = true, template = None)).fold(error => fail(error.message), identity)
     assertEquals(asChat(withImage).messages.head.media.size, 1)
     val noImage = parse(ujson.Obj("input" -> ujson.Arr(ujson.Obj("type" -> "message", "role" -> "user", "content" -> ujson.Arr(image))))).fold(error => fail(error.message), identity)
     assertEquals(asChat(noImage).messages.head.content, AgentHistory.ImagePlaceholder)

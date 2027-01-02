@@ -49,6 +49,9 @@ class MistralToolStreamSuite extends munit.FunSuite:
     next.get.state match
       case BadArgs(_, raw) => assert(raw.isEmpty)
       case other => fail(s"expected broken arguments, got $other")
+    val empty = new StringBuilder("lookup[ARGS]" + Opening)
+    val (_, pieces) = begin(streaming = false, BoundedJson.depth).read(empty, from => empty.indexOf(Opening, from))
+    assertEquals(pieces, Seq(ResponseEvent.CallStart("lookup"), ResponseEvent.CallEnd(false)))
 
   test("the tool syntax reads the payload after the opener and does not search thoughts for calls"):
     val syntax = ChatTemplate.NemoChonk().toolSyntax.get

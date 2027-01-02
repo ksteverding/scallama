@@ -384,17 +384,22 @@ class VideoSuite extends CardSuite:
     assert(few.length >= 6 && few.length < 24 && few.map(_.tokens + 8).sum <= room, (few.length, few.map(_.tokens)))
     assert(few.forall(p => p.tokens <= usual && p.tokens >= eyes.frameFloor - 12), (usual, few.map(_.tokens)))
     assertEquals(words(room).last, "[0m5.00s]")
+    // Where six frames fit at their usual 3,600 rows, all twenty-four do at a quarter of the size.
+    val smaller = Video.read(video, wide, None, 6 * (3600 + 8)).ok.collect { case VideoPiece.Picture(image) => image.tokens }
+    assert(smaller.length == 24 && smaller.forall(rows => rows > 600 && rows <= 900), smaller)
   }
+
+  /** Looks at every frame in 80 by 45 cells where there is room. */
+  private def wide: ImageInput = new ImageInput:
+    def cell: Int = 16
+    def targetSize(width: Int, height: Int): Size = Size(1280, 720)
+    def reading: scallama.model.Reading = scallama.model.Reading.InOrder
+    def encoder(backend: scallama.backend.Backend): scallama.vision.ImageEncoder = throw new UnsupportedOperationException("not encoded here")
 
   test("the stills path keeps no more than its byte budget of frames") {
     assume(Ffmpeg.available, "needs ffmpeg 6.0 or newer with the fd protocol")
-    val eyes = new ImageInput:
-      def cell: Int = 16
-      def targetSize(width: Int, height: Int): Size = Size(1280, 720)
-      def reading: scallama.model.Reading = scallama.model.Reading.InOrder
-      def encoder(backend: scallama.backend.Backend): scallama.vision.ImageEncoder = throw new UnsupportedOperationException("not encoded here")
     val video = made(".mp4", "-f", "lavfi", "-i", "color=c=red:s=1280x720:r=12:d=60", "-pix_fmt", "yuv420p")
-    val pictures = Video.read(video, eyes, None, 10_000_000).ok.collect { case VideoPiece.Picture(image) => image }
+    val pictures = Video.read(video, wide, None, 10_000_000).ok.collect { case VideoPiece.Picture(image) => image }
     val bytes    = pictures.map(image => image.image.width.toLong * image.image.height * 3).sum
     assert(bytes <= MediaLimits.VideoFrameBytes, s"${pictures.length} frames, $bytes bytes")
     assert(pictures.length < 60 * 4, pictures.length)

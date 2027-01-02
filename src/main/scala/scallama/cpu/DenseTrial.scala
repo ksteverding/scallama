@@ -50,7 +50,10 @@ private[scallama] object DenseTrial:
     */
   trait History:
     def read(eligible: Seq[DenseLayout], capacity: Int): Option[Seq[Result]]
-    def save(eligible: Seq[DenseLayout], results: Seq[Result], capacity: Int): Unit
+    protected def save(eligible: Seq[DenseLayout], results: Seq[Result], capacity: Int): Unit
+    /** Saves what was measured undisturbed. Only this can be called from outside. */
+    final def keep(eligible: Seq[DenseLayout], measured: TrialConditions.Result[Seq[Result]], capacity: Int): Unit =
+      if measured.keep then save(eligible, measured.value, capacity)
 
   final case class Loaded(measured: TrialConditions.Result[Result], products: DenseProducts, curves: Map[DenseLayout, DenseTimes], reason: String, prepareNs: Long, trialNs: Long, touchNs: Long):
     def result: Result = measured.value
@@ -142,7 +145,7 @@ private[scallama] object DenseTrial:
           val attempt = TrialConditions.assessed(() => TrialConditions.host) {
             measure(sample, choices, weights, repeatable, activation, proposerOnly)
           }(_ => false)
-          if attempt.keep then history.foreach(_.save(choices, attempt.value._1, capacity))
+          history.foreach(_.keep(choices, attempt.map(_(0)), capacity))
           attempt.map((results, why) => pick(results) -> (why + attempt.reason.fold("")(reason => s", unsaved because $reason")))
         }(picked => TrialConditions.Result(picked -> "saved whole-prefix timings"))
         val ((result, curves), outcome) = measurement.value

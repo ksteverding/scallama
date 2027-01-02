@@ -63,7 +63,7 @@ class MessagesRouteSuite extends munit.FunSuite:
       val parser = RequestParser(engine.modelName, engine.supportsTools, engine.supportsImages, engine.supportsAudio,
         toolFormat = engine.strictToolFormat, unknown = engine.unknownParts, noVideo = engine.noVideo,
         reasonsBeforeCall = engine.reasonsBeforeCall, thinksUnasked = engine.template.exists(_.thinksUnasked))
-      val caps = AgentHistory.Capabilities(engine.supportsImages, engine.config.architecture == scallama.model.Architecture.GptOss)
+      val caps = AgentHistory.Capabilities(engine.supportsImages, engine.template)
       val reading = MessagesRequest.parse(body.render().getBytes(UTF_8), parser, caps).fold(error => fail(error.message), identity)
       val expected = engine.promptLength(reading.parsed.request.prompt).fold(error => fail(error.message), identity)
       assertEquals(ujson.read(out.toByteArray)("input_tokens").num.toInt, expected)

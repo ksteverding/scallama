@@ -170,8 +170,8 @@ abstract class GoingOnTests(format: KvCacheType) extends CardSuite:
     * as long as what is held of it, its rings as large as a pass needs (`maxBatch` 4) or every
     * layer whole (`maxBatch` the context): the two are the same model.
     */
-  private def windowed(backend: Backend, maxBatch: Int, steps: Seq[Int]): (Seq[Array[Float]], Int) =
-    modelFile(36) { file =>
+  private def windowed(backend: Backend, maxBatch: Int, steps: Seq[Int], seen: Int = window): (Seq[Array[Float]], Int) =
+    modelFile(36, seen = seen) { file =>
       val model = Transformer(backend, file, maxBatch = maxBatch)
       val going = session(model, cuts = true)
       assert(going.slides)
@@ -192,6 +192,12 @@ abstract class GoingOnTests(format: KvCacheType) extends CardSuite:
     val (device, also) = Using.resource(CudaBackend(kvCacheType = format))(windowed(_, batch, steps))
     assertEquals(also, away)
     for (a, b) <- rings.zip(device) do assert(Fixtures.relativeError(b, a) < 2e-2, Fixtures.relativeError(b, a))
+  }
+
+  test("a window over nearly all that is held leaves few rows to take out, and the sequence still goes on") {
+    // Whole layers would lose more rows at a time, so their logits say nothing here.
+    val (_, away) = windowed(CpuBackend(kvCacheType = format), batch, Seq.fill(2 * room)(1), seen = room - batch - 1)
+    assert(away >= room, away)
   }
 
   test("a prompt longer than what is held, to a model with windows, is read at both ends as whole layers read it") {

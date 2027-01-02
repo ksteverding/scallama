@@ -311,6 +311,8 @@ class CudaPagedKvSuite extends CudaKvFixture:
           val prefill = starts.zipWithIndex.map((pos, i) => Span(1 + 3 * i, 3, pos))
           compare(prefill)
           compare(prefill.zipWithIndex.map((s, i) => Span(1 + i, 1, s.pos0 + s.n)))
+          // Rows that belong to no slot lie between those of two slots: one launch for all would store them.
+          compare(prefill.zipWithIndex.map((s, i) => Span(1 + 5 * i, 3, s.pos0 + s.n + 1)))
           (paged ++ reference ++ dense).foreach(b.releaseKv)
       }
     }

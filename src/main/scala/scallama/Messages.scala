@@ -282,6 +282,10 @@ object Messages:
       Some(s"The answer was cut because the context of $context positions is full: " + larger(context, trained).fold(
         "that is the most this model takes, so a longer answer needs a shorter prompt.")(more => s"start with a larger one for a longer answer (for example $more)."))
 
+  /** What is said behind a single answer: what cut it, and what of its text was left out. */
+  def ended(result: CompletionResult, maxTokens: Int, context: Int, trained: Int): Seq[String] =
+    cut(result.finish, maxTokens, result.promptTokens + result.completionTokens, context, trained).toSeq ++ leftOut(result.leftOut, 0, context, result.held)
+
   /** What a user is told when a conversation has filled the context, or the memory there is
     * for it, so that even an empty message no longer fits. It is said at once, not as a refusal
     * of the next message. The conversation stays open for `/clear`.

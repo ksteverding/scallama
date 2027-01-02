@@ -34,7 +34,7 @@ private[scallama] object SlidingWindowFixture:
       independent: Boolean = false, projection: Option[Int] = None, declareWidth: Boolean = true, vocabulary: Int = vocab,
       eos: Int = 0, pooling: Option[Int] = None, firstToken: String = "a", tokenizerVocabulary: Int = -1, bos: Option[Int] = None,
       attentionShape: Option[(Int, Int)] = None, noncausal: Boolean = false, declaredProjection: Option[Int] = None, turned: Option[String] = None,
-      fullLayers: Int = 5)(run: GgufFile => A): A =
+      fullLayers: Int = 5, seen: Int = window)(run: GgufFile => A): A =
     val words = if tokenizerVocabulary < 0 then vocabulary else tokenizerVocabulary
     val gemmaPattern = family == "gemma3" && !everywhere
     val layers = if everywhere then fullLayers else if gemmaPattern then 7 else 5
@@ -42,7 +42,7 @@ private[scallama] object SlidingWindowFixture:
     val queryWidth = queryHeads * keyWidth
     val settings = Seq("block_count" -> layers, "embedding_length" -> dim, "feed_forward_length" -> dim,
       "attention.head_count" -> queryHeads, "attention.head_count_kv" -> 1, "attention.shared_kv_layers" -> (if everywhere || independent then 0 else 2),
-      "attention.sliding_window" -> window, "context_length" -> trained) ++
+      "attention.sliding_window" -> seen, "context_length" -> trained) ++
       attentionShape.map(_ => "attention.key_length" -> keyWidth) ++
       pooling.map("pooling_type" -> _) ++ declaredProjection.orElse(projection.filter(_ => declareWidth)).map("embedding_length_out" -> _) ++ Option.when(routedFirst)(Seq("expert_count" -> 4, "expert_used_count" -> 2, "expert_feed_forward_length" -> dim)).toSeq.flatten
     val outputWidth = if family == "gemma-embedding2" then projection.getOrElse(dim) else vocabulary

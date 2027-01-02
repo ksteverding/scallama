@@ -1,6 +1,6 @@
 package scallama.server
 
-import scallama.tokenizer.HistoryJson
+import scallama.tokenizer.{ChatTemplate, HistoryJson}
 import scala.collection.mutable
 
 /** Conversation history shared by the agent protocols. It holds leading system messages,
@@ -11,8 +11,9 @@ private[server] object AgentHistory:
   extension (obj: ujson.Obj)
     private def get(name: String): Option[ujson.Value] = obj.value.get(name)
 
-  /** What the target model accepts, for placeholders and channels. */
-  final case class Capabilities(images: Boolean, commentary: Boolean)
+  /** What the target model accepts. Whether it has a channel for commentary its template says, and nobody else. */
+  final case class Capabilities(images: Boolean, template: Option[ChatTemplate]):
+    val commentary: Boolean = template.exists(_.hasCommentary)
 
   /** Fields that would change the answer and that neither agent protocol honours. The
     * protocols accept an empty `mcp_servers` list.

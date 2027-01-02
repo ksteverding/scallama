@@ -58,7 +58,7 @@ private final class Scheduler(
   // model's prediction layer or Inkling 2 Mini's DSpark draft, and any number of requests with
   // a Muse Glimmer DFlash2 draft.
   private val assistant = assisting.filter(_ => options.parallel == 1).map(alone => alone.bind(_))
-  protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, () => !inbox.isEmpty, passes.copies))
+  protected val predictions = predictor.map(Predicting(model, _, metrics, closing, options, passes.copies, () => !inbox.isEmpty))
   /** The prediction layer reads the rows of a pass as those of one sequence, so it rests while requests run together. */
   protected def predicting: Option[Predicting] = predictions.filter(_ => active.length == 1)
   protected val drafting  = ahead.orElse(assisting.filter(_ => options.parallel > 1)).map { proposer =>

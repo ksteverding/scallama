@@ -285,6 +285,20 @@ class PredictionServingSuite extends CardSuite:
     }
   }
 
+  test("a request alone is drafted for with a seed too, where the arithmetic follows the width of a pass") {
+    PredictionFixture.file(4) { file =>
+      def open() = new CheckingCpu():
+        override def deviceMemory = Some(MemoryUse(1L << 30, 1L << 30))
+        override private[scallama] def widthIndependent: Boolean = false
+      Using.resource(Engine("letters", GgufFile.open(file.path), _ => None, None, options.copy(contextSize = 1024), Some(() => open()))) { engine =>
+        assertEquals(engine.assistantMode, "qwen35-nextn")
+        val request = ask("pear", 200)
+        val seeded = engine.complete(request.copy(sampling = request.sampling.copy(seed = Some(1L))))().ok
+        assert(seeded.draftedTokens > 0)
+      }
+    }
+  }
+
   test("an answer goes on without the layer where that finds no memory while it computes") {
     PredictionFixture.file(4) { file =>
       def answer(text: String, failing: Boolean) =

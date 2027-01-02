@@ -163,7 +163,7 @@ final case class CompletionRequest(
     * names must. Any other bare JSON starts at the first token, so its prompt does not open
     * a reasoning turn before it.
     */
-  private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean = false): CompletionRequest =
+  private[scallama] def nativeEnvelope(format: StrictToolFormat, reasons: Prompt.Chat => Boolean, reasonsBeforeJson: Boolean): CompletionRequest =
     (prompt, strictTool, grammar) match
       case (chat: Prompt.Chat, Some(name), Some(schema)) if chat.choice == ToolChoice.Function(name) &&
           !constrainedNativeTools && needsEnvelope(format, chat, reasons) =>

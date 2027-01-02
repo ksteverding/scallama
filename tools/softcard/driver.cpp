@@ -93,12 +93,18 @@ bool holds(uint64_t at, size_t bytes, const char* what) {
     else complain(0, "%s of %zu bytes at an address that is not allocated", what, bytes);
     return false;
 }
-// The bytes behind an allocation up to its last page: whoever changes them wrote past the end.
+// An allocation ends within a grain of a page that nobody may touch, so a read past its end fails too. What its pages
+// have besides it keeps its garbage: whoever changes that wrote past the end, or before the start.
+constexpr size_t Grain = 256; // what a card aligns an allocation to at least
+size_t aside(size_t bytes) { return paged(bytes) - ((bytes + Grain - 1) & ~(Grain - 1)); }
+struct Rest { char *front, *back; size_t before, after; };
+Rest rest(uint64_t base, const Block& b) { return {b.map + Page, (char*)base + b.bytes, aside(b.bytes), paged(b.bytes) - aside(b.bytes) - b.bytes}; }
 bool intact(uint64_t base, const Block& b) {
-    static const std::vector<unsigned char> unwritten(Page, Garbage);
-    if (!memcmp((char*)base + b.bytes, unwritten.data(), paged(b.bytes) - b.bytes)) return true;
-    for (const unsigned char *p = (unsigned char*)base + b.bytes, *end = (unsigned char*)base + paged(b.bytes); p < end; p++)
-        if (*p != Garbage) { complain(0, "a write %zu bytes past the end of an allocation of %zu bytes", (size_t)(p - (unsigned char*)base) - b.bytes, b.bytes); return false; }
+    static const std::vector<char> unwritten(Page, (char)Garbage);
+    const Rest r = rest(base, b);
+    if (!memcmp(r.back, unwritten.data(), r.after) && !memcmp(r.front, unwritten.data(), r.before)) return true;
+    for (size_t k = 0; k < r.after; k++) if (r.back[k] != (char)Garbage) { complain(0, "a write %zu bytes past the end of an allocation of %zu bytes", k, b.bytes); return false; }
+    for (size_t k = r.before; k-- > 0;) if (r.front[k] != (char)Garbage) { complain(0, "a write %zu bytes before the start of an allocation of %zu bytes", r.before - k, b.bytes); return false; }
     return true;
 }
 
@@ -327,7 +333,7 @@ int launch(const Launch& l, void** args) {
     running = nullptr; worker = 0;
     for (int i = 0; i < 3; i++) sigaction(signals[i], &before[i], nullptr);
     const double ran = clocked();
-    auto check = [&](uint64_t base, const Block& b) { if (!intact(base, b)) { complain(0, "found after %s", name); memset((char*)base + b.bytes, Garbage, paged(b.bytes) - b.bytes); failure = ILLEGAL_ADDRESS; } };
+    auto check = [&](uint64_t base, const Block& b) { if (!intact(base, b)) { complain(0, "found after %s", name); const Rest r = rest(base, b); memset(r.back, Garbage, r.after); memset(r.front, Garbage, r.before); failure = ILLEGAL_ADDRESS; } };
     if (!failure) { if (launches % 64) touched(l.function, args, check); else for (const auto& [base, b] : blocks) check(base, b); }
     auto& row = tally().rows[name]; row.launches++; row.blocks += grid; row.seconds += ran - began; row.checks += clocked() - ran;
     return failure;
@@ -420,8 +426,7 @@ API int cuMemAlloc_v2(uint64_t* out, size_t bytes) {
     mprotect(map, Page, PROT_NONE); mprotect(map + Page + inside, Page, PROT_NONE);
     const size_t most = 256u << 20; // a larger one is left as zeros behind its first part
     memset(map + Page, Garbage, inside < most ? inside : most);
-    memset(map + Page + bytes, Garbage, inside - bytes);
-    *out = (uint64_t)(map + Page); blocks[*out] = {bytes, map, inside + 2 * Page, ++ids}; used += inside;
+    *out = (uint64_t)(map + Page + aside(bytes)); memset((char*)*out + bytes, Garbage, inside - aside(bytes) - bytes); blocks[*out] = {bytes, map, inside + 2 * Page, ++ids}; used += inside;
     return OK;
 }
 API int cuMemFree_v2(uint64_t at) {

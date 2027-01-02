@@ -65,6 +65,9 @@ class GemmaToolGrammarSuite extends munit.FunSuite:
       val first = GemmaToolGrammar.start(tools, None, startThinking)
       for chunks <- cuts(thought + "answer <|tool_ca") do assert(feed(first, chunks).exists(s => !s.closed && s.canStop))
       for chunks <- cuts(thought + wire) do assert(feed(first, chunks).exists(_.closed))
+    // The prompt may have begun the thought: a marker in it is no call either.
+    val begun = GemmaToolGrammar.start(tools, None, thinking = true)
+    for chunks <- cuts(open + "not a function" + "<channel|>" + wire) do assert(feed(begun, chunks).exists(_.closed))
     assert(auto.step(bytes("雪").take(2)).exists(!_.canStop))
     assertEquals(auto.step(Array(0x80.toByte)), None)
     assertEquals(auto.step(bytes(wire + wire)), None)

@@ -7,7 +7,7 @@ import scallama.tokenizer.{ResponseEvent, Role}
 
 class ToolIntegerSuite extends munit.FunSuite:
   private val parser = RequestParser("test", true, false, false)
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
   private val id = "9007199254740993"
   private val nested = s"""{"id":$id,"items":[-9223372036854775809,"$id",1.25]}"""
 

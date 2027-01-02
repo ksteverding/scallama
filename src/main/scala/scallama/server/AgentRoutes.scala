@@ -8,10 +8,7 @@ import scallama.tokenizer.{ResponseReader, SampledText}
 private[server] final class AgentRoutes(engine: Engine, ingress: HttpIngress, parser: RequestParser):
   import ingress.{refuse, respond}
 
-  private val capabilities = AgentHistory.Capabilities(
-    images = engine.supportsImages,
-    commentary = engine.template.exists(_.hasCommentary),
-  )
+  private val capabilities = AgentHistory.Capabilities(engine.supportsImages, engine.template)
 
   def messages(ex: HttpExchange, body: Array[Byte]): Unit =
     MessagesRequest.parse(body, parser, capabilities) match

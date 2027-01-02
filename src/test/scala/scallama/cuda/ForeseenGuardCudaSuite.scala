@@ -42,6 +42,30 @@ class ForeseenGuardCudaSuite extends CardSuite:
     }
   }
 
+  test("where a pass that missed cannot take back what it saved, that error is thrown and the pass does not run again") {
+    assume(scallama.Fixtures.hasCuda, "requires CUDA")
+    DeviceBudget().withBackend { gpu =>
+      val (driver, arena, copy) = (gpu.setup.driver, gpu.arena, gpu.setup.kernels.copyFloats)
+      val n = 256
+      val Seq(from, other, to) = Seq.fill(3)(arena.alloc(n * 4L))
+      Seq(from, other).foreach(driver.upload(_, Array.fill(n)(7f), n))
+      val lost = IllegalStateException("what was saved is lost")
+      val runs = AtomicInteger()
+      /** A pass that copies `source` and then reads back what the rest of it depends on. */
+      def step(p: Int, source: DevPtr): Unit =
+        driver.withForesight("step", Seq(p), () => (), Seq.empty, () => (), () => throw lost) {
+          runs.incrementAndGet(): Unit
+          copy.launch(1, 1, 256)(source, to, n.toLong)
+          driver.decides()
+        }
+      (0 to 3).foreach(step(_, from))
+      assertEquals(runs.get, 4)
+      assert(intercept[IllegalStateException](step(4, other)) eq lost)
+      assertEquals(runs.get, 5)
+      Seq(from, other, to).foreach(arena.release)
+    }
+  }
+
   test("a direct step can use the room for the rollback copy on the card") {
     assume(scallama.Fixtures.hasCuda, "requires CUDA")
     ForeseenGuardProbe.tight()

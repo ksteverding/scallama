@@ -277,6 +277,8 @@ class ExpertTierSuite extends munit.FunSuite:
           Thread.sleep(1)
         assertEquals((published, reports.size, starts.size), (2, 1, 3))
         assert(starts(1) > set.downAt && starts(1) < set.sentBytes, clues(starts))
+        // The card had written the down matrix anew, so all of it is sent again, not only its last piece.
+        assert(starts(2) <= set.downAt, clues(starts))
         for e <- Seq(3, 2) do
           val expected = arena.allocate(set.slotBytes)
           set.copyTo(e, 0L, expected)

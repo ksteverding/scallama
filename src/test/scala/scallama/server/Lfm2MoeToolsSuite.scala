@@ -30,7 +30,7 @@ class Lfm2MoeToolsSuite extends munit.FunSuite:
     val format = StrictToolFormat.from(template)
     val constraints = RequestConstraints(encoder, Some(template), format, vocabulary)
     val chat = question.copy(tools = Seq(lookup), choice = ToolChoice.Never, thinking = true)
-    val request = CompletionRequest(chat, grammar = Some(JsonGrammar.anyObject)).nativeEnvelope(format, _.thinking)
+    val request = CompletionRequest(chat, grammar = Some(JsonGrammar.anyObject)).nativeEnvelope(format, _.thinking, reasonsBeforeJson = false)
     val sampler = encoder.afterReasoning(request, constraints.sampler(request).ok, vocabulary).get
     val invalid = tokenizer.encode("x").head
     val logits = Array.tabulate(tokenizer.vocabSize)(i => if i == invalid then 50f else -50f)

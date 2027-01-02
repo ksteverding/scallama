@@ -2,7 +2,7 @@ package scallama.cuda
 
 import scala.util.Using
 import scallama.{CardSuite, SoftCard}
-import scallama.backend.MemoryUse
+import scallama.backend.{HostMemory, MemoryUse}
 
 class SharedMemorySuite extends CardSuite:
   private val gb = 1L << 30
@@ -32,6 +32,12 @@ class SharedMemorySuite extends CardSuite:
     val runtime = Runtime.getRuntime
     assert(SharedMemory.kept(160 * gb) >= 10 * gb)
     assert(SharedMemory.kept(160 * gb) <= 10 * gb + runtime.maxMemory)
+  }
+
+  test("what the host keeps is a part of the host's memory, not of what the card calls its own") {
+    for total <- HostMemory.total do
+      val left = SharedMemory.free(MemoryUse(free = 0L, total = total / 2), available = Some(total / 4), heap = 0L).free
+      assertEquals(left, total / 4 - total / 16)
   }
 
   test("pinned and device requests keep the same host reserve and identify the failed call") {

@@ -317,7 +317,7 @@ object Main:
     val top = Option.unless(opts.text(CliOption.Top).contains("all"))(opts.int(CliOption.Top, TopTokens, least = 1))
     val params = sampling(opts) // sampling and the token limit are read before the model is loaded
     val most   = if opts.get(CliOption.Speak).isDefined then Math.min(opts.int(CliOption.MaxTokens, EngineLimits.MostSpeech, least = 1), EngineLimits.MostSpeech)
-                 else opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
+                 else answerLimit(opts)
     // Text for a person: not an image, a sound or a voice, which speculative decoding does not take.
     val plain = CommandLine.plainGeneration(opts)
     Using.resource(loadEngine(opts, speculating = plain, telling = !opts.flag(CliOption.Json))) { engine =>
@@ -362,16 +362,18 @@ object Main:
             saved(engine, said, opts.required(CliOption.Speak), most)
           }
         else
-          // No limit unless one is given, as in a conversation and over HTTP: the model's end or
-          // a full context ends it.
           Chat.complete(engine, CompletionRequest(prompt, params, most), opts.flag(CliOption.Think))(printPiece).map { result =>
             println()
             Console.err.println(figuresOf(engine, result) + (if assisted(engine, opts) then s" | ${Messages.assisted}" else ""))
-            Messages.cut(result.finish, most, result.promptTokens + result.completionTokens, engine.slotContext, engine.config.trainedContext).foreach(Console.err.println)
-            Messages.leftOut(result.leftOut, 0, engine.slotContext, result.held).foreach(Console.err.println)
+            Messages.ended(result, most, engine.slotContext, engine.config.trainedContext).foreach(Console.err.println)
           }
       outcome.left.foreach(rejection => throw UsageError(rejection.message))
     }
+
+  /** The most tokens of a written answer. There is no limit unless one is given, in a conversation
+    * as over HTTP: the model's end or a full context ends it.
+    */
+  private[scallama] def answerLimit(opts: Args): Int = opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
 
   /** A turn that runs out of memory leaves the conversation as it was. */
   private[scallama] def chatTurn(answer: => Either[Rejection, CompletionResult]): Either[Rejection, CompletionResult] =
@@ -380,7 +382,7 @@ object Main:
 
   private def chat(opts: Args): Unit =
     val params = sampling(opts)
-    val most   = opts.int(CliOption.MaxTokens, Int.MaxValue, least = 1)
+    val most   = answerLimit(opts)
     Using.resource(loadEngine(opts, speculating = true, telling = true)) { engine =>
       Console.err.println(Messages.banner(engine.modelName, engine.backendName, engine.slotContext, opts.flag(CliOption.Context), assisted(engine, opts)))
       val effort = opts.reasoningEffort.orElse(engine.template.flatMap(_.defaultEffort))

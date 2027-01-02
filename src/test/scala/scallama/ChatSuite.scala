@@ -92,7 +92,7 @@ class ChatSuite extends munit.FunSuite:
   private def typed(lines: String*): Typed = Typed(lines.map(_ -> false)*)
 
   /** Answers with the number of messages it was given; `context` positions, of which each message takes ten. */
-  private final class Echo(context: Int = 100, finish: FinishReason = FinishReason.Stop) extends Partner(context, 400, Int.MaxValue):
+  private class Echo(context: Int = 100, finish: FinishReason = FinishReason.Stop) extends Partner(context, 400, Int.MaxValue):
     val asked = Vector.newBuilder[Vector[Message]]
     def length(messages: Vector[Message]): Option[Int] = Some(messages.length * 10).filter(_ <= context)
     def answer(messages: Vector[Message])(onText: String => Unit): Either[Rejection, CompletionResult] =
@@ -161,6 +161,14 @@ class ChatSuite extends munit.FunSuite:
     val (out, notes) = held(three, typed("a", "b", "c"))
     assertEquals(three.asked.result().length, 3)
     assert(out.contains("answer 3") && notes.contains("[figures 10]"), out + notes)
+
+  test("a turn of the conversation is what the partner says of an answer, not its text with the reasoning"):
+    val partner = new Echo:
+      override def said(messages: Vector[Message], result: CompletionResult): Message =
+        Message(Role.Assistant, "", reasoning = Some(result.text))
+    held(partner, typed("a", "b"))
+    val answer = partner.asked.result().last(1)
+    assertEquals((answer.content, answer.reasoning), ("", Some("answer 1")))
 
   test("/help lists the commands and an unknown one names /help; neither reaches the model"):
     val partner      = Echo()

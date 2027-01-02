@@ -120,6 +120,13 @@ class LoadRefusalSuite extends munit.FunSuite:
     )
     refused(metadata, Seq(embedding(4), block(0, 4), block(1, 4)))("attention.head_count_kv", "2")
 
+  test("a non-linear position scaling that is not supported is refused by name"):
+    val metadata = model("llama", dim = 4, layers = 1,
+      "llama.rope.scaling.type" -> Meta.Str("dynamic"),
+      "llama.rope.scaling.factor" -> Meta.Real(2f),
+    )
+    refused(metadata, decoderTensors)("position scaling", "dynamic")
+
   test("an embedding model that does not name the width it projects to is refused"):
     val metadata = model("gemma-embedding2", dim = 4, layers = 1)
     refused(metadata, Seq(embedding(4), block(0, 4)))("embedding_length_out")

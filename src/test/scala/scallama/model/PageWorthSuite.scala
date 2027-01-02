@@ -25,6 +25,13 @@ class PageWorthSuite extends munit.FunSuite:
     assertEqualsDouble(worth(0, 2), 3 / (1 - PageWorth.Decay), 1e-9) // page 2 scored first now
   }
 
+  test("the latest pass alone chooses: what earlier ones gave a page does not hold it") {
+    val worth = PageWorth(2)
+    worth.add(IArray(Array(0f, 0f, 0f, 10f, 0f), Array.emptyFloatArray))
+    worth.add(IArray(Array(1f, 1f, 1f, 0f, 6f), Array.emptyFloatArray))
+    assertEquals(worth.swaps(pool, 0, 5, _ => true), Seq(PageWorth.Swap(4, 0)))
+  }
+
   test("the out pages worth most come back in place of the pool pages worth least") {
     val worth = PageWorth(2)
     // Layer 0: pool pages 0,1,2 worth 5,1,3; out pages 3,4,5 worth 4,0.5,6.

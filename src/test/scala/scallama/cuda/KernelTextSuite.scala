@@ -39,6 +39,22 @@ class KernelTextSuite extends munit.FunSuite:
   }
 
   // Callers read shared memory after such a sum. For a block of one warp a shuffle seems to do as well, and two repairs took it out again.
+  // `atomicAdd` orders no other memory. Behind it the last block may read what another wrote before the other's count is seen.
+  test("the block that counts itself last reads the others' results behind an atomic that orders memory") {
+    // The loop's two places have the fence before the count and read past the caches, but no order behind it: to be mended with a card to measure on.
+    val relaxed = """atomicAdd\(counter\b""".r
+    val found = sources.map(file => file.getFileName.toString -> code(file).count(relaxed.findFirstIn(_).isDefined)).filter(_(1) > 0).toMap
+    assertEquals(found, Map("loop_attend.cu" -> 2))
+  }
+
+  // Without it the compiler may move what the threads share past the barrier.
+  test("a barrier written in assembler says that memory changes there") {
+    val barrier = """asm volatile\("(bar|membar|fence)\.""".r
+    val found = for file <- sources; line <- code(file) if barrier.findFirstIn(line).isDefined yield (file.getFileName.toString, line.trim)
+    assert(found.nonEmpty)
+    assertEquals(found.filterNot(_(1).contains(""":: "memory"""")), Vector.empty)
+  }
+
   test("a helper that is named for the block waits for it on every path") {
     val opens = """__device__ .*\b(\w*block_\w+)\(""".r
     val waits = for

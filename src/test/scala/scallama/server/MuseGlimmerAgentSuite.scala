@@ -13,7 +13,7 @@ class MuseGlimmerAgentSuite extends munit.FunSuite:
   import Fixtures.ok
 
   private val template = MuseGlimmer.fromTemplate(None, () => LocalDate.of(2026, 12, 23))
-  private val caps = AgentHistory.Capabilities(images = false, commentary = template.hasCommentary)
+  private val caps = AgentHistory.Capabilities(images = false, template = Some(template))
   private val parser = RequestParser("muse", true, false, false, toolFormat = StrictToolFormat.from(template), defaultEffort = template.defaultEffort)
   private val schema = ujson.Obj("type" -> "object", "properties" -> ujson.Obj("path" -> ujson.Obj("type" -> "string"), "lines" -> ujson.Obj("type" -> "integer")))
   private val names = Seq("read", "mcp__files__stat")

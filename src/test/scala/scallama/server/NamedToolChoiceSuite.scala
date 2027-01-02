@@ -1,7 +1,7 @@
 package scallama.server
 
 import scallama.{CompletionResult, FinishReason, Fixtures, MadeUpGguf, PromptEncoder, StrictToolFormat}
-import scallama.tokenizer.{ChatTemplate, PromptText, SampledText, Tokenizer}
+import scallama.tokenizer.{ChatTemplate, PromptText, ResponseEvent, SampledText, Tokenizer}
 
 /** An ordinary named choice without a parallel setting pre-fills the first call only.
   * A second call has a name of the model's own choosing.
@@ -29,7 +29,7 @@ class NamedToolChoiceSuite extends munit.FunSuite:
     case Chat, Messages, Responses
 
   private case class Turn(parsed: Parsed, writer: Option[AnswerStream.WholeWriter])
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
   private val tools = Seq("f", "g")
   private val schema = ujson.Obj("type" -> "object")
   private val messages = ujson.Arr(ujson.Obj("role" -> "user", "content" -> "Look"))
@@ -103,6 +103,14 @@ class NamedToolChoiceSuite extends munit.FunSuite:
         val failed = last("type").str == "response.failed"
         if failed then assertEquals(last("response")("error")("code").str, "tool_call_missing")
         Answer(items.flatMap(_.obj.get("name")).map(_.str), failed)
+
+  test("of a call that is cut off, only one to the named function is sent"):
+    def sent(name: String): Vector[ResponseEvent] =
+      val events = Vector.newBuilder[ResponseEvent]
+      AnswerStream.DemandedCalls(Some("f"), constrained = false).feed(ResponseEvent.CallStart(name), events += _).finish(FinishReason.Length, events += _)
+      events.result()
+    assertEquals(sent("f"), Vector(ResponseEvent.CallStart("f"), ResponseEvent.CallEnd(false)))
+    assertEquals(sent("g"), Vector.empty)
 
   private val formats = Seq(Format("nemochonk", "}"), Format("qwen3", "}}</tool_call>"), Format("granite", "</function>\n</tool_call>"))
   for format <- formats; api <- Api.values; stream <- Seq(false, true) do

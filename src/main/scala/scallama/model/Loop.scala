@@ -30,7 +30,7 @@ private[model] final class Loop[B <: Backend & Singleton](val weights: LoopWeigh
   /** How many blocks a row has saved before `layer`, and how many over all layers. */
   private def savedBefore(layer: Int): Int = Loop.savedBefore(shape, layer)
   private val saved = savedBefore(nLayer)
-  require(saved <= ops.mostBlocks, s"the model mixes $saved saved blocks, and ${backend.name} reads at most ${ops.mostBlocks}: use --device cpu")
+  require(saved <= ops.mostBlocks, s"the model mixes $saved saved blocks, and ${backend.name} reads at most ${ops.mostBlocks}. Use --backend cpu.")
   private val heard = Loop.heard(shape)
   // A row's state, one vector at a time: the saved blocks, the state the loop began with,
   // and from the pass before, the blocks that are listened to and the state it ended with.

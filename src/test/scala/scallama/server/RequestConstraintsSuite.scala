@@ -35,7 +35,7 @@ class RequestConstraintsSuite extends munit.FunSuite:
       // The engine's own callers hand it both at once.
       val unasked = chat(request(template, tools, "tool_choice" -> ujson.Str("none")))
       assertEquals(unasked.tools.length, 1, clues(template))
-      val both = CompletionRequest(unasked, grammar = Some(JsonGrammar.anyObject)).nativeEnvelope(StrictToolFormat.from(template), _.thinking)
+      val both = CompletionRequest(unasked, grammar = Some(JsonGrammar.anyObject)).nativeEnvelope(StrictToolFormat.from(template), _.thinking, template.reasonsBeforeJson)
       assertEquals(chat(both).tools, Nil, clues(template))
   }
 
@@ -136,6 +136,8 @@ class RequestConstraintsSuite extends munit.FunSuite:
   test("JSON without tools keeps the direct JSON response of the Qwen thinking templates") {
     for template <- Seq(ChatTemplate.Qwen3Thinking, ChatTemplate.Qwen35Thinking) do
       assert(request(template, format).bareJson)
+    // LFM2 MoE thinks before the JSON, so the thought has to be read off its answer.
+    assert(!request(ChatTemplate.Lfm2Moe, format).bareJson)
   }
 
   test("a Qwen thinking template also returns direct JSON on a retry") {

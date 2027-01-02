@@ -54,7 +54,7 @@ private[scallama] object DFlashWeights:
     config.taps.indices.toVector.map { k =>
       val data = Arena.ofAuto().allocate(part * fc.rows, 64)
       loop(fc.rows)(r => MemorySegment.copy(fc.data, r * row + k * part, data, r * part, part))
-      TensorInfo(s"fc.$k", IArray(fc.rows, config.dim), fc.tpe, data)
+      fc.copy(name = s"fc.$k", shape = IArray(fc.rows, config.dim), data = data)
     }
 
   /** Check every descriptor before the first upload. GGUF has already checked alignment and

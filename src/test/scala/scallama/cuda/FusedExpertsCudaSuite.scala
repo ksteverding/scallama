@@ -626,20 +626,22 @@ class FusedExpertsCudaSuite extends CardSuite:
 
   test("experts are pinned from the load on, once the trials have ended and before the slots are filled") {
     assume(Fixtures.hasCuda, "no CUDA device")
-    // The start of a partial pool: what is brought, and when the pinning may begin.
+    // The start of a pool: what is brought, and when the pinning may begin.
     Using.resource(Driver()) { driver =>
       val memory = DeviceMemory(driver)
       try
-        val set   = DevExperts(0, gateUp, gateUp, ExpertFixture.quantized("down", down.shape, GgmlType.Q8_0, 35), used, fused = true)
-        val tier  = ExpertTier(Vector(set), 3, memory, None)
-        val steps = mutable.ArrayBuffer.empty[Seq[DevPtr]]
-        var before = 0
-        val rewriter = DownRewriter(driver, memory, fail("nothing is written anew"))
-        Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, memory.alloc(8L * count))) { hybrid =>
-          hybrid.prepare(false, items => steps += items.map(_.to), _ => ()) { before = steps.size }
-        }
-        assert(before > 0, "no upload was timed before")
-        assertEquals(steps.drop(before).toSeq, Seq(Seq.tabulate(3)(tier.at)))
+        // Where all experts have a place, misses are prepared too: a conversation may borrow places later.
+        for held <- Seq(3, count) do
+          val set   = DevExperts(0, gateUp, gateUp, ExpertFixture.quantized("down", down.shape, GgmlType.Q8_0, 35), used, fused = true)
+          val tier  = ExpertTier(Vector(set), held, memory, None)
+          val steps = mutable.ArrayBuffer.empty[Seq[DevPtr]]
+          var before = 0
+          val rewriter = DownRewriter(driver, memory, fail("nothing is written anew"))
+          Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, memory.alloc(8L * count))) { hybrid =>
+            hybrid.prepare(false, items => steps += items.map(_.to), _ => ()) { before = steps.size }
+          }
+          assert(before > 0, clues(held, "no upload was timed before"))
+          assertEquals(steps.drop(before).toSeq, Seq(Seq.tabulate(held)(tier.at)))
       finally memory.release()
     }
     // A backend that is not asked to serve yet pins them all the same.
@@ -654,6 +656,34 @@ class FusedExpertsCudaSuite extends CardSuite:
         while !set.isPinned && limit.hasTimeLeft() do Thread.sleep(1)
         assert(set.isPinned)
       }
+    }
+  }
+
+  test("the table of where a layer's experts are is written again once they have other places") {
+    assume(Fixtures.hasCuda, "no CUDA device")
+    Using.resource(Driver()) { driver =>
+      val memory = DeviceMemory(driver)
+      try
+        val set  = DevExperts(0, gateUp, gateUp, ExpertFixture.quantized("down", down.shape, GgmlType.Q8_0, 35), used, fused = true)
+        val tier = ExpertTier(Vector(set), count, memory, None)
+        val rewriter = DownRewriter(driver, memory, fail("nothing is written anew"))
+        Using.resource(HybridExperts(driver, rewriter, Seq(tier), None, () => 0L, None, None, memory.alloc(8L * count))) { hybrid =>
+          def written =
+            val halves = new Array[Int](2 * count)
+            driver.download(hybrid.table(set).get, halves)
+            halves.toSeq.grouped(2).map(two => (two(0) & 0xffffffffL) | two(1).toLong << 32).toSeq
+          def places = (0 until count).map(tier.find(set, _).get.address)
+          tier.heat.fill(0 until count)(_ => ())
+          assertEquals(written, places)
+          // As when a conversation borrows two slots and gives them back: each expert comes to the other's place.
+          tier.heat.retire(Set(0, 1))((_, _) => ())
+          assertEquals(hybrid.table(set), None)
+          Seq(1, 0).foreach(tier.heat.widen)
+          tier.heat.fill(0 until count)(_ => ())
+          assertEquals(tier.find(set, 0), Some(tier.at(1)))
+          assertEquals(written, places)
+        }
+      finally memory.release()
     }
   }
 

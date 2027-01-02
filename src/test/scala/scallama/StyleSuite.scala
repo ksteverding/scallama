@@ -11,8 +11,8 @@ import scala.util.Using
 class StyleSuite extends munit.FunSuite:
   private val root = Path.of("src/main/scala/scallama")
 
-  /** A source file: its path below the root and its code without comments and string literals. */
-  private final case class Source(name: String, code: String)
+  /** A source file: its path below the root, its code without comments and string literals, and with the literals. */
+  private final case class Source(name: String, code: String, spoken: String)
 
   private def sourcesBelow(root: Path): Seq[Source] =
     Using.resource(Files.walk(root))(_.iterator.asScala.filter(p => p.toString.endsWith(".scala") || p.toString.endsWith(".java")).toList).sortBy(_.toString).map { path =>
@@ -22,7 +22,7 @@ class StyleSuite extends munit.FunSuite:
         .replaceAll("\"\"\"(?s).*?\"\"\"", "\"\"")        // multi-line strings
         .replaceAll("\"(?:[^\"\\\\\\n]|\\\\.)*\"", "\"\"") // strings
         .replaceAll("//[^\\n]*", "")                      // line comments
-      Source(root.relativize(path).toString, code)
+      Source(root.relativize(path).toString, code, text.replaceAll("(?s)/\\*.*?\\*/", "").replaceAll("(?m)^ *//.*$", ""))
     }
 
   private lazy val sources = sourcesBelow(root)
@@ -257,6 +257,81 @@ class StyleSuite extends munit.FunSuite:
   test("a command's options reach an engine through EngineArgs: made by hand elsewhere, they once left one out") {
     val made = """(?<!class )\bEngineOptions\((?!\))""".r
     limitOf("EngineOptions made", Map("EngineArgs.scala" -> 2, "EngineLoader.scala" -> 1))(s => made.findAllIn(s.code).size)
+  }
+
+  test("who opens a card for a model says what becomes of stable batching: embeddings once went without it") {
+    val opened = """(?<!class )(?<!extends )\bCudaBackend\((?!\))[^\n]*""".r
+    limitOf("CudaBackend opened without stableBatching", Map.empty)(s => opened.findAllIn(s.code).count(!_.contains("stableBatching =")))
+  }
+
+  test("what a request says is encoded as text: a special token in it once ended the turn") {
+    // These encode what the engine itself writes, or a `PromptText`, which knows the caller's parts.
+    val encoded = """\b(?:tokenizer|tok)\.encode\([^\n]*""".r
+    limitOf("encode without parseSpecial", Map("PromptEncoder.scala" -> 10, "decision/Decider.scala" -> 8, "Engine.scala" -> 1, "Watching.scala" -> 1,
+      "LensEnglish.scala" -> 1, "Main.scala" -> 1, "tokenizer/SampledText.scala" -> 1))(s => encoded.findAllIn(s.code).count(!_.contains("parseSpecial")))
+  }
+
+  test("the sources that the workspace's plan counts take no other memory: the plan would count too little") {
+    val besides = """\b(?:memory|arena)\.scratch\(""".r
+    val counted = Map("cuda/Recurrent.scala" -> 3, "cuda/Attention.scala" -> 1, "cuda/Kernels.scala" -> 1, "cuda/DenseWorkspace.scala" -> 1)
+    limitOf("scratch memory beside the plan", counted)(s => if counted.contains(s.name) then besides.findAllIn(s.code).size else 0)
+  }
+
+  test("an option that a message names is one the program has") {
+    val literal = "(?s)\"\"\"(.*?)\"\"\"|\"((?:\\\\.|[^\"\\\\\\n])*)\"".r
+    val option = """(?<![\w-])--([a-z][a-z0-9-]*)""".r
+    // What every command has, the start script's own, the Java runtime's, the kernel compiler's, and one of another converter.
+    val others = Set("help", "version", "rebuild", "add-modules", "std", "gpu-architecture", "include-path", "ple")
+    val known = CliOption.values.map(_.name).toSet ++ others
+    val unknown = for source <- sources; text <- literal.findAllIn(source.spoken); found <- option.findAllMatchIn(text) if !known(found.group(1))
+      yield s"${source.name}: $found"
+    assertEquals(unknown, Nil)
+  }
+
+  test("a kernel that is not there is not passed over: what it should have written would keep its old contents") {
+    val skipped = """kernels?\.[\w.()]+\.foreach\(""".r
+    limitOf("optional kernels launched by foreach", Map.empty)(s => skipped.findAllIn(s.code).size)
+  }
+
+  test("what a sequence keeps on the device is asked of the configuration: only these count the planes of a part of it") {
+    val parts = Map("LoadParts.scala" -> 1, "NemoMemory.scala" -> 2, "model/ModelConfig.scala" -> 1, "model/NextToken.scala" -> 1, "model/Qwen4Config.scala" -> 1,
+      "cuda/CudaStateParking.scala" -> 1, "cuda/DenseRecurrent.scala" -> 1, "cuda/Recurrent.scala" -> 1)
+    limitOf("counting planes", parts)(s => """\.devicePlanes\(""".r.findAllIn(s.code).size)
+  }
+
+  test("a scoped value is given by withValue or run: a jar with Java 25's call does not run on Java 22") {
+    val call = """\bScopedValue\s*\.where\([^\n]*\)\s*\.call\b""".r
+    limitOf("ScopedValue's call", Map.empty)(s => call.findAllIn(s.code).size)
+  }
+
+  test("a model's buffers are allocated when it is made: what comes at first use is missing in the plan of the card's memory") {
+    val later = """\blazy val [^=\n]*=[^\n]*\balloc\(""".r
+    // One value that stands for no buffer, the processor's own, and those of passes that only some models or requests make.
+    val known = Map("model/Layers.scala" -> 5, "model/LogitRows.scala" -> 1, "model/LayerPass.scala" -> 1, "model/WholeText.scala" -> 1,
+      "model/Transformer.scala" -> 1, "backend/StoredProducts.scala" -> 2)
+    limitOf("buffers allocated at first use", known)(s => later.findAllIn(s.code).size)
+  }
+
+  test("another shape or a part of a tensor is a copy of it: a new one loses the factors of its format") {
+    val made = """\bTensorInfo\([^\n]*\b\w+\.tpe\b[^\n]*""".r
+    // The file's own directory is where a tensor comes from.
+    limitOf("a tensor made anew in another's format", Map("gguf/Gguf.scala" -> 1))(s => made.findAllIn(s.code).count(!_.contains(".factors")))
+  }
+
+  test("text from outside goes into a message through Message.plain: it may hold the mark that stands for a picture") {
+    val message = """\bMessage\(Role\.(?:User|System|Developer), (?!")[^\n]*""".r
+    val content = """(?<![.\w])Content\([^\n]*""".r
+    limitOf("a message's text without Message.plain", Map.empty)(s => message.findAllIn(s.code).count(!_.contains("Message.plain(")))
+    // Its own class, no content at all, the joined parts of a list, and the mark of a picture itself.
+    val settled = Map("server/RequestParser.scala" -> 3, "server/MessageParts.scala" -> 1)
+    limitOf("a request's content without Message.plain", settled)(s =>
+      if settled.contains(s.name) then content.findAllIn(s.code).count(!_.contains("Message.plain(")) else 0)
+  }
+
+  test("free host memory is asked of HostRoom or SharedMemory: a card that shares it has taken a part") {
+    val read = """\bHostMemory\.available\b""".r
+    limitOf("HostMemory.available", Map("cuda/DenseBudget.scala" -> 2, "cuda/SharedMemory.scala" -> 2, "cuda/PinnedPages.scala" -> 1,
+      "model/SessionCache.scala" -> 1))(s => read.findAllIn(s.code).size)
   }
 
   test("no casts and no type tests") {

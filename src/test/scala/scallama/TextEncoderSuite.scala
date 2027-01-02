@@ -146,6 +146,20 @@ class TextEncoderSuite extends CardSuite with EncoderChecks with TinyEncoderFixt
     }}
   }
 
+  test("a stable pass holds one text, however much room there is for more") {
+    fixture() { path => Using.resource(GgufFile.open(path)) { file =>
+      val texts = Vector.tabulate(3)(i => Array(2, 5 + i))
+      for (stable, passes) <- Seq(false -> Vector(3), true -> Vector(1, 1, 1)) do
+        val seen = scala.collection.mutable.ArrayBuffer.empty[Int]
+        val backend = new CpuBackend():
+          override def encoderAttention(q: Buf, k: Buf, v: Buf, spans: Seq[Span], heads: Int, width: Int, scale: Float, out: Buf): Unit =
+            seen += spans.size
+            super.encoderAttention(q, k, v, spans, heads, width, scale, out)
+        Using.resource(backend)(b => TextEncoder(b, file, ModelConfig.fromGguf(file)).embed(texts, 8, stable): Unit)
+        assertEquals(seen.toVector, passes, s"stable $stable")
+    }}
+  }
+
   test("ready requests share the worker up to parallelism and an aside remains a FIFO barrier") {
     val queue = LinkedBlockingQueue[Command]()
     def send(ids: Int*) =

@@ -140,8 +140,7 @@ private[scallama] object NextToken:
     file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).forall(t => formats.contains(format(t)))
 
   /** A two-row check keeps one more copy of the live state, without the pooled index. */
-  def spare(config: ModelConfig, context: Int): Seq[Long] =
-    Indexing.state(config, context).toSeq.flatMap(_.devicePlanes(config.recurrent.count(identity)))
+  def spare(config: ModelConfig, context: Int): Seq[Long] = config.markPlanes(context)
 
   def weightBytes(file: GgufFile, config: ModelConfig): Long =
     file.tensors.valuesIterator.filter(_.name.startsWith(s"blk.${config.layers}.")).map(DeviceNeeds.expertsOnDevice(file)).sum

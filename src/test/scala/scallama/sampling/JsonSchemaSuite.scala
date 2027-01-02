@@ -2,6 +2,9 @@ package scallama.sampling
 
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.annotation.tailrec
+import scala.concurrent.{Await, Future}
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.DurationInt
 import scala.io.Source
 import scala.util.{Random, Using}
 import scallama.tokenizer.{ChatTemplate, Message, Role}
@@ -103,7 +106,9 @@ class JsonSchemaSuite extends munit.FunSuite:
         """{"type":"array","minItems":1,"items":{"$ref":"#"}}""" -> "maximum depth",
         """{"$ref":"#/$defs/missing"}""" -> "missing", """{"$ref":"https://example.com/x.json"}""" -> "$ref",
         """{"$ref":"#/$defs/a","minLength":1,"$defs":{"a":{"type":"string"}}}""" -> "minLength") do
-      assert(problem(bad).contains(why), clues(bad, problem(bad)))
+      // Following such a circle without a limit never ends, and the test would not either.
+      val said = Await.result(Future(problem(bad)), 20.seconds)
+      assert(said.contains(why), clues(bad, said))
   }
 
   test("a reference that doubles at every step is refused before it is followed") {

@@ -37,6 +37,14 @@ class ParallelToolHistorySuite extends munit.FunSuite:
     assert(prompt.contains("response:destination{value:<|\"|>Rome<|\"|>}"))
   }
 
+  test("an id that a later turn uses again gets the later result, also where something stands in between") {
+    val first = assistant(call("origin", "x"))
+    val again = assistant(call("origin", "x"))
+    val hook = ujson.Obj("role" -> "user", "content" -> "a hook")
+    val moved = AgentHistory.resultsBehindCalls(Vector(first, hook, result("Rome", "x"), again, hook, result("Oslo", "x")))
+    assertEquals(moved, Vector(first, result("Rome", "x"), hook, again, result("Oslo", "x"), hook))
+  }
+
   test("ambiguous or incomplete parallel results are refused before streaming") {
     val batch = assistant(call("lookup", "a"), call("lookup", "b"))
     val validA = result("A", "a")

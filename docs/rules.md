@@ -8,6 +8,18 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 - No `ListMap`, which walks all its entries for each one it finds: a map that keeps its order is a `VectorMap`.
 - `while` and `var` are restricted to explicitly justified numeric/stateful sites.
 - A command's options reach an engine through `EngineArgs`: no other place makes `EngineOptions` from them.
+- `CudaBackend(...)` in the engine says what becomes of stable batching: its default is for the tests.
+- What a request says is encoded as text: a `PromptText`, or `parseSpecial = false`. Else a special token that is written in it counts.
+- The sources whose scratch memory `DenseWorkspace` plans (`Recurrent`, `Attention`, `Kernels`) take no more of it besides: the plan would count too little.
+- An option that a message names is one the program has.
+- The block that counts itself last, and then reads what the others wrote, counts with an atomic that orders memory (`atom.acq_rel`), not with `atomicAdd`.
+- What a sequence keeps on the device beside its cache is asked with `ModelConfig.statePlanes`, which counts the indexer's keys too. `devicePlanes` counts one part and is called only where the test says.
+- A scoped value is given by `withValue` or `run`, not by `call`: that method has another type in Java 25, and a jar built there fails on Java 22 to 24.
+- A model's buffers are allocated when it is made, not by a `lazy val` at first use: the plan of the card's memory would not see them.
+- Text from outside (a request, the command line, a file) goes into a message through `Message.plain`: it may hold the mark that stands for a picture.
+- Another shape or a part of a tensor is a `copy` of it. A new `TensorInfo` in the format of another loses the factors of NVFP4 and F8_E4M3.
+- An optional kernel that is not there is an error or another way, never passed over (`foreach`): what it should have written would keep its old contents.
+- Free host memory is asked of `HostRoom` or `SharedMemory`, not of `HostMemory.available`: a card that shares the memory has taken a part of it.
 - A wait sleeps. Only the wait for an upload spins (`Thread.onSpinWait`).
 - Main source files stay at or under 400 lines of code (excluding comments and blanks).
 - Public signatures return named types rather than tuples; nine older ones that do not are listed in the test.
@@ -18,7 +30,7 @@ Automated invariants enforced by the test suites. For coding style see [docs/sty
 
 ## Rules on typed code (`TypedRulesSuite`)
 The suite reads the trees that the compiler writes beside the classes, so it knows the type of every value. Each rule has a sample in `TypedSamples.scala` that it must find.
-- An allocation takes no product of `Int`s: `Sizes.elements(rows, width)` refuses what an `Int` cannot hold, where `rows * width` would allocate a small buffer that is then written past its end. In the packages of the models and of their pictures and sound that also holds for a product that first gets a name, and what is required of a product there is asked with a factor as `Long`.
+- An allocation takes no product of `Int`s: `Sizes.elements(rows, width)` refuses what an `Int` cannot hold, where `rows * width` would allocate a small buffer that is then written past its end. In the packages of the models and of their pictures and sound that also holds for a product that first gets a name, a field of a class is no product of two `Int`s unless `Math.multiplyExact` makes it, and what is required of a product there is asked with a factor as `Long`.
 - A product is widened before it is computed (`rows.toLong * width`), not after.
 - Code that reads a model file (the package `scallama.gguf` and every source whose name ends in `Config`) multiplies no two `Int`s unchecked: a file may say anything, and a product that wraps around reads its tensors at the wrong places.
 - Outside `scallama.cuda` a memory fault is matched as `MemoryFault`, which every backend raises, never as `CudaError`.
@@ -62,6 +74,7 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 ## Text of the kernels (`KernelTextSuite`)
 - A float becomes a half through `saturated()` or with a limit of 65504 beside it. The few other places are listed in the test, each with the reason why it is right.
 - No kernel counts in `long`, which has 32 bits on Windows: `size_t` or `long long`.
+- A barrier written in assembler (`bar.sync`, `membar`) names `"memory"`: without it the compiler may move shared reads and writes past it.
 
 ## Privacy, hygiene & boundaries (`RulesSuite`)
 - Tracked files contain no personal home directories, RFC 1918 private IPs, email addresses, or private rental amounts/caps.

@@ -507,6 +507,20 @@ class TextSuite extends munit.FunSuite:
     )
   }
 
+  test("a stop string inside the thought before a demanded call does not end the answer") {
+    model.SlidingWindowFixture.modelFile(51, everywhere = true, assistant = true) { file =>
+      val tokenizer = Tokenizer.fromGguf(file)
+      val said = StringBuilder()
+      val request = CompletionRequest(Prompt.Raw("a"), SamplingParams.Greedy, maxTokens = 8, stop = Seq("b"))
+      val job = Job(request, Encoded(Input.tokens(tokenizer.encode("a")), Nil), piece => { said ++= piece.text; () }, Metrics(), tokenizer)
+      val token = tokenizer.encode("b").last
+      assert(!job.accept(token, inThought = true))
+      job.deliver()
+      assertEquals(said.result(), "b")
+      assert(job.accept(token))
+    }
+  }
+
   test("StopFilter cuts at a stop string that spans pieces") {
     val filter = StopFilter(Seq("END", "\n\n"))
     val out    = new StringBuilder

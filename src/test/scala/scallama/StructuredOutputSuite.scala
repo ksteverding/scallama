@@ -46,7 +46,7 @@ class StructuredOutputSuite extends CardSuite:
     // After a thought the reader needs the whole call, with its name.
     val demanded = CompletionRequest(Prompt.Chat(Nil, thinking = true, tools = Seq(fn), choice = ToolChoice.Function("locate")),
       grammar = Some(JsonGrammar.compile(schema).ok), strictTool = Some("locate"))
-    val routed = demanded.nativeEnvelope(StrictToolFormat.Mistral, _ => true)
+    val routed = demanded.nativeEnvelope(StrictToolFormat.Mistral, _ => true, reasonsBeforeJson = false)
     assertEquals(routed.autoTools.keySet, Set("locate"))
     assert(routed.strictTool.isEmpty)
   }

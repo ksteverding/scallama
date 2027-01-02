@@ -76,6 +76,30 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
     }
   }
 
+  test("whether an answer copies its text can be asked twice at the same place") {
+    val length = PromptLookup.Copied + 4
+    modelFile(37, everywhere = true, trained = 4 * length, assistant = true) { file =>
+      val model = Transformer(CpuBackend(), file, maxBatch = batch)
+      val lookup = LookupDrafting[model.type](model, EngineOptions(device = Device.Cpu))
+      // Without a period, or a text written twice over would be found in itself.
+      val drawn = scala.util.Random(7L)
+      val text = Array.fill(length)(drawn.nextInt(vocab))
+      val job = Job(CompletionRequest(Prompt.Raw("a"), SamplingParams.Greedy, length), Encoded(Input.tokens(text), Nil), _ => (), Metrics(), Tokenizer.fromGguf(file))
+      val session = model.newSession(4 * length)
+      session.eval(Input.tokens(text))
+      // The answer is the prompt once more. The prediction layer asks, and then the lookup itself.
+      try
+        val said = text.toSeq.map { token =>
+          job.pending = Array(Input.token(token))
+          val answers = Seq.fill(2)(lookup.copies(job, session))
+          session.eval(job.pending)
+          answers
+        }
+        assertEquals(said.last, Seq(true, true))
+      finally session.release()
+    }
+  }
+
   test("a refused host page drops only that lane's lookup proposal") {
     val block = KvPages.BlockSize
     modelFile(37, everywhere = true, trained = 2 * block, assistant = true) { file =>
@@ -378,6 +402,7 @@ class PromptLookupSchedulingSuite extends munit.FunSuite:
       assertEquals(heap.cuts.headOption, held.cuts.headOption)
       assert(metrics.draftedTokens.sum() > 0, "nothing was drafted before the cache was full")
       assertEquals((drafted.text, drafted.completionTokens), (plain.text, plain.completionTokens))
+      assertEquals(heap.cuts.toSeq, held.cuts.toSeq)
     }
   }
 

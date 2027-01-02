@@ -459,6 +459,23 @@ class PinnedExpertsSuite extends CardSuite:
     assert(PinnedExperts.cardSpares(8_000_000_000L, 32 * mib) && !PinnedExperts.cardSpares(9_000_000_000L, 32 * mib))
   }
 
+  test("once the experts have their memory, no more is pinned than what the card has left allows") {
+    assume(scallama.Fixtures.hasCuda, "requires CUDA")
+    Using.resource(Driver()) { driver =>
+      val page = 4096L
+      val read = PinnedExperts.Read(files = FileBytes(page), experts = FileBytes(page), onCard = FileBytes(0L))
+      /** Whether a page can be pinned before the card was planned and after, where the plan leaves `left` bytes. */
+      def spares(left: Long): Seq[Boolean] =
+        val host   = PinnedExperts.Host(driver, read, libraryCode = driver.memory.free - left)
+        val before = host.spare(page, page)
+        host.cardPlanned()
+        Seq(before, host.spare(page, page))
+      // The driver's tables grow by 2 MiB at a time and may take half of what is left.
+      assertEquals(spares(left = 8L << 20), Seq(true, true))
+      assertEquals(spares(left = 2L << 20), Seq(true, false))
+    }
+  }
+
   test("the rows of a conversation wait in host memory only where they leave the pinned model that same room") {
     val gib = 1L << 30
     val reserve = scallama.backend.HostMemory.total.get / 8

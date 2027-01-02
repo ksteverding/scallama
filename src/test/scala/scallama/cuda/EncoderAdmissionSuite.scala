@@ -74,6 +74,27 @@ class EncoderAdmissionSuite extends munit.FunSuite with DeviceBlocksFixture:
     second.release()
   }
 
+  test("an encoder whose memory does not come free hides no other's from the one that is short") {
+    val layout = EncoderLayout(8, 1, 32, 64, false)
+    for broken <- 0 to 1 do
+      var bad = DevPtr.Null
+      val driver = new Blocks(4 * granule):
+        override def free(ptr: DevPtr): Unit =
+          if ptr == bad then throw CudaError("free refused")
+          super.free(ptr)
+      val shared = new EncoderMemory
+      val arenas = Seq.fill(3)(DeviceMemory(driver))
+      val encoders = arenas.map(EncoderWorkspace(_, () => (), Some(shared)))
+      scala.util.Using.resources(shared.lend(encoders(0)), shared.lend(encoders(1))) { (_, _) =>
+        val held = encoders.take(2).map(_.use(layout)(identity))
+        bad = held(broken)
+        assert(intercept[CudaError](shared.discardIdle(encoders(2))).getMessage.contains("free refused"))
+        assertEquals(driver.live.keySet.toSet, Set(bad))
+        bad = DevPtr.Null
+      }
+      arenas.foreach(_.release())
+  }
+
   test("the target reserves half the free bytes after an encoder returns its scratch") {
     import scallama.backend.CpuBackend
     import scallama.gguf.GgufFile

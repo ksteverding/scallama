@@ -56,7 +56,7 @@ class NemoChonkFlowSuite extends CardSuite:
         assert(IdenticalCall.isRepeat(guard, "weather", """{"city":"Bern"}"""))
       case _ => fail("expected a chat")
 
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
   private val vocab = GrammarVocabulary(tokenizer, encoder.stopTokens)
   private val constraints = RequestConstraints(encoder, Some(template), format, vocab)
   private val schema = ujson.Obj("type" -> "object", "properties" -> ujson.Obj("city" -> ujson.Obj("type" -> "string")),

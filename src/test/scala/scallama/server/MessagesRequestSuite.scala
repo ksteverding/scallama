@@ -8,8 +8,8 @@ import scallama.tokenizer.{ChatTemplate, ReasoningEffort, ResponseReader, Role, 
 import scallama.tokenizer.templates.Harmony
 
 class MessagesRequestSuite extends munit.FunSuite:
-  private val caps = AgentHistory.Capabilities(images = false, commentary = false)
-  private val gptCaps = AgentHistory.Capabilities(images = false, commentary = true)
+  private val caps = AgentHistory.Capabilities(images = false, template = None)
+  private val gptCaps = AgentHistory.Capabilities(images = false, template = Some(Harmony.fromTemplate(None)))
 
   private def parser(format: StrictToolFormat = StrictToolFormat.Unsupported, thinksUnasked: Boolean = false,
       images: Boolean = false): RequestParser =
@@ -164,7 +164,7 @@ class MessagesRequestSuite extends munit.FunSuite:
 
   test("messages blocks become chat messages: media, placeholders, errors and ordering") {
     val image = ujson.Obj("type" -> "image", "source" -> ujson.Obj("type" -> "base64", "media_type" -> "image/png", "data" -> "aGk="))
-    val withImage = parse(body("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> ujson.Arr(image)))), parser(images = true), AgentHistory.Capabilities(images = true, commentary = false)).fold(error => fail(error.message), identity)
+    val withImage = parse(body("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> ujson.Arr(image)))), parser(images = true), AgentHistory.Capabilities(images = true, template = None)).fold(error => fail(error.message), identity)
     assertEquals(asChat(withImage).messages.head.media.size, 1)
     val noImage = parse(body("messages" -> ujson.Arr(ujson.Obj("role" -> "user", "content" -> ujson.Arr(image)))), parser(images = false), caps).fold(error => fail(error.message), identity)
     assertEquals(asChat(noImage).messages.head.content, AgentHistory.ImagePlaceholder)
@@ -358,7 +358,7 @@ class MessagesRequestSuite extends munit.FunSuite:
     val image = ujson.Obj("type" -> "image", "source" -> ujson.Obj("type" -> "base64", "media_type" -> "image/png", "data" -> "aGk="))
     val result = ujson.Obj("type" -> "tool_result", "tool_use_id" -> "gone", "content" -> ujson.Arr(ujson.Obj("type" -> "text", "text" -> "A plot."), image))
     val messages = ujson.Arr(ujson.Obj("role" -> "user", "content" -> ujson.Arr(result, ujson.Obj("type" -> "text", "text" -> "What is in it?"))))
-    val chat = asChat(parse(ujson.Obj("messages" -> messages), parser(images = true), AgentHistory.Capabilities(images = true, commentary = false))
+    val chat = asChat(parse(ujson.Obj("messages" -> messages), parser(images = true), AgentHistory.Capabilities(images = true, template = None))
       .fold(error => fail(error.message), identity))
     assertEquals(chat.messages.map(m => (m.role, m.media.size)), Seq((Role.User, 1), (Role.User, 0)))
     val said = chat.messages.head.content

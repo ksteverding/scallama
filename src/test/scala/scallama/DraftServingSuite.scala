@@ -125,7 +125,10 @@ class DraftServingSuite extends CardSuite:
   private val splitOptions = drafting.copy(device = Device.Cpu, exact = true, contextSize = 64, parallel = 2,
     draftLength = 1, promptLookup = false, prefixSharing = Some(false))
 
-  for separate <- Seq(false, true) do test(s"a split target checks greedy and seeded requests with the measured processor draft (separate pair = $separate)") {
+  // Where the arithmetic follows the width of a pass, two requests are checked together only if their plain steps run apart.
+  for separate <- Seq(false, true); follows <- Seq(false, true) do test(
+    s"a split target checks greedy and seeded requests with the measured processor draft (separate pair = $separate, arithmetic follows the width = $follows)") {
+    val together = separate || !follows
     modelFile(23, everywhere = true, assistant = true, family = "llama") { file =>
       val requests = Seq(ask("b", 24), ask("c", 24).copy(sampling = SamplingParams(1f, 4, 1f, Some(7L))))
       def answer(result: CompletionResult) = (result.sampled, result.completionTokens, result.finish)
@@ -148,6 +151,7 @@ class DraftServingSuite extends CardSuite:
       val target = GgufFile.open(file.path)
       val card = new CpuBackend():
         override private[scallama] def densePlacement(f: GgufFile) = Option.when(f eq target)(split)
+        override private[scallama] def widthIndependent = !follows
         override def passed(sequences: Int, rows: Int, nanos: Long): Unit =
           // Hold the first pass until both requests are queued. Each prompt is a single token.
           require(queued.await(30, TimeUnit.SECONDS), "requests did not reach the queue")
@@ -162,9 +166,11 @@ class DraftServingSuite extends CardSuite:
           replies.map(_.get(30, TimeUnit.SECONDS))
         }
         assertEquals(actual.map(answer), expected)
-        assert(actual.forall(_.draftedTokens > 0))
-        assertEquals(actual.head.acceptedDraftTokens, actual.head.draftedTokens)
-        assert(proposed.get() && checked.get() && engine.metrics.verifyPasses.sum() > 0)
+        assertEquals(checked.get(), together)
+        if together then
+          assert(actual.forall(_.draftedTokens > 0))
+          assertEquals(actual.head.acceptedDraftTokens, actual.head.draftedTokens)
+          assert(proposed.get() && engine.metrics.verifyPasses.sum() > 0)
       }
     }
   }

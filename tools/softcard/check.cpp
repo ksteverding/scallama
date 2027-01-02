@@ -35,6 +35,7 @@ extern "C" __global__ void one_bar_alone(const int* in, int* out, int n) {
     out[threadIdx.x] = 1;
 }
 extern "C" __global__ void past_the_end(const int* in, int* out, int n) { out[blockIdx.x * n + threadIdx.x + 1] = 1; }
+extern "C" __global__ void read_past_the_end(const int* in, int* out, int n) { out[blockIdx.x * n + threadIdx.x] = in[blockIdx.x * n + threadIdx.x + 4 * 128]; }
 extern "C" __global__ void far_away(const int* in, int* out, int n) { out[(1 << 26) + threadIdx.x] = 1; }
 extern "C" __global__ void below(const int* in, int* out, int n) { if (threadIdx.x == 0) out[-1] = 1; }
 extern "C" __global__ void askew(const int* in, int* out, int n) { *(int2*)(out + 2 * threadIdx.x % 32 + 1) = make_int2(n, n); }
@@ -183,6 +184,7 @@ int main(int, char** args) {
         "more shared memory for a block than it was given");
     say(run("two_bars", 1, 64) == 0 && got[0] == 32 && run("one_bar_alone", 1, 64) != 0, "a barrier that lets go at the arrivals of another");
     say(run("past_the_end", 1, 64) != 0, "a write one element past the end");
+    say(run("read_past_the_end", 1, 64) != 0, "a read past the end");
     say(run("far_away", 1, 64) != 0, "a write far outside of every allocation");
     say(run("below", 1, 64) != 0, "a write before the start");
     say(run("askew", 1, 64) != 0, "a pair of numbers at an address that is no multiple of its size");

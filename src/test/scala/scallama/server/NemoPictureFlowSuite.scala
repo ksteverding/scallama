@@ -22,7 +22,7 @@ class NemoPictureFlowSuite extends munit.FunSuite:
   test("Chat, Messages and Responses keep pictures with the user and with each result in call order"):
     withPrompts { encoder =>
       val reader = parser(encoder)
-      val caps = AgentHistory.Capabilities(encoder.supportsImages, commentary = false)
+      val caps = AgentHistory.Capabilities(encoder.supportsImages, template = None)
       // Distinct widths identify which file reached each position after the two results changed places.
       def data(width: Int) = Base64.getEncoder.encodeToString(picture(width, 1))
       def url(width: Int) = "data:image/png;base64," + data(width)

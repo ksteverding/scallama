@@ -11,8 +11,9 @@ class PreTokenizerSuite extends munit.FunSuite:
   // no rule makes.
   private val words = IndexedSeq("<e>", "1", "2", "12", "Ċ", "ĊĊ", "a", "b", "ab", "Ġ", ".", "Ġ.")
 
-  private def pieces(name: Option[String], text: String, words: Seq[String] = words, merges: Seq[String] = Seq("1 2", "Ċ Ċ", "Ġ .")): String =
-    val meta = Seq("tokenizer.ggml.model" -> Str("gpt2"), "tokenizer.ggml.tokens" -> Strings(words),
+  private def pieces(name: Option[String], text: String, words: Seq[String] = words, merges: Seq[String] = Seq("1 2", "Ċ Ċ", "Ġ ."),
+      architecture: String = "llama"): String =
+    val meta = Seq("general.architecture" -> Str(architecture), "tokenizer.ggml.model" -> Str("gpt2"), "tokenizer.ggml.tokens" -> Strings(words),
       "tokenizer.ggml.token_type" -> Ints(3 +: Seq.fill(words.length - 1)(1)), "tokenizer.ggml.merges" -> Strings(merges),
       "tokenizer.ggml.bos_token_id" -> Num(0), "tokenizer.ggml.eos_token_id" -> Num(0)) ++ name.map(n => "tokenizer.ggml.pre" -> Str(n))
     MadeUpGguf.withFile(meta, Nil)(Tokenizer.fromGguf(_).encode(text).map(words).mkString(" "))
@@ -29,6 +30,11 @@ class PreTokenizerSuite extends munit.FunSuite:
     )
     for (split, names) <- expected; name <- names do assertEquals(pieces(Some(name), "12\n\nab\n\n1"), split, name)
     assertEquals(pieces(None, "12\n\nab\n\n1"), "12 Ċ Ċ a b Ċ Ċ 1")
+
+  test("a Mistral 3 file has Tekken's splitting, also where it calls it default or Llama's") {
+    for name <- Seq(None, Some("default"), Some("llama-bpe"), Some("tekken")) do
+      assertEquals(pieces(name, "12\n\nab\n\n1", architecture = "mistral3"), "1 2 ĊĊ ab ĊĊ 1", name)
+  }
 
   test("falcon3 cuts punctuation off before the blank in front of it is taken along"):
     assertEquals(pieces(Some("falcon3"), "a ."), "a Ġ .")

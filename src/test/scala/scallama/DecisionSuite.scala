@@ -162,6 +162,23 @@ class DecisionSuite extends CardSuite:
     }
   }
 
+  test("D1 Omni refuses a question that is longer than the context, wherever the context ends in it") {
+    import MadeUpGguf.Meta.*
+    val controls = Seq("<unk>", "<|startoftext|>", "<|im_end|>", "<|mask|>") ++ (7 to 11).map(i => s"<|reserved_$i|>")
+    val words = controls ++ (' ' to '~').map(c => if c == ' ' then "\u2581" else c.toString)
+    val meta = Seq("general.architecture" -> Str("lfm2"), "tokenizer.ggml.model" -> Str("llama"), "tokenizer.ggml.tokens" -> Strings(words),
+      "tokenizer.ggml.token_type" -> Ints(words.indices.map(i => if i == 0 then 2 else if i < controls.size then 3 else 1)),
+      "tokenizer.ggml.scores" -> Floats(words.map(_ => 0f)), "tokenizer.ggml.eos_token_id" -> Num(2), "tokenizer.ggml.add_space_prefix" -> Bool(false))
+    MadeUpGguf.withFile(meta, Nil) { file =>
+      val tokenizer = scallama.tokenizer.Tokenizer.fromGguf(file)
+      val request = DecisionRequest(ujson.Null, Seq(question(QuestionKind.Choice, "no", "a longer one")))
+      def asked(rows: Int) = Decider(scallama.model.DecisionHead(scallama.model.DecisionKind.Lfm2D1Omni, Map.empty), tokenizer, rows).ask(request, request.questions.head)
+      val whole = asked(1000).ok.tokens.length
+      for rows <- 1 until whole do assert(asked(rows).isLeft, s"$rows of $whole")
+      assertEquals(asked(whole).ok.tokens.length, whole)
+    }
+  }
+
   private def available(model: String): Unit =
     assume(ModelStore.resolve(model).isRight, s"model $model is not available locally")
     assume(Fixtures.hasCuda, "no CUDA device")

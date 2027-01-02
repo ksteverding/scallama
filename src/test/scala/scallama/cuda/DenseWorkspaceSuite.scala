@@ -371,6 +371,26 @@ class DenseWorkspaceSuite extends CardSuite with DeviceBlocksFixture:
     }.get
   }
 
+  test("the plan for a split counts the draft model's cache on the card once for each slot") {
+    import scallama.backend.KvCacheType
+    assume(Fixtures.hasCuda, "requires CUDA")
+    SlidingWindowFixture.modelFile(31, everywhere = true, family = "llama") { file =>
+      val c = ModelConfig.fromGguf(file)
+      val (batch, positions, free) = (32, 64, 1L << 30)
+      DeviceBudget().withBackend { gpu =>
+        def planned(slots: Int, draft: Option[GgufFile]): Long =
+          val request = DenseRequest(file, c, batch, positions, slots, draft = draft, overrides = DenseRequest.Overrides(forced = Some(1)))
+          DenseSize(request, gpu.setup.kernels, gpu.arena, false, KvCacheType.Native, KvCacheType.Native, DenseBudget.hostSnapshot).choose(free, None).toOption.get.device
+        def drafting(slots: Int) = planned(slots, Some(file)) - planned(slots, None)
+        val needs = DeviceNeeds(file, None, c, batch, c.trainedContext, _ * 2L)
+        def caches(slots: Int) = DraftPlacement.cache(needs, positions, slots, gpu.arena.granule)
+        // A few row descriptors that the plain plan adds for two more slots are there for the draft's passes already.
+        val (more, two) = (drafting(4) - drafting(2), caches(4) - caches(2))
+        assert(more > two / 2 && more <= two, clues(more, two))
+      }
+    }
+  }
+
   test("a shared physical budget charges both halves of a split and their growing context") {
     import scallama.backend.KvCacheType
     assume(Fixtures.hasCuda && Fixtures.quantized.isDefined, "needs the CUDA kernels and a dense checkpoint")

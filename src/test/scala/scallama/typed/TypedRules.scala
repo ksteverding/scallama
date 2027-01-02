@@ -18,6 +18,7 @@ private[typed] enum Rule(val why: String):
   case UncheckedSize extends Rule("the size of an allocation is a product of Ints that can overflow: Sizes.elements(a, b)")
   case NamedSize extends Rule("the size of an allocation has a name whose value is a product of Ints that can overflow: Sizes.elements(a, b)")
   case CheckedProduct extends Rule("what is required of a product of Ints can hold after it has overflowed: a factor as Long")
+  case FieldSize extends Rule("a field of a model is a product of Ints that can overflow before anyone uses it: Math.multiplyExact(a, b)")
   case LateWidening extends Rule("a product of Ints is widened after it has overflowed: widen a factor first")
   case FileProduct extends Rule("a product of two numbers of a model file can overflow, and the file is then read wrongly: Sizes.elements(a, b), or a factor as Long")
   case BackendFault extends Rule("a fault of one backend is named outside of it: match MemoryFault, which every backend raises")
@@ -83,6 +84,12 @@ private[typed] object TypedRules:
         case Inlined(None, _, inner) => product(inner)
         case Typed(inner, _) => product(inner)
         case NamedArg(_, inner) => product(inner)
+        case _ => false
+
+      /** A product of two numbers of which neither is known when it is compiled. */
+      def ofTwo(t: Term): Boolean = t match
+        case Apply(Select(a, "*"), List(b)) if ofInt(t) => !constant(a) && !constant(b) || ofTwo(a) || ofTwo(b)
+        case Apply(Select(a, "+" | "-" | "/"), List(b)) if ofInt(t) => ofTwo(a) || ofTwo(b)
         case _ => false
 
       def caught(pattern: Tree): Option[Symbol] = pattern match
@@ -181,6 +188,7 @@ private[typed] object TypedRules:
             case Apply(function, List(asked, _*)) if ofModels && function.symbol.fullName == "scala.Predef$.require" && compares(asked) => hit(Rule.CheckedProduct, tree)
             case Select(Apply(TypeApply(Select(made, "apply"), _), List(body)), name) if Dropping(name) && made.symbol.fullName == "scala.util.Try" && calls(body) =>
               hit(Rule.FaultDropped, tree)
+            case field @ ValDef(_, _, Some(value)) if ofModels && field.symbol.owner.isClassDef && ofTwo(value) => hit(Rule.FieldSize, tree)
             case made @ Apply(Select(a, "*"), List(b)) if readsFiles && ofInt(made) && !constant(a) && !constant(b) => hit(Rule.FileProduct, tree)
             case Apply(PassOver(over), args) if args.exists(aggregates(over, _).isDefined) => hit(Rule.RepeatedAggregate, tree)
             case Apply(Select(asked, "==" | "!="), List(other)) if Seq(asked, other).exists(_.symbol.fullName == "scallama.Device$.Cuda") => hit(Rule.AutoForgotten, tree)

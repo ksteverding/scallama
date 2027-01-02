@@ -291,7 +291,7 @@ class Qwen4PredictionSuite extends CardSuite:
             plain.mark()
             val lastScores = plain.eval(Array(Input.token(second))).clone()
             cpu.guess = Some(if hit then second else (second + 1) % model.config.vocabSize)
-            val predictions = Predicting(model, head, metrics, () => false, options, asked = () => pause && job.completionTokens >= 2)
+            val predictions = Predicting(model, head, metrics, () => false, options, copies = (_, _) => false, asked = () => pause && job.completionTokens >= 2)
             predictions.begin(session, Some(job), 0)
             assert(!steps.advance(job, session, session.eval(prompt.inputs)))
             val finished = predictions.continue(job, session, prompt.inputs.length, steps)
@@ -334,7 +334,7 @@ class Qwen4PredictionSuite extends CardSuite:
           val request = CompletionRequest(Prompt.Raw("bcd"), SamplingParams.Greedy, maxTokens = 5, pastEnd = true, logProbs = probabilities)
           Job(request, Encoded(Input.tokens(Array(1, 2, 3)), Nil), _ => (), metrics, tokenizer)
         Using.resources(model.predictor(64), model.newSession(64), model.newSession(64)) { (head, session, other) =>
-          val predictions   = Predicting(model, head, metrics, () => false, EngineOptions(contextSize = 64))
+          val predictions   = Predicting(model, head, metrics, () => false, EngineOptions(contextSize = 64), copies = (_, _) => false)
           val steps         = Steps(Set.empty, scala.collection.mutable.Map.empty, (_, _) => ())
           val (job, begun)  = (made(Some(2)), made(None))
           predictions.begin(session, Some(job), 0)
@@ -722,7 +722,7 @@ class Qwen4PredictionSuite extends CardSuite:
         val job = Job(request, prompt, _ => (), metrics, scallama.tokenizer.Tokenizer.fromGguf(file))
         val steps = Steps(Set.empty, scala.collection.mutable.Map.empty, (_, _) => ())
         Using.resources(model.predictor(64), model.newSession(64, paged = false, first = 8, cuts = false, pages = false)) { (draft, session) =>
-          val predictions = Predicting(model, draft, metrics, () => false, options)
+          val predictions = Predicting(model, draft, metrics, () => false, options, copies = (_, _) => false)
           predictions.begin(session, Some(job), 0)
           val scores = session.eval(prompt.inputs)
           session.mark()

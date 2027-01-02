@@ -9,7 +9,7 @@ import scala.annotation.tailrec
   * target's token as the next pending input.
   */
 private final class Predicting(model: Transformer, draft: NextToken[?], metrics: Metrics, closing: () => Boolean, options: EngineOptions,
-    asked: () => Boolean = () => false, copies: (Job, Transformer#Session) => Boolean = (_, _) => false, clock: () => Long = () => System.nanoTime()):
+    copies: (Job, Transformer#Session) => Boolean, asked: () => Boolean = () => false, clock: () => Long = () => System.nanoTime()):
   private def id(input: Input) = input.fold(identity)((_, _) => throw IllegalStateException("a prediction needs only tokens"))
 
   // Only the scheduler thread advances this cache, one prompt pass at a time.
