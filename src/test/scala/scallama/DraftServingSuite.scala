@@ -206,19 +206,21 @@ class DraftServingSuite extends CardSuite:
 
   test("a separate draft for a single split request leaves the draws of a seeded answer to the target") {
     models { (file, small) =>
-      val request = ask("abcdef", 40).copy(sampling = SamplingParams(1f, 4, 1f, Some(7L)))
+      // Where the engine tries a draft, and how often, depends on the times it measures: an answer can have one draft, and that one right.
+      val requests = (40 +: Seq.fill(8)(3)).zipWithIndex.map((tokens, i) => ask("abcdef", tokens).copy(sampling = SamplingParams(1f, 4, 1f, Some(7L + i))))
       val options = splitOptions.copy(parallel = 1, draftLength = 3)
-      def run(draft: Boolean) =
+      def run(draft: Boolean) = requests.map { request =>
         val partner = DensePlacement.Draft(cost = Option.when(draft)(DenseDraftCost(_ => 1e9, 1e9, 0)),
           host = Option.when(draft)(CpuBackend()))
         val split = DensePlacement(2, CpuBackend(), None, "split", partner = partner)
         val card = new CpuBackend():
           override private[scallama] def densePlacement(f: GgufFile) = Some(split)
         serving(file, small, if draft then options else options.copy(draftModel = None), card)(_.complete(request)().ok)
+      }
       val plain = run(false)
       val drafted = run(true)
-      assert(drafted.draftedTokens > drafted.acceptedDraftTokens)
-      assertEquals(drafted.sampled, plain.sampled)
+      assert(drafted.exists(r => r.draftedTokens > r.acceptedDraftTokens), drafted.map(r => (r.draftedTokens, r.acceptedDraftTokens)))
+      assertEquals(drafted.map(_.sampled), plain.map(_.sampled))
     }
   }
 
