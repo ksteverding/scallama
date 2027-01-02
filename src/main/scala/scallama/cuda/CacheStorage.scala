@@ -518,11 +518,12 @@ private final class CacheStorage(driver: Driver, arena: DeviceMemory, kernels: K
   /** Whether the rows of `span` are read through the table of the cache's pages with no
     * copy. This is for a float16 cache whose rows lie in more than one page, when attention
     * takes the kernel for batches for such a span (mostly a prompt; a decode row is
-    * `PagedAttention`'s).
+    * `PagedAttention`'s). That kernel reads from the first page on, so a block whose context
+    * begins later gets a view.
     */
   def readsPages(cache: DevKv, span: Span, shape: Heads, attention: Attention): Boolean =
     val first = span.firstKey(0, shape.window)
-    !q8 && !gatherPages && cache.paging.exists(_.crosses(first, span.untilKey(span.n - 1, shape.window) - first)) && attention.takesPages(shape, span)
+    !q8 && !gatherPages && span.keyStart == 0 && cache.paging.exists(_.crosses(first, span.untilKey(span.n - 1, shape.window) - first)) && attention.takesPages(shape, span)
 
   def attend(q: DevBuf, out: DevBuf, cache: DevKv, layer: Int, span: Span, shape: Heads, scale: Float, attention: Attention, sinks: DevPtr): Unit =
     val at = span.row0.toLong * shape.heads * shape.headDim

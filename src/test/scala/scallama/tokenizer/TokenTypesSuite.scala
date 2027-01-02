@@ -59,3 +59,8 @@ class TokenTypesSuite extends munit.FunSuite:
     val tok = load("gpt2", Seq(3, 3, 1, 1), Seq("a", "a", "a", "b"))
     assertEquals(tok.encode("a").toList, List(1))
     assertEquals(tok.encode("a", parseSpecial = false).toList, List(2))
+
+  test("a repeated byte token uses its last ID, for every byte"):
+    val bytes = (0 until 256).map(i => f"<0x$i%02X>")
+    val tok = load("llama", types.take(2) ++ Seq.fill(512)(6), words.take(2) ++ bytes ++ bytes)
+    assertEquals(tok.encode("aé").toList, List('a'.toInt, 0xC3, 0xA9).map(2 + 256 + _))

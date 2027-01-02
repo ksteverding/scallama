@@ -166,6 +166,7 @@ class DraftRoundSuite extends munit.FunSuite:
           ahead.follow(job, session, prompt.length, first = 0, alone = true)
           ahead.seed(job, session, 0)
           ahead.propose(Seq(job), 1, steps = false, dense = false)
+          assertEquals(ahead.attempted, Seq(job))
           val inputs = ids(job.pending ++ ahead.proposed(job))
           assertEquals(inputs, Vector(53, 0, 11))
           // CpuBackend has no recurrent checkpoint kernel. Read the same inputs one at a time as a reference.
@@ -180,6 +181,9 @@ class DraftRoundSuite extends munit.FunSuite:
           answer.check("1alR", FinishReason.Length, 4, 2, 2)
           answer.draws(4)
           retained(model, session, prompt ++ inputs)
+          // A later draft that fails is not charged to an answer that had no part in it.
+          ahead.propose(Nil, 1, steps = false, dense = false)
+          assertEquals(ahead.attempted, Nil)
         }
       }
     }

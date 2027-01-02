@@ -45,6 +45,15 @@ class LibraryRecoveryCudaSuite extends CardSuite:
     }
   }
 
+  test("the kernel for refused products is loaded while the engine starts, not at the first refusal") {
+    assume(Fixtures.hasCuda, "needs CUDA")
+    val counts = mutable.Map.empty[String, Int]
+    EncoderCounters.counting(counts) {
+      Using.resource(CudaBackend(productsBy = Some("float16")))(gpu => assume(gpu.setup.blas.nonEmpty, "needs cuBLAS"))
+    }
+    assert(counts.getOrElse("fallback_gemm", 0) > 0, clues(counts))
+  }
+
   test("a refused FP32 router keeps a lead smaller than a half step without allocating") {
     assume(Fixtures.hasCuda, "needs CUDA")
     val budget = DeviceBudget()

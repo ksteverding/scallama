@@ -1,9 +1,9 @@
-# The tests that need no GPU and no model, on a push to main or dev, on a pull request or by hand.
+# The tests that need no GPU and no large model, on a push to main or dev, on a pull request or by hand.
 #
-# Hosted runners have no GPU and no models: a suite that needs either skips those tests
-# itself (`assume(Fixtures.hasCuda …)`, `assume(… isDefined, "model … is not available locally")`),
-# so what runs here is the compiler, the style rules, the CPU backend's own tests and
-# everything that reads, parses and samples without weights. The kernels are not compiled
+# Hosted runners have no GPU, and the only models are the two small ones that the job `test` fetches.
+# A suite that needs more skips those tests itself (`assume(Fixtures.hasCuda …)`,
+# `assume(… isDefined, "model … is not available locally")`), so what runs here is the compiler,
+# the style rules, the CPU backend's own tests and everything that reads, parses and samples. The kernels are not compiled
 # here and nothing is measured. No secrets are used.
 name: tests without a GPU
 
@@ -30,7 +30,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/sbt
+      # Two small models, each file named by its digest, for the tests that need a real one.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.ollama/models
+            ~/.cache/scallama/models
+          key: models-${{ hashFiles('tools/test-models.sh') }}
+      - name: Fetch the small models
+        run: tools/test-models.sh
       - name: Compile and test
+        env:
+          SCALLAMA_TEST_SMALL_MODELS: "1"
         run: sbt --server -batch testFull
       # Random conversations, written by the formats here and by the publishers' own templates.
       - name: Compare the chat formats with the publishers' templates

@@ -6,7 +6,8 @@ import scala.util.Using
 
 /** Which tests the hosted workflow leaves out. A repair whose test needs a downloaded model comes back unseen: such
   * tests are counted by file, and no file gets more of them. A test that is to run there takes a small
-  * model of a fixture (`simulation/Family`) or a made-up file (`MadeUpGguf`).
+  * model of a fixture (`simulation/Family`), a made-up file (`MadeUpGguf`) or, without a card, one of the two
+  * models that `tools/test-models.sh` fetches.
   */
 class HostedTestsSuite extends CardSuite:
   import HostedTestsSuite.*
@@ -16,7 +17,7 @@ class HostedTestsSuite extends CardSuite:
     assume(Files.isDirectory(sources), "the sources are not where the tests run")
     val found = Using.resource(Files.walk(sources)) { files =>
       files.iterator.asScala.filter(_.toString.endsWith(".scala"))
-        .map(file => sources.relativize(file).toString -> bound(Files.readString(file)).size).filter(_._2 > 0).toMap
+        .map(file => sources.relativize(file).toString).map(file => file -> bound(Files.readString(sources.resolve(file)), onCard(file)).size).filter(_._2 > 0).toMap
     }
     val allowed = Using.resource(getClass.getResourceAsStream("/tests-not-hosted.tsv"))(in => String(in.readAllBytes)).linesIterator
       .map(_.split("\t")).collect { case Array(file, count) => file -> count.toInt }.toMap
@@ -25,6 +26,12 @@ class HostedTestsSuite extends CardSuite:
     assert(more.isEmpty, more.map((file, count) => s"$file has $count, allowed ${allowed.getOrElse(file, 0)}")
       .mkString("tests that never run in the hosted workflow; give them a small model of a fixture: ", "; ", ""))
     assert(fewer.isEmpty, fewer.map((file, count) => s"$file\t${found.getOrElse(file, 0)}").mkString("fewer than src/test/resources/tests-not-hosted.tsv says; write there:\n", "\n", ""))
+  }
+
+  test("the small models that the hosted workflow fetches are where the tests look for them") {
+    assume(sys.env.contains("SCALLAMA_TEST_SMALL_MODELS"), "SCALLAMA_TEST_SMALL_MODELS says that they were fetched")
+    assert(Fixtures.quantized.isDefined, "no qwen3:0.6b: the tests that need it would skip")
+    for file <- Seq(SmolVLMSuite.textWeights("256M"), SmolVLMSuite.projectorWeights("256M")) do assert(Files.isRegularFile(file), file)
   }
 
   test("the suites that divide their tests among the parts of the workflow are those that the build runs in every part") {
@@ -56,16 +63,23 @@ class HostedTestsSuite extends CardSuite:
   test("a condition on a card, on a program of the workflow or on the sources is met there, one on a model is not") {
     def one(condition: String) = bound(s"""assume($condition, "why (not)")""").size
     assertEquals(Seq("Fixtures.hasCuda", "Ffmpeg.available", "Fixtures.hasCuda && Fixtures.parksOnHost", "!SoftCard.present").map(one), Seq(0, 0, 0, 0))
+    assertEquals(one("Fixtures.quantized.isDefined"), 0)
     assertEquals(Seq("Fixtures.quantized.isDefined && Fixtures.hasCuda", "ModelStore.resolve(name).isRight", "something.isDefined").map(one), Seq(1, 1, 1))
   }
 
 object HostedTestsSuite:
   /** What a hosted runner, or the software card on it, has. */
-  private val Met = """hasCuda|SoftCard|ownDeviceMemory|parksOnHost|hasAsyncCopies|integerTiles|\bcard\b|cuda\.isDefined|Ffmpeg\.available|the sources|where the tests run|os\.name|SCALLAMA_|isWritable""".r
+  private val Met = """hasCuda|SoftCard|ownDeviceMemory|parksOnHost|hasAsyncCopies|integerTiles|\bblas\b|\bcard\b|cuda\.isDefined|Ffmpeg\.available|the sources|where the tests run|os\.name|SCALLAMA_|isWritable""".r
+
+  /** What the job without a card fetches (`tools/test-models.sh`). The one with the software card has no model. */
+  private val Small = """^Fixtures\.quantized\.isDefined(?!.* && )|no local Qwen3 model|needs cached SmolVLM-256M""".r
+
+  /** Whether the tests of a file are for a card, whose job has no model. */
+  private def onCard(file: String): Boolean = file.startsWith("cuda/") || file.startsWith("Gpu")
 
   /** The conditions of `assume` in a source that nothing there meets. */
-  private def bound(source: String): Seq[String] =
+  private def bound(source: String, onCard: Boolean = false): Seq[String] =
     "\\bassume\\(".r.findAllMatchIn(source).map { found =>
       val depth = source.drop(found.end).iterator.scanLeft(1) { (open, c) => open + (if c == '(' then 1 else if c == ')' then -1 else 0) }
       source.slice(found.end, found.end + depth.takeWhile(_ > 0).size - 1)
-    }.filter(_.split(" && ").exists(part => Met.findFirstIn(part).isEmpty)).toSeq
+    }.filter(condition => (onCard || Small.findFirstIn(condition).isEmpty) && condition.split(" && ").exists(part => Met.findFirstIn(part).isEmpty)).toSeq

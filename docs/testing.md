@@ -8,6 +8,9 @@ sbt -batch testFull                      # everything
 sbt -batch "testOnly scallama.TextSuite" # one suite
 ```
 
+A test skips itself where the card or the model that it needs is missing. `tools/test-models.sh` fetches the two
+small models (0.9 GB) that the hosted workflow has: `qwen3:0.6b` and SmolVLM-256M.
+
 Use `testFull` after editing CUDA kernels: the incremental `test` task can reuse a result
 after a change to `kernels.cu`.
 
@@ -375,6 +378,7 @@ the check.
 | `SCALLAMA_ENCODER_LONG` | Set to `1` for the full-context encoder checks. |
 | `SCALLAMA_ENCODER_REFERENCE` | Directory of captured encoder responses. |
 | `SCALLAMA_TEST_DENSE_ADMISSION` | Set to `1` to reject new GPU allocations after a dense split or a partial expert pool is ready. The check runs after each pass and at shutdown. Expert replacement within preallocated slots is allowed. Without it the engine allows the allocation and warns once. |
+| `SCALLAMA_TEST_SMALL_MODELS` | Set to `1` after `tools/test-models.sh`: a test fails where the tests do not find the small models, which would skip otherwise. The hosted workflow sets it. |
 | `SCALLAMA_TEST_ROUTES` | Set to `1` to print, for each layer of a processor run in `MoePrecision`, the experts of the last row, every row's set, and how far the last expert chosen is ahead of the first one left out. |
 | `SCALLAMA_TEST_KV_CACHE` | Select `auto`, `native` or `q8` for the conversation cache in the `MoePrecision` GPU run. |
 | `SCALLAMA_TEST_STRICT_KL` | Set to `1` to apply the ordinary error bound to every position in `Qwen3MoeLogitsSuite`. |

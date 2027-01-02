@@ -26,6 +26,12 @@ class NemoProjectorSuite extends CardSuite:
         assertEquals(entry.kind, ModelKind.Text)
         assert(entry.images)
       }
+      // The projector of a model of another width, which the engine refuses at load.
+      val other = media.map((key, value) => key -> (if key.endsWith("projection_dim") then Meta.Num(5120) else value))
+      withFile(other, Seq(Tensor("v.token_embd.img_break", Seq(5120)))) { projector =>
+        val entry = ListCommand.described(StoredModel("nano", decoder.byteSize, decoder.path, Some(projector.path)))
+        assert(entry.kind.isInstanceOf[ModelKind.Unsupported], entry.kind)
+      }
     }
   }
 

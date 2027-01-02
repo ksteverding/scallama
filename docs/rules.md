@@ -47,7 +47,7 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 - `SessionShortageSuite`: a card that refuses any one of the allocations of a new sequence holds afterwards what it held before.
 - `StartsSuite`: for each family and form of the cache, with prefixes shared, the first request finds every kernel built.
 - `UnaskedChoicesSuite`: from a small card to a large one, the cache never turns from the native format to 8 bits, no slot's context gets shorter and no drafter drops out; with plenty of memory nothing is given up.
-- `HostedTestsSuite`: a test that needs a downloaded model never runs in the hosted workflow, so a fault it knows can come back unseen. They are counted by file in `src/test/resources/tests-not-hosted.tsv`, and the counts only fall: a new test takes a small model of a fixture.
+- `HostedTestsSuite`: a test that needs a large downloaded model never runs in the hosted workflow, so a fault it knows can come back unseen. They are counted by file in `src/test/resources/tests-not-hosted.tsv`, and the counts only fall: a new test takes a small model of a fixture or one of the two that `tools/test-models.sh` fetches there.
 
 ## Kernels without a card (`tools/softcard`)
 - The hosted workflow runs all tests a second time on a card that the processor plays: `tools/softcard/build.sh DIR`, then the tests with `CUDA_HOME=DIR`. Kernels are compiled as C++ and run thread by thread. A write past an allocation or, also through a pointer, past an array that the threads of a block share, an index past an array, an address that is no multiple of the size of its value, a shift by more bits than a number has, a missing barrier, an unwritten value and threads that wait for each other become errors. `check.cpp` shows for each of them that the software card still sees it.
@@ -74,9 +74,10 @@ The suite reads the trees that the compiler writes beside the classes, so it kno
 - The test JVM keeps its cache inside the checkout (`SCALLAMA_CACHE_DIR`) and disables HotSpot's `PerMethodRecompilationCutoff`.
 - A compiler warning fails a development build (`-Werror` in `strict.sbt`): cached and incremental builds show a warning once and then hide it. The source export leaves `strict.sbt` out, so a release built with a newer JDK or Scala is not stopped by a warning that version adds. A deliberate exception is marked where it stands, e.g. `@nowarn("msg=Catching Throwable")` with its reason.
 
-## Configuration & model registry (`RulesVariablesSuite`, `TuningOptionsSuite`, `TestedModelsSuite`)
+## Configuration & model registry (`RulesVariablesSuite`, `RulesFieldsSuite`, `TuningOptionsSuite`, `TestedModelsSuite`)
 - Every `SCALLAMA_` environment variable read by code/scripts is documented, and every documented one has a real reader.
 - System/external environment variables read by the engine and launchers are listed in [docs/tuning.md](tuning.md).
+- Every field and figure that a guide of the server names in code style (`like_this`) is in a string of the engine's sources.
 - Any environment variable that acts as an opt-in speed switch is listed as debt in [docs/tuning.md](tuning.md) and `TODO.md`.
 - Override option values documented in [docs/tuning.md](tuning.md) match the exact values accepted by the code.
 - A version from 0.3.1 on has a record in which every must-pass model of the toplist passed (development checkout only).

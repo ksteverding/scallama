@@ -1,7 +1,7 @@
 package scallama.model
 
 import scallama.{CardSuite, Command, CompletionRequest, Device, Encoded, Engine, EngineOptions, Fixtures, IdleMemory, Job, Metrics, Prompt, Scheduler}
-import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvPages, LendingBenefit, PageAllocation, Spilled}
+import scallama.backend.{Backend, CpuBackend, GrownKv, KvLayer, KvLayout, KvLost, KvPages, LendingBenefit, PageAllocation, Spilled}
 import scallama.cuda.{CudaBackend, CudaError}
 import scallama.sampling.SamplingParams
 import scallama.tokenizer.Tokenizer
@@ -173,6 +173,24 @@ class GrowingCacheSuite extends CardSuite:
           assertEquals(session.eval(prompt.drop(kept)).toList, expected)
         }
       }
+    }
+  }
+
+  test("a cache that was lost while it grew is not given back a second time") {
+    modelFile(11, everywhere = true) { file =>
+      val calls = ArrayBuffer.empty[String]
+      val losing = new CpuBackend:
+        override def grownKv(cache: KvCache, wanted: Seq[KvLayout], rows: Int): GrownKv[KvCache] =
+          calls += "lost"
+          throw KvLost("another program took the memory", CudaError("out of memory", outOfMemory = true))
+        override def truncateKv(cache: KvCache, keep: Int): Unit = { calls += "cut"; super.truncateKv(cache, keep) }
+        override def releaseKv(cache: KvCache): Unit = { calls += "released"; super.releaseKv(cache) }
+      Using.resource(losing) { cpu =>
+        val session = Transformer(cpu, file, maxBatch = batch).newSession(context, paged = false, first = 8, cuts = false, pages = false)
+        assert(intercept[KvLost](session.eval(Input.tokens(tokens(32, 0)))).getMessage.contains("another program"))
+        session.release()
+      }
+      assertEquals(calls.toList, List("lost"))
     }
   }
 

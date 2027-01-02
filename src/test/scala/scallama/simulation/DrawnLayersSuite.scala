@@ -56,8 +56,21 @@ class DrawnLayersSuite extends CardSuite, DrawnCases:
             (1 / math.sqrt(headDim)).toFloat, window)
           val got = new Array[Float](rows * heads * headDim); b.read(out, 0, got); got
         }.toArray
+      val blocks = Option.unless(compact)(caches.indices.flatMap(s => layers.flatMap(blockOf(b, caches(s), s, _))).toArray)
       caches.foreach(b.releaseKv)
-      passes
+      passes ++ blocks
+
+    /** What the last rows of conversation `s` read as one block that sees the rows before it from the middle on, as
+      * the layers of a block drafter with a window do. Every row of the block reads the same keys.
+      */
+    private def blockOf(b: Backend, cache: b.KvCache, s: Int, layer: Int): Array[Float] =
+      val written = steps.map(_.rows(s)).sum
+      val rows = written.min(4)
+      val (q, out) = (b.alloc(rows * heads * headDim), b.alloc(rows * heads * headDim))
+      b.write(q, randomVector(rows * heads * headDim, seed + 1000 + 10 * layer + s), rows * heads * headDim)
+      val at = written - rows
+      b.attention(q, cache, layer, Span(0, rows, at, causal = false, keyStart = at / 2), heads, kvHeads, headDim, (1 / math.sqrt(headDim)).toFloat, Int.MaxValue, out)
+      val got = new Array[Float](rows * heads * headDim); b.read(out, 0, got); got
 
     def apart(card: Backend, processor: Backend, most: Double): Option[String] =
       val wrong = for
